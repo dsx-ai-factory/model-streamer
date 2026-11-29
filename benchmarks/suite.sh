@@ -171,7 +171,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 PYTHON=${PYTHON:-python3}
 SCRATCH_DIR=${SCRATCH_DIR:-$MODELS_DIR/bench_scratch}
 OUT=${OUT_DIR:-bench_suite}/$(date +%F)
-mkdir -p "$OUT" "$MODELS_DIR" "$SCRATCH_DIR"
+mkdir -p "$OUT"
+[ -d "$MODELS_DIR" ] || mkdir -p "$MODELS_DIR"
+[ -z "$S3_ROOT" ] || mkdir -p "$SCRATCH_DIR"  # only the S3 half writes there; the models may be read-only
 OUT=$(cd "$OUT" && pwd)
 # the GPUs the loads can use, as bench.py counts them: with CUDA_VISIBLE_DEVICES that is fewer than the machine has
 GPUS=$("$PYTHON" -c 'import torch; print(torch.cuda.device_count())' 2> /dev/null || echo 0)
