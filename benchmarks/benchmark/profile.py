@@ -58,7 +58,8 @@ def get_profile(a, remote):
             return profile, os.path.abspath(DEFAULT_PROFILE)
         print(f"{DEFAULT_PROFILE} {why}")
     hint = "run calibrate.py yourself and pass --profile FILE. Continuing without ceilings."
-    where = a.scratch_dir if remote else a.model_dir  # the disk stage writes its test files here
+    # the disk stage reads the model's own files; an S3 model has none here, and test files are written
+    where = a.scratch_dir if remote else a.model_dir
     cmd = [sys.executable, CALIBRATE, "--path", where, "--out", DEFAULT_PROFILE]
     if remote:
         if not shutil.which("s5cmd"):
@@ -71,7 +72,7 @@ def get_profile(a, remote):
         print(f"no machine profile, and calibrating the disk needs fio on PATH (apt-get install fio): {hint}",
               file=sys.stderr)
         return None, None
-    if not os.access(where, os.W_OK):
+    if remote and not os.access(where, os.W_OK):
         print(f"no machine profile, and {where} cannot be written to calibrate on it: {hint}", file=sys.stderr)
         return None, None
     print(f"calibrating this machine on {where}{' and ' + a.model_dir if remote else ''} first; the profile is "

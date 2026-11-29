@@ -63,6 +63,7 @@ def run(a):
         sys.exit("--s3-uri needs s5cmd on PATH (pip install s5cmd)")
 
     meter = Meter(a.repeats)
+    disk_read = None
     budget = memory.memory_budget_gib()
     mem_gib = min(a.mem_gib, budget / 3)
     file_size = max(1, int(a.size_gib * GIB / a.files) // disk.BLOCK) * disk.BLOCK
@@ -71,7 +72,7 @@ def run(a):
     if "host" not in skip:
         memory.measure(meter, mem_gib, a.threads)
     if "disk" not in skip:
-        disk.measure(meter, a.path, a.files, file_size)
+        disk_read = disk.measure(meter, a.path, a.files, file_size)
     if "gpu" not in skip:
         gpu.measure(meter)
     s3_params, s3_best = s3.measure(meter, a) if a.s3_uri else (None, None)
@@ -86,7 +87,8 @@ def run(a):
         "host": info,
         "params": {"repeats": a.repeats, "files": a.files, "file_gib": round(file_size / GIB, 3),
                    "mem_gib": round(mem_gib, 2), "threads": a.threads,
-                   "disk_tool": None if "disk" in skip else disk.version(), "s3_best": s3_best},
+                   "disk_tool": None if "disk" in skip else disk.version(), "disk_read": disk_read,
+                   "s3_best": s3_best},
         "ceilings_gibps": {n: median_of(meter.raw.get(n, [])) for n in CEILINGS},
         "raw_gibps": meter.raw, "notes": meter.notes,
     }

@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import calibration  # noqa: E402
@@ -53,6 +54,59 @@ class CalibrationTest(unittest.TestCase):
                     {"error": 0, "read": {"io_bytes": 0, "runtime": 0}}):
             with self.assertRaises(RuntimeError):
                 disk.read_rate(bad)
+
+    def test_jobs_read_parts_of_existing_files_that_are_their_own(self):
+        block = disk.BLOCK
+        blocks = lambda parts: [(path, offset // block, size // block) for path, offset, size in parts]
+        # one job per file, largest first, and no more of a file than the job's share of the total
+        self.assertEqual(blocks(disk.regions({"a": 40 * block, "b": 90 * block, "c": 60 * block}, 2, 16 * block)),
+                         [("b", 0, 8), ("c", 0, 8)])
+        # fewer files than jobs: a file is shared, and no two jobs read the same bytes
+        self.assertEqual(blocks(disk.regions({"a": 100 * block}, 4, 64 * block)),
+                         [("a", 0, 16), ("a", 16, 16), ("a", 32, 16), ("a", 48, 16)])
+        # a small file is left out when using it would shrink what every job reads
+        self.assertEqual(blocks(disk.regions({"a": 100 * block, "b": block, "c": block // 2}, 3, 63 * block)),
+                         [("a", 0, 21), ("a", 21, 21), ("a", 42, 21)])
+        # files that cannot give every job its share: the jobs read less, and then there are fewer of them
+        self.assertEqual(blocks(disk.regions({"a": 20 * block, "b": 20 * block}, 8, 64 * block)),
+                         [("b", 0, 5), ("a", 0, 5), ("b", 5, 5), ("a", 5, 5), ("b", 10, 5), ("a", 10, 5),
+                          ("b", 15, 5), ("a", 15, 5)])
+        self.assertEqual(blocks(disk.regions({"a": 3 * block + 5}, 8, 64 * block)),
+                         [("a", 0, 1), ("a", 1, 1), ("a", 2, 1)])
+        with self.assertRaises(RuntimeError):
+            disk.regions({"a": block - 1}, 8, 64 * block)
+
+    def test_a_directory_with_safetensors_files_is_read_and_never_written(self):
+        meter, runs = calibration.Meter(repeats=1), []
+
+        def fio(sections, *options):
+            runs.append((sections, options))
+            return {"error": 0, "read": {"io_bytes": 1 << 30, "runtime": 1000}}
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "model:a.safetensors")
+            with open(path, "wb") as f:
+                f.truncate(4 * disk.BLOCK)
+            os.chmod(d, 0o555)
+            try:
+                with mock.patch.object(disk, "fio", fio), mock.patch.object(disk, "version", return_value="fio"), \
+                        mock.patch.object(disk, "evict", return_value=0), \
+                        mock.patch.object(disk.os, "O_DIRECT", 0, create=True), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(disk.measure(meter, d, 2, disk.BLOCK), "model files")
+                self.assertEqual(os.listdir(d), ["model:a.safetensors"])
+            finally:
+                os.chmod(d, 0o755)
+        self.assertEqual(set(meter.raw), {"disk_direct_read_parallel", "disk_direct_read_single",
+                                          "disk_buffered_read_cold"})
+        for sections, options in runs:
+            self.assertIn("rw=read", options)
+            self.assertIn("allow_file_create=0", options)
+        sections, options = runs[0]  # the parallel direct read: two jobs, each a part of the one file
+        self.assertIn("direct=1", options)
+        self.assertEqual([own for _, own in sections],
+                         [[f"filename={path.replace(':', chr(92) + ':')}", f"offset={offset}", f"size={disk.BLOCK}"]
+                          for offset in (0, disk.BLOCK)])
 
     def test_the_budget_is_what_is_left_of_the_cgroup_limit(self):
         with tempfile.TemporaryDirectory() as d:

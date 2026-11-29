@@ -8,7 +8,8 @@ used for the host-to-GPU numbers when it is importable.
 
     python3 calibrate.py --path /mnt/models --out machine_profile.json
 
---path is a directory on the storage under test. Temporary files are created there and removed.
+--path is a directory on the storage under test. Its *.safetensors files are read, which needs no write
+access; where it has none, temporary files are created there and removed.
 Each ceiling is the median of --repeats runs, in GiB/s (2**30 bytes per second): disk reads, host memory
 first-touch and copy, host to GPU copy, and with --s3-uri (needs s5cmd) S3 reads. The stages are
 described in README.md next to this script.
@@ -22,7 +23,7 @@ import calibration
 def main():
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--path", help="directory on the storage under test (needed unless disk is skipped)")
+    ap.add_argument("--path", help="directory on the storage under test, a model's or an empty one (needed unless disk is skipped)")
     ap.add_argument("--out", default="machine_profile.json")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--size-gib", type=float, default=16, help="bytes read per disk measurement")

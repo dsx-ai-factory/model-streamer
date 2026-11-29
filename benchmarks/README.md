@@ -169,8 +169,11 @@ The ceilings come from a machine profile: the disk, host memory and
 host-to-GPU rates that `calibrate.py` measures. On the first run `bench.py`
 calibrates on the model's directory and keeps the profile in
 `machine_profile.json`, which later runs on the same host and storage reuse.
-Calibration writes 16 GiB of temporary files to that directory and removes
-them, and uses about 12 GiB of memory, less on a smaller machine.
+Calibration reads 16 GiB of the model's `*.safetensors` files, so a read-only
+directory is enough, and uses about 12 GiB of memory, less on a smaller
+machine. For an S3 model, and for a `calibrate.py --path` directory without
+such files, it writes 16 GiB of temporary files of random data there and
+removes them.
 
 The disk ceilings are read with `fio`, in 16 MiB reads with its synchronous
 engine; torch is used for the host-to-GPU rates when it is installed. Each
@@ -178,7 +181,7 @@ ceiling is the median of three runs, in GiB/s:
 
 | Ceiling | What is measured |
 |---|---|
-| `disk_direct_read_parallel` | O_DIRECT reads, one job per file |
+| `disk_direct_read_parallel` | O_DIRECT reads by 8 jobs, one per file; a model with fewer files has jobs share a file, each reading a part of its own |
 | `disk_direct_read_single` | One job, one file |
 | `disk_buffered_read_cold` | Buffered reads after evicting the page cache |
 | `host_first_touch_1t`, `_nt` | First touch of fresh memory, with one and many threads |
@@ -187,8 +190,10 @@ ceiling is the median of three runs, in GiB/s:
 | `s3_get_single` | One S3 object, one part in flight |
 | `s3_get_parallel` | Every object at once, the best of a sweep over parts in flight and part size |
 
-To calibrate separately, for example when the model directory is read-only,
-run it yourself and pass the profile:
+The model's files are what the loaders read, but on storage that compresses
+or deduplicates they can read faster than new data would. To calibrate
+separately, for example on temporary files in an empty directory of the same
+storage, run it yourself and pass the profile:
 
 ```bash
 python3 benchmarks/calibrate.py --path /mnt/models/scratch --out machine_profile.json
