@@ -82,7 +82,8 @@ fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 PYTHON=${PYTHON:-python3}
 SCRATCH_DIR=${SCRATCH_DIR:-$MODELS_DIR/bench_scratch}
-GPUS=$(nvidia-smi -L 2> /dev/null | wc -l)
+# the GPUs the loads can use, as bench.py counts them: with CUDA_VISIBLE_DEVICES that is fewer than the machine has
+GPUS=$("$PYTHON" -c 'import torch; print(torch.cuda.device_count())' 2> /dev/null || echo 0)
 OUT=${OUT_DIR:-bench_suite}/$(date +%F)
 mkdir -p "$OUT" "$MODELS_DIR"
 OUT=$(cd "$OUT" && pwd)
