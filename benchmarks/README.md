@@ -320,7 +320,7 @@ record, including page faults and per-thread system time.
 | Path | Purpose |
 |---|---|
 | `bench.py` | Command-line entry point: one model |
-| `suite.sh` | Our fixed run of three models through `bench.py` (see the end of this page) |
+| `suite.sh` | Our fixed run of four models through `bench.py` (see the end of this page) |
 | `calibrate.py` | Command-line entry point for calibration |
 | `benchmark/__init__.py` | The loaders and the tests (`TESTS`) |
 | `benchmark/runner.py` | Selects the tests and starts one measured process per run |
@@ -343,7 +343,7 @@ The tests stub the measured processes, so they need no GPU, torch or Linux.
 
 ## The suite script
 
-`suite.sh` is the fixed run we repeat ourselves: the same three models every
+`suite.sh` is the fixed run we repeat ourselves: the same four models every
 time through `bench.py`, from local disk and from S3, in one report. It is a
 convenience around the commands above, not another way to measure.
 
@@ -352,14 +352,16 @@ benchmarks/suite.sh /mnt/models s3://bench
 ```
 
 The cases, each with every loader, first from local disk and then from S3.
-Where `vllm` is installed, the same loads then run inside vLLM as cases of
-their own, from S3 too when the bucket holds the model's `config.json`:
+Where `vllm` is installed, the loads to GPUs then run inside vLLM as cases of
+their own, with tensor parallelism over the same number of GPUs, from S3 too
+when the bucket holds the model's `config.json`:
 
 | Model | Loaded to |
 |---|---|
 | [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) (61 GiB) | One GPU |
-| [DeepSeek-R1](https://huggingface.co/deepseek-ai/DeepSeek-R1) (641 GiB) | Every GPU, one rank each |
-| [Kimi-K3-REAP](https://huggingface.co/runrunway/Kimi-K3-REAP-448experts) (780 GiB) | Every GPU, and host memory |
+| [Qwen3-Next-80B](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct) (151 GiB) | 2 GPUs |
+| [Nemotron 3.5 Super VL 120B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16) (232 GiB) | 4 GPUs |
+| [DeepSeek-R1](https://huggingface.co/deepseek-ai/DeepSeek-R1) (641 GiB) | 8 GPUs, and host memory |
 
 The first argument is the directory the models are in. The second, optional,
 is where they are on S3; without it only the local disk is used:
@@ -376,8 +378,7 @@ is where they are on S3; without it only the local disk is used:
 - **Calibration** happens on first use, for the disk and for S3, as with
   `bench.py`.
 
-On a machine with one GPU the cases that load to every GPU are left out with a
-note.
+A case that loads to more GPUs than the machine has is left out with a note.
 
 Anything after the directory and the bucket is passed on to every `bench.py`
 run:
@@ -390,12 +391,11 @@ A few things can be set through the environment:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NPROC` | every GPU | Ranks for the multi-GPU cases |
 | `OUT_DIR` | `bench_suite` | A directory named after the date is made in it |
 | `SCRATCH_DIR` | `MODELS_DIR/bench_scratch` | Where an S3 model is downloaded to for the loaders that read only local files |
 | `PYTHON` | `python3` | The Python that has the loaders installed |
 | `S3_OPTIONS` | none | `bench.py` options for the S3 runs in one process, for example `--env RUNAI_STREAMER_OBJ_CONCURRENCY=4` |
-| `S3_MULTI_OPTIONS` | none | The same for the S3 runs to every GPU, where the setting is per rank |
+| `S3_MULTI_OPTIONS` | none | The same for the S3 runs to several GPUs, where the setting is per rank |
 
 The results go to `OUT_DIR/<date>/`: for each case `<model>_<case>.json`
 (`..._s3.json` for the S3 run), its report and its logs, and the combined

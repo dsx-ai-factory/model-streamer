@@ -2,16 +2,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The daily run: the same three models with every loader, from local disk and from S3, in one report.
+# The daily run: the same four models with every loader, from local disk and from S3, in one report.
 #
 #     benchmarks/suite.sh MODELS_DIR [s3://BUCKET[/PREFIX]] [bench.py options]
 #
-#     Qwen3-32B       to one GPU
-#     DeepSeek-R1     to every GPU
-#     Kimi-K3-REAP    to every GPU, and to host memory
+#     Qwen3-32B                    to one GPU
+#     Qwen3-Next-80B               to 2 GPUs
+#     Nemotron 3.5 Super VL 120B   to 4 GPUs
+#     DeepSeek-R1                  to 8 GPUs, and to host memory
 #
-# and then, where vllm is installed, the same loads inside vLLM: Qwen3-32B on one GPU, the other two with
-# tensor parallelism over every GPU.
+# and then, where vllm is installed, the same loads to GPUs inside vLLM, with tensor parallelism over the
+# same number of GPUs. A case that needs more GPUs than the machine has is left out with a note.
 #
 # MODELS_DIR is where the models are. One that is missing there is downloaded, from the bucket when it has
 # the model and from Hugging Face otherwise. A model that the directory has no room for is left out with a
@@ -28,41 +29,43 @@
 #
 # Optional environment variables:
 #
-#     NPROC        ranks for the multi-GPU case, one GPU each       (default: every GPU)
 #     OUT_DIR      a directory named after the date is made in it   (default: bench_suite)
 #     SCRATCH_DIR  where an S3 model is downloaded to for the loaders that read only local files
 #                                                                   (default: MODELS_DIR/bench_scratch)
 #     PYTHON       the Python that has the loaders installed        (default: python3)
 #     S3_OPTIONS        bench.py options for the S3 runs in one process, for example the number of S3
 #                       clients that suits the bucket: --env RUNAI_STREAMER_OBJ_CONCURRENCY=4
-#     S3_MULTI_OPTIONS  the same for the S3 runs to every GPU, where the setting is per rank
+#     S3_MULTI_OPTIONS  the same for the S3 runs to several GPUs, where the setting is per rank
 set -euo pipefail
 
 # One line per bench.py run: a name for it, the model's Hugging Face repository and revision, how many
-# *.safetensors files it has and their size in GiB, and then the options bench.py is run with. NPROC stands
-# for the number of ranks. The revision is pinned so that every run loads the same bytes.
-QWEN="Qwen/Qwen3-32B                     9216db5781bf21249d130ec9da846c4624c16137   17   62"
-DEEPSEEK="deepseek-ai/DeepSeek-R1        56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad  163  642"
-KIMI="runrunway/Kimi-K3-REAP-448experts  d2aff7364ad7c5e3cdcb7458d959aee2a2b079c9   96  780"
+# *.safetensors files it has and their size in GiB, and then the options bench.py is run with: --nproc is
+# the number of ranks, one GPU each. The revision is pinned so that every run loads the same bytes.
+QWEN="Qwen/Qwen3-32B                                          9216db5781bf21249d130ec9da846c4624c16137   17   62"
+QWEN_NEXT="Qwen/Qwen3-Next-80B-A3B-Instruct                   9c7f2fbe84465e40164a94cc16cd30b6999b0cc7   41  152"
+NEMOTRON="nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16  fb0ee0bc6b3f70342afd8d84cb80dbadbaa8a1fe   64  232"
+DEEPSEEK="deepseek-ai/DeepSeek-R1                             56d4cbbb4d29f4355bab4b9a39ccb717a14ad5ad  163  642"
 DIST=safetensors_dist,instanttensor_dist,streamer_dist
 VLLM=vllm_safetensors,vllm_instanttensor,vllm_streamer
 VLLM_DIST=vllm_dist_safetensors,vllm_dist_instanttensor,vllm_dist_streamer
 # What vLLM needs to start these models; none of it changes how the weights are loaded.
-KIMI_VLLM='--vllm-args {"trust_remote_code":true,"limit_mm_per_prompt":{"image":0,"video":0},"max_model_len":4096}'
+NEMOTRON_VLLM='--vllm-args {"trust_remote_code":true,"skip_tokenizer_init":false}'
 # The cases named vllm* load inside vLLM. They are runs of their own and are left out where vllm is not
 # installed, and from S3 where the bucket does not hold the model's config.json.
 CASES=(
-    "gpu             $QWEN      --tests safetensors_cuda,instanttensor_cuda,streamer_cuda"
-    "multi_gpu       $DEEPSEEK  --nproc NPROC --tests $DIST"
-    "multi_gpu       $KIMI      --nproc NPROC --tests $DIST"
-    "cpu             $KIMI      --tests safetensors_cpu,streamer_cpu"
-    "vllm_gpu        $QWEN      --tests $VLLM"
-    "vllm_multi_gpu  $DEEPSEEK  --nproc NPROC --tests $VLLM_DIST"
-    "vllm_multi_gpu  $KIMI      --nproc NPROC --tests $VLLM_DIST $KIMI_VLLM"
+    "gpu             $QWEN       --tests safetensors_cuda,instanttensor_cuda,streamer_cuda"
+    "multi_gpu       $QWEN_NEXT  --nproc 2 --tests $DIST"
+    "multi_gpu       $NEMOTRON   --nproc 4 --tests $DIST"
+    "multi_gpu       $DEEPSEEK   --nproc 8 --tests $DIST"
+    "cpu             $DEEPSEEK   --tests safetensors_cpu,streamer_cpu"
+    "vllm_gpu        $QWEN       --tests $VLLM"
+    "vllm_multi_gpu  $QWEN_NEXT  --nproc 2 --tests $VLLM_DIST"
+    "vllm_multi_gpu  $NEMOTRON   --nproc 4 --tests $VLLM_DIST $NEMOTRON_VLLM"
+    "vllm_multi_gpu  $DEEPSEEK   --nproc 8 --tests $VLLM_DIST"
 )
 
 usage() {
-    sed -n '5,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,29p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 }
 [ $# -ge 1 ] && [ "${1#-}" = "$1" ] || usage
@@ -79,7 +82,7 @@ fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 PYTHON=${PYTHON:-python3}
 SCRATCH_DIR=${SCRATCH_DIR:-$MODELS_DIR/bench_scratch}
-NPROC=${NPROC:-$(nvidia-smi -L 2> /dev/null | wc -l)}
+GPUS=$(nvidia-smi -L 2> /dev/null | wc -l)
 OUT=${OUT_DIR:-bench_suite}/$(date +%F)
 mkdir -p "$OUT" "$MODELS_DIR"
 OUT=$(cd "$OUT" && pwd)
@@ -113,8 +116,9 @@ for entry in "${CASES[@]}"; do
     if [ "$case" != "${case#vllm}" ] && [ -z "$vllm" ]; then
         continue
     fi
-    if [ "$options" != "${options#*--nproc}" ] && [ "$NPROC" -lt 2 ]; then
-        echo "leaving $name to every GPU out: this machine has $NPROC"
+    ranks=$(sed -n 's/.*--nproc \([0-9][0-9]*\).*/\1/p' <<< "$options")
+    if [ "${ranks:-1}" -gt "$GPUS" ] && [ "${ranks:-1}" -gt 1 ]; then
+        echo "leaving ${name}_$case out: it loads to $ranks GPUs and this machine has $GPUS"
         continue
     fi
     if has "$noroom" "$name"; then
@@ -167,10 +171,12 @@ fetch() {  # make MODELS_DIR hold a model: from the bucket when it is there, fro
     if there "$name" "$files"; then
         echo "downloading $name from $S3_ROOT to $dir"
         s5 cp "$S3_ROOT/$name/*.safetensors" "$dir.partial/" > /dev/null
-        s5 cp "$S3_ROOT/$name/*.json" "$dir.partial/" > /dev/null 2>&1 || true  # config.json, for the vLLM tests
+        for more in '*.json' '*.py' '*.jinja'; do  # config.json and the model's own code, for the vLLM tests
+            s5 cp "$S3_ROOT/$name/$more" "$dir.partial/" > /dev/null 2>&1 || true
+        done
     else
         echo "downloading $repo from Hugging Face to $dir"
-        HF_HUB_OFFLINE=0 hf download "$repo" --revision "$revision" --include '*.safetensors' '*.json' \
+        HF_HUB_OFFLINE=0 hf download "$repo" --revision "$revision" --include '*.safetensors' '*.json' '*.py' '*.jinja' \
             --local-dir "$dir.partial" > /dev/null
         rm -rf "$dir.partial/.cache"
     fi
@@ -203,7 +209,6 @@ for source in disk ${S3_ROOT:+s3}; do  # every case from local disk, then every 
     for entry in ${cases[@]+"${cases[@]}"}; do
         read -r case repo revision files gib options <<< "$entry"
         name=${repo##*/}
-        options=${options//NPROC/$NPROC}
         # shellcheck disable=SC2086  # the case's options are split on purpose
         if [ "$source" = disk ]; then
             bench "${name}_$case" "$MODELS_DIR/$name" $options "$@"
