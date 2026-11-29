@@ -1,15 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """The model's files, and their state in this machine's page cache."""
-import glob
 import json
 import os
 import struct
 import sys
 
 
+def safetensors_in(directory):
+    """The directory's *.safetensors files. A directory that cannot be listed is an error, not an empty one:
+    a network filesystem may fail to list a model that is there."""
+    return sorted(os.path.join(directory, name) for name in os.listdir(directory) if name.endswith(".safetensors"))
+
+
 def safetensors_files(model_dir):
-    files = sorted(glob.glob(os.path.join(model_dir, "*.safetensors")))
+    files = safetensors_in(model_dir) if os.path.isdir(model_dir) else []
     if not files:
         sys.exit(f"no *.safetensors files in {model_dir}")
     return files

@@ -111,6 +111,13 @@ class CalibrationTest(unittest.TestCase):
             self.assertEqual(os.listdir(d), ["tiny.safetensors"])
         self.assertEqual(small.raw, {})
         self.assertIn("smaller than one 16 MiB read", small.notes[0])
+        # a directory that cannot be listed is an error: it is not taken for one without a model, and written
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(disk.os, "listdir", side_effect=OSError(121, "Remote I/O error")), \
+                    mock.patch.object(disk, "fio", side_effect=AssertionError("fio must not run")):
+                with self.assertRaises(OSError):
+                    disk.measure(calibration.Meter(repeats=1), d, 2, disk.BLOCK)
+            self.assertEqual(os.listdir(d), [])
         for sections, options in runs:
             self.assertIn("rw=read", options)
             self.assertIn("allow_file_create=0", options)

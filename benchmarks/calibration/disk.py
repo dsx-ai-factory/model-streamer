@@ -3,7 +3,6 @@
 """Storage: direct and cold buffered reads with fio. The files read are the directory's own *.safetensors
 files, which needs no write access, or temporary files where it has none. The parallel reads are measured
 with one read in flight per job and with several, and the faster is the ceiling."""
-import glob
 import json
 import os
 import shutil
@@ -12,7 +11,7 @@ import subprocess
 import tempfile
 
 from . import GIB
-from benchmark.files import evict
+from benchmark.files import evict, safetensors_in
 
 BLOCK = 16 << 20  # what one read asks for, and what a job's share of a file is a multiple of
 DEPTH = 8  # reads in flight per job, in the second way the parallel reads are measured
@@ -100,7 +99,7 @@ def measure(meter, path, files, file_size):
     Returns how the ceilings were read, for the profile: the files ("model files", "temporary files", or "none"
     when the disk was not measured), the size of a job's share and of a read, and for each ceiling the fio engine, the reads in flight per job,
     the jobs and the runs of every way that was tried."""
-    sizes = {p: os.path.getsize(p) for p in glob.glob(os.path.join(path, "*.safetensors"))}
+    sizes = {p: os.path.getsize(p) for p in safetensors_in(path)}
     if any(n >= BLOCK for n in sizes.values()):
         parallel, single = regions(sizes, files, files * file_size), regions(sizes, 1, file_size)
         print(f"disk: {len(parallel)} x {parallel[0][2] / GIB:.2f} GiB of the *.safetensors files on {path}, "
