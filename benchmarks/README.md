@@ -22,7 +22,6 @@ data fails.
   - `vllm` is for the vLLM tests. Without it they are left out and the rest
     still runs. It pins its own `torch`, so installing it can change the
     `torch` of that environment.
-  - `huggingface_hub` is for `suite.sh`, to download a model that is missing.
 - [`fio`](https://github.com/axboe/fio) on `PATH`, for the disk ceilings:
   `apt-get install fio`. Without it `bench.py` runs without ceilings.
 - torch built with NCCL and one GPU per rank, for the distributed tests
@@ -370,6 +369,8 @@ is where they are on S3; without it only the local disk is used:
 
 - **A model missing from the directory** is downloaded: from the bucket when
   it has the model, and from Hugging Face otherwise, at a pinned revision.
+  The Hugging Face download needs the `hf` command:
+  `pip install huggingface_hub`.
   A model that the directory has no room for is left out with a note, and the
   others still run.
 - **The bucket is only read.** The S3 half runs for the models the bucket

@@ -176,9 +176,13 @@ fetch() {  # make MODELS_DIR hold a model: from the bucket when it is there, fro
             s5 cp "$S3_ROOT/$name/$more" "$dir.partial/" > /dev/null 2>&1 || true
         done
     else
+        if ! command -v hf > /dev/null; then
+            echo "downloading $repo needs hf on PATH (pip install huggingface_hub)" >&2
+            exit 1
+        fi
         echo "downloading $repo from Hugging Face to $dir"
-        HF_HUB_OFFLINE=0 hf download "$repo" --revision "$revision" --include '*.safetensors' '*.json' '*.py' '*.jinja' \
-            --local-dir "$dir.partial" > /dev/null
+        HF_HUB_OFFLINE=0 hf download "$repo" --revision "$revision" --local-dir "$dir.partial" \
+            --include '*.safetensors' '*.json' '*.py' '*.jinja' > /dev/null
         rm -rf "$dir.partial/.cache"
     fi
     mkdir -p "$dir"

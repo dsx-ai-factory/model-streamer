@@ -17,5 +17,4 @@ vllm
 # For a model on S3: downloads it for the loaders that read only local files, and calibrates S3.
 s5cmd
 
-# For suite.sh: downloads a model that is not there yet.
-huggingface_hub
+# Not a Python package, so not installed from here: fio, for the disk ceilings (apt-get install fio).
