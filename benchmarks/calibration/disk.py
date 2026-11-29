@@ -94,8 +94,11 @@ def measure(meter, path, files, file_size):
     disk_direct_read_single     one job, one file, one read in flight (the queue depth 1 floor)
     disk_buffered_read_cold     buffered reads after evicting the page cache, by the same jobs as the first
 
-    Returns how the ceilings were read, for the profile: the files ("model files" or "temporary files"), the
-    size of a job's share and of a read, and for each ceiling the fio engine, the reads in flight per job,
+    A directory with *.safetensors files is only read: where none of them is as large as one read, the disk
+    is not measured. Temporary files are written only in a directory without such files.
+
+    Returns how the ceilings were read, for the profile: the files ("model files", "temporary files", or "none"
+    when the disk was not measured), the size of a job's share and of a read, and for each ceiling the fio engine, the reads in flight per job,
     the jobs and the runs of every way that was tried."""
     sizes = {p: os.path.getsize(p) for p in glob.glob(os.path.join(path, "*.safetensors"))}
     if any(n >= BLOCK for n in sizes.values()):
@@ -105,6 +108,13 @@ def measure(meter, path, files, file_size):
         how = measure_reads(meter, sorted({p for p, _, _ in parallel}), len(parallel), *existing(parallel),
                             *existing(single))
         return {"files": "model files", "job_gib": round(parallel[0][2] / GIB, 3), "block_mib": BLOCK >> 20, **how}
+    if sizes:
+        # a model's directory is never written. Reads this small would not show what the storage can give.
+        note = (f"every *.safetensors file on {path} is smaller than one {BLOCK >> 20} MiB read; "
+                f"the disk ceilings are null")
+        print(f"disk: not measured, {note}")
+        meter.notes.append(note)
+        return {"files": "none"}
     print(f"disk: {files} x {file_size / GIB:.2f} GiB on {path}, read with {version()}")
     directory = os.path.join(path, f".streamer_calib_{os.getpid()}")
     os.makedirs(directory)

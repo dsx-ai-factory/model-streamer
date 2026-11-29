@@ -100,6 +100,17 @@ class CalibrationTest(unittest.TestCase):
                 os.chmod(d, 0o755)
         self.assertEqual(set(meter.raw), {"disk_direct_read_parallel", "disk_direct_read_single",
                                           "disk_buffered_read_cold"})
+        # a model whose files are all smaller than one read: nothing is measured, and nothing is written
+        small = calibration.Meter(repeats=1)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "tiny.safetensors"), "wb") as f:
+                f.truncate(disk.BLOCK - 1)
+            with mock.patch.object(disk, "fio", side_effect=AssertionError("fio must not run")), \
+                    mock.patch.object(disk, "version", return_value="fio"), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(disk.measure(small, d, 2, disk.BLOCK), {"files": "none"})
+            self.assertEqual(os.listdir(d), ["tiny.safetensors"])
+        self.assertEqual(small.raw, {})
+        self.assertIn("smaller than one 16 MiB read", small.notes[0])
         for sections, options in runs:
             self.assertIn("rw=read", options)
             self.assertIn("allow_file_create=0", options)

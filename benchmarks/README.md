@@ -173,7 +173,9 @@ Calibration reads 16 GiB of the model's `*.safetensors` files, so a read-only
 directory is enough, and uses about 12 GiB of memory, less on a smaller
 machine. For an S3 model, and for a `calibrate.py --path` directory without
 such files, it writes 16 GiB of temporary files of random data there and
-removes them.
+removes them. A model's directory is never written: where every file in it is
+smaller than one 16 MiB read, the disk is not measured and the run has no disk
+ceilings.
 
 The disk ceilings are read with `fio`, in 16 MiB reads. The parallel reads are
 measured twice, with one read in flight per job and with 8 (io_uring, or
