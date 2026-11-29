@@ -93,18 +93,18 @@ s5() {  # s5cmd against the endpoint the environment names, as the streamer and 
     s5cmd ${endpoint:+--endpoint-url "$endpoint"} "$@"
 }
 
-here() {  # whether MODELS_DIR has all of a model's files
+on_disk() {  # whether MODELS_DIR has all of a model's files
     [ "$(find "$MODELS_DIR/$1" -maxdepth 1 -name '*.safetensors' 2> /dev/null | wc -l)" -eq "$2" ]
 }
 
-there() {  # whether the bucket has all of a model's files
+in_bucket() {  # whether the bucket has all of a model's files
     [ -n "$S3_ROOT" ] && [ "$(s5 ls "$S3_ROOT/$1/*.safetensors" 2> /dev/null | wc -l)" -eq "$2" ]
 }
 
 # What this machine will run. A model that is not in MODELS_DIR has to be downloaded, and one that there is
 # no room for is left out; so is a model's S3 half when there is no room for the copy the loaders that read
 # only local files download during the run.
-has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+in_list() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 free=$(($(df --output=avail -B1 "$MODELS_DIR" | tail -1) / 1073741824))
 cases=() planned= noroom= absent= vllm=yes
 if ! "$PYTHON" -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("vllm") is None)'; then
@@ -122,9 +122,9 @@ for entry in "${CASES[@]}"; do
         echo "leaving ${name}_$case out: it loads to $ranks GPUs and this machine has $GPUS"
         continue
     fi
-    if has "$noroom" "$name"; then
+    if in_list "$noroom" "$name"; then
         continue
-    elif ! here "$name" "$files" && ! has "$planned" "$name"; then
+    elif ! on_disk "$name" "$files" && ! in_list "$planned" "$name"; then
         if [ "$gib" -gt "$free" ]; then
             echo "leaving $name out: it is not in $MODELS_DIR, and its $gib GiB do not fit the $free GiB free there"
             noroom+=" $name"
@@ -147,8 +147,8 @@ fi
 for entry in ${cases[@]+"${cases[@]}"}; do
     read -r case repo revision files gib options <<< "$entry"
     name=${repo##*/}
-    [ -n "$S3_ROOT" ] && ! has "$absent" "$name" || continue
-    if ! there "$name" "$files"; then
+    [ -n "$S3_ROOT" ] && ! in_list "$absent" "$name" || continue
+    if ! in_bucket "$name" "$files"; then
         echo "leaving $name out of the S3 half: $S3_ROOT/$name does not hold its $files files"
         absent+=" $name"
     elif [ "$gib" -gt "$room" ]; then
@@ -165,11 +165,11 @@ fi
 fetch() {  # make MODELS_DIR hold a model: from the bucket when it is there, from Hugging Face otherwise
     local repo=$1 revision=$2 files=$3 name=${1##*/}
     local dir=$MODELS_DIR/$name
-    here "$name" "$files" && return
+    on_disk "$name" "$files" && return
     # into a directory of its own first, so that an interrupted download is never taken for the model
     rm -rf "$dir.partial"
     mkdir -p "$dir.partial"
-    if there "$name" "$files"; then
+    if in_bucket "$name" "$files"; then
         echo "downloading $name from $S3_ROOT to $dir"
         s5 cp "$S3_ROOT/$name/*.safetensors" "$dir.partial/" > /dev/null
         for more in '*.json' '*.py' '*.jinja'; do  # config.json and the model's own code, for the vLLM tests
@@ -213,7 +213,7 @@ for source in disk ${S3_ROOT:+s3}; do  # every case from local disk, then every 
         # shellcheck disable=SC2086  # the case's options are split on purpose
         if [ "$source" = disk ]; then
             bench "${name}_$case" "$MODELS_DIR/$name" $options "$@"
-        elif has "$absent" "$name"; then
+        elif in_list "$absent" "$name"; then
             continue
         elif [ "$case" != "${case#vllm}" ] && ! s5 ls "$S3_ROOT/$name/config.json" > /dev/null 2>&1; then
             echo "leaving ${name}_${case} out of the S3 half: $S3_ROOT/$name has no config.json, which vLLM needs"
