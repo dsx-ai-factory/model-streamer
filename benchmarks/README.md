@@ -175,15 +175,19 @@ machine. For an S3 model, and for a `calibrate.py --path` directory without
 such files, it writes 16 GiB of temporary files of random data there and
 removes them.
 
-The disk ceilings are read with `fio`, in 16 MiB reads with its synchronous
-engine; torch is used for the host-to-GPU rates when it is installed. Each
-ceiling is the median of three runs, in GiB/s:
+The disk ceilings are read with `fio`, in 16 MiB reads. The parallel reads are
+measured twice, with one read in flight per job and with 8 (io_uring, or
+libaio where io_uring is not available), and the faster is the ceiling: local
+NVMe is often faster with one, a network filesystem with several. The profile
+records how each ceiling was read, under `params.disk_read`. torch is used
+for the host-to-GPU rates when it is installed. Each ceiling is the median of
+three runs, in GiB/s:
 
 | Ceiling | What is measured |
 |---|---|
 | `disk_direct_read_parallel` | O_DIRECT reads by 8 jobs, one per file; a model with fewer files has jobs share a file, each reading a part of its own |
-| `disk_direct_read_single` | One job, one file |
-| `disk_buffered_read_cold` | Buffered reads after evicting the page cache |
+| `disk_direct_read_single` | One job, one file, one read in flight |
+| `disk_buffered_read_cold` | Buffered reads by the same 8 jobs, after evicting the page cache |
 | `host_first_touch_1t`, `_nt` | First touch of fresh memory, with one and many threads |
 | `host_memcpy_1t`, `_nt` | Memory-to-memory copy, with one and many threads |
 | `h2d_pinned`, `h2d_pageable` | Copy to GPU 0 from pinned and from pageable memory |

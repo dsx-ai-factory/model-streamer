@@ -91,9 +91,10 @@ class CalibrationTest(unittest.TestCase):
             try:
                 with mock.patch.object(disk, "fio", fio), mock.patch.object(disk, "version", return_value="fio"), \
                         mock.patch.object(disk, "evict", return_value=0), \
+                        mock.patch.object(disk, "async_engine", return_value="io_uring"), \
                         mock.patch.object(disk.os, "O_DIRECT", 0, create=True), \
                         contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(disk.measure(meter, d, 2, disk.BLOCK), "model files")
+                    how = disk.measure(meter, d, 2, disk.BLOCK)
                 self.assertEqual(os.listdir(d), ["model:a.safetensors"])
             finally:
                 os.chmod(d, 0o755)
@@ -104,6 +105,14 @@ class CalibrationTest(unittest.TestCase):
             self.assertIn("allow_file_create=0", options)
         sections, options = runs[0]  # the parallel direct read: two jobs, each a part of the one file
         self.assertIn("direct=1", options)
+        self.assertIn("ioengine=psync", options)
+        self.assertIn("ioengine=io_uring", runs[1][1])  # the same jobs again, with several reads in flight
+        self.assertIn(f"iodepth={disk.DEPTH}", runs[1][1])
+        self.assertEqual(len(runs), 5)  # two ways for each parallel ceiling, one for the single read
+        self.assertEqual(how["files"], "model files")
+        self.assertEqual({k: how["disk_direct_read_parallel"][k] for k in ("ioengine", "iodepth", "jobs")},
+                         {"ioengine": "psync", "iodepth": 1, "jobs": 2})  # a tie keeps the first way
+        self.assertEqual(how["disk_direct_read_single"]["jobs"], 1)
         self.assertEqual([own for _, own in sections],
                          [[f"filename={path.replace(':', chr(92) + ':')}", f"offset={offset}", f"size={disk.BLOCK}"]
                           for offset in (0, disk.BLOCK)])
