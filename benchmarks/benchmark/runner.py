@@ -143,14 +143,20 @@ def download(uri, scratch, profile):
     return time.perf_counter() - t0, None
 
 
+# Weights in any format. A prefix may hold other checkpoints of the model next to the *.safetensors files,
+# and none of them is what vLLM needs beside the weights it is given.
+WEIGHTS = ("*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt", "*.gguf", "*.h5", "*.msgpack", "*.onnx", "*.ot")
+
+
 def download_rest(uri, scratch):
-    """Download what an s3:// model has besides its weights (config.json and the like, which vLLM
-    needs next to them) into the scratch directory: (seconds, what it added there, None), or
+    """Download what an s3:// model has besides weights (config.json and the like, which vLLM needs
+    next to them) into the scratch directory: (seconds, what it added there, None), or
     (None, [], why it failed)."""
     from calibration.s3 import s5cmd
     before = set(os.listdir(scratch))
     t0 = time.perf_counter()
-    p = subprocess.run(s5cmd("cp", "--exclude", "*.safetensors", f"{uri.rstrip('/')}/*", scratch.rstrip("/") + "/"),
+    exclude = [arg for pattern in WEIGHTS for arg in ("--exclude", pattern)]
+    p = subprocess.run(s5cmd("cp", *exclude, f"{uri.rstrip('/')}/*", scratch.rstrip("/") + "/"),
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     took = time.perf_counter() - t0
     added = [os.path.join(scratch, name) for name in sorted(set(os.listdir(scratch)) - before)]

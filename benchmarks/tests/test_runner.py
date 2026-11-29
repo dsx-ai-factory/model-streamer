@@ -433,6 +433,17 @@ class RunnerTest(unittest.TestCase):
                 with ls(0):
                     self.assertIsNone(runner.unavailable(a, "vllm_streamer", remote=True))
 
+    def test_the_files_next_to_an_s3_models_weights_leave_other_checkpoints_out(self):
+        scratch = os.path.join(self.dir.name, "scratch")
+        os.makedirs(scratch)
+        with mock.patch.object(runner.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertEqual(runner.download_rest("s3://b/Qwen/", scratch)[1:], ([], None))
+        cmd = run.call_args[0][0]
+        excluded = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--exclude"]
+        for pattern in ("*.safetensors", "*.bin", "*.pt", "*.gguf"):
+            self.assertIn(pattern, excluded)
+        self.assertEqual(cmd[-2:], ["s3://b/Qwen/*", scratch + "/"])
+
     def test_vllm_tests_run_on_an_s3_model(self):
         scratch = os.path.join(self.dir.name, "scratch")
         rest = os.path.join(scratch, "config.json")
