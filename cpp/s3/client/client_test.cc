@@ -189,6 +189,12 @@ void write_config_with_ca_bundle(const std::string & path, const std::string & c
     out << "ca_bundle = " << ca_bundle << "\n";
 }
 
+void write_token(const std::string & path, const std::string & token)
+{
+    std::ofstream out(path, std::ios::trunc);
+    out << token;
+}
+
 common::backend_api::ObjectClientConfig_t make_config(std::vector<common::backend_api::ObjectConfigParam_t> & params)
 {
     // provide a region so the underlying S3 client can be constructed
@@ -341,12 +347,6 @@ struct CredentialEndpoint
     std::thread _thread;
 };
 
-void write_token(const std::string & path, const std::string & token)
-{
-    std::ofstream out(path, std::ios::trunc);
-    out << token;
-}
-
 } // namespace
 
 // A token rotated in the file is presented on the next credential request.
@@ -389,8 +389,9 @@ TEST(CredentialEndpoint, ChainOnlyForHttpsEndpointWithCaFile)
     utils::temp::UnsetEnv token_env("AWS_CONTAINER_AUTHORIZATION_TOKEN");
     utils::temp::Dir dir;
     utils::temp::File ca(dir.path, "ca.pem", utils::random::buffer(32));
-    utils::temp::File token(dir.path, "token", utils::random::buffer(32));
-    utils::temp::Env token_file_env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", token.path);
+    const std::string token_path = dir.path + "/token";
+    write_token(token_path, "token");
+    utils::temp::Env token_file_env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", token_path);
 
     S3Init init;
 
