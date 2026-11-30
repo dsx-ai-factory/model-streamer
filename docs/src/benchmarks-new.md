@@ -155,13 +155,6 @@ Throughput was 14.7–16.6 GiB/s, which is 77–87% of the 19 GiB/s ceiling. S3 
 share of its ceiling of the three storage types. Load time grew with model size at 0.06–0.07
 seconds per GiB. The three runs of each test differed by 0.3–0.6 seconds.
 
-### Model Size and GPU Count
-
-Local throughput was highest on 4 and 8 GPUs. NFS and S3 throughput changed little between
-models: 17.7–22.9 GiB/s and 14.7–16.6 GiB/s. Model, size and GPU count change together in these
-tests, so we cannot assign a difference to one of them. To measure one factor, load the same
-model on a different number of GPUs.
-
 ## Reproduce the Results
 
 The benchmark that produced these results is in this repository. See the
