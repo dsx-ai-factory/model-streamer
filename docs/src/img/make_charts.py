@@ -30,12 +30,16 @@ STREAMER_S = [[1.53, 4.68, 4.15, 10.73], [3.28, 8.55, 10.26, 28.04], [4.07, 10.3
 STREAMER_GIBPS = [[39.9, 32.4, 55.9, 59.8], [18.6, 17.7, 22.6, 22.9], [15.0, 14.7, 16.6, 15.6]]
 INSTANT_S = [[2.50, 6.36, 4.79, 11.04], [7.01, 9.53, 14.40, 41.91], [6.72, 14.70, 20.83, 70.46]]
 
+# Every chart color is NVIDIA green, #76B900, or a darker or lighter tint of it.
+# Every chart color is NVIDIA green, #76B900, or a darker or lighter step of it.
 GREEN = "#76B900"
+DARK_GREEN = "#3F8500"
+LIGHT_GREEN = "#B5DE63"
 THEMES = {
-    "": dict(bg="#FFFFFF", fg="#1A1A1A", muted="#8A8A8A", grid="#E3E3E3", gray="#8C8C8C",
-             greens=["#76B900", "#4B7400", "#B6DC6C"]),
-    "-dark": dict(bg="#161616", fg="#F0F0F0", muted="#A0A0A0", grid="#333333", gray="#8C8C8C",
-                  greens=["#76B900", "#4B7400", "#B6DC6C"]),
+    "": dict(bg="#FFFFFF", fg="#1A1A1A", muted="#8A8A8A", grid="#E3E3E3", baseline=LIGHT_GREEN,
+             line=DARK_GREEN, greens=[DARK_GREEN, GREEN, LIGHT_GREEN]),
+    "-dark": dict(bg="#161616", fg="#F0F0F0", muted="#A0A0A0", grid="#333333", baseline=DARK_GREEN,
+                  line=LIGHT_GREEN, greens=[DARK_GREEN, GREEN, LIGHT_GREEN]),
 }
 for name in ("Arial", "Helvetica Neue", "Helvetica", "DejaVu Sans"):
     if any(f.name == name for f in font_manager.fontManager.ttflist):
@@ -122,9 +126,9 @@ def fig_ceiling(t, suffix):
         for x, v in zip(xs, STREAMER_GIBPS[s]):
             ax.text(x, ceil * 0.025, f"{v / ceil:.0%}", ha="center", va="bottom", fontsize=9.5,
                     fontweight="bold", color="#10200A" if True else t["fg"], zorder=5)
-        ax.axhline(ceil, color=t["fg"], linewidth=1.3, linestyle=(0, (4, 3)), zorder=2)
+        ax.axhline(ceil, color=t["line"], linewidth=1.3, linestyle=(0, (4, 3)), zorder=2)
         ax.text(3.45, ceil * 0.985, f"ceiling {ceil} GiB/s", ha="right", va="top", fontsize=10,
-                color=t["fg"], fontweight="bold")
+                color=t["line"], fontweight="bold")
         ax.set_ylim(0, ceil * 1.16)
         ax.set_xlim(-0.55, 3.55)
         ax.set_title(STORAGE[s], fontsize=12, fontweight="bold", color=t["fg"], pad=12)
@@ -149,7 +153,7 @@ def fig_comparison(t, suffix):
         w = 0.38
         a = [i - w / 2 - 0.01 for i in range(4)]
         b = [i + w / 2 + 0.01 for i in range(4)]
-        ha = bars(ax, a, INSTANT_S[s], t["gray"], w, lambda v: f"{v:.1f}", t, size=8)
+        ha = bars(ax, a, INSTANT_S[s], t["baseline"], w, lambda v: f"{v:.1f}", t, size=8)
         hb = bars(ax, b, STREAMER_S[s], GREEN, w, lambda v: f"{v:.1f}", t, size=8)
         top = max(INSTANT_S[s]) * 1.22
         for i in range(4):
