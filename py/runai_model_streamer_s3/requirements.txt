@@ -1,6 +1,0 @@
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
-
-# Runtime requirements: setup.py reads them as install_requires.
-# 1.28.0 is the first boto3 that reads AWS_ENDPOINT_URL*, which files.py needs to target the same endpoint as the C++.
-boto3>=1.28.0
