@@ -1,4 +1,7 @@
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
+# SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Christian Heimes
 # SPDX-License-Identifier: Apache-2.0
 
 import os
@@ -50,7 +53,8 @@ assert_lib_exists()
 setup(
     name="runai-model-streamer",
     version=VERSION,
-    license_files=("LICENSE", "THIRD_PARTY_NOTICES.txt"),
+    # attribution: ships NOTICE (third-party notices, kept current by the Renovate pipeline)
+    license_files=("LICENSE", "NOTICE"),
     packages=find_packages(),
     package_data={"runai_model_streamer": [LIB]},
     install_requires=read_requirements(),

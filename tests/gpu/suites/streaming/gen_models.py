@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Synthetic safetensors models for the real-GPU tests.
 
@@ -76,6 +76,8 @@ DTYPES = {
     "BF16": (2, "random"),
     "F8_E4M3": (1, "random"),
     "F8_E5M2": (1, "random"),
+    "F8_E4M3FNUZ": (1, "random"),
+    "F8_E5M2FNUZ": (1, "random"),
     "F8_E8M0": (1, "random"),
     "F4": (1, "random"),
     "C64": (8, "random"),
@@ -168,6 +170,14 @@ def packed_shape(dtype, shape):
     if values == 1:
         return list(shape)
     return list(shape[:-1]) + [shape[-1] // values]
+
+
+def header_dtypes(path):
+    """tensor name -> dtype name, as the header of a safetensors file records it."""
+    with open(path, "rb") as handle:
+        (length,) = struct.unpack("<Q", handle.read(8))
+        header = json.loads(handle.read(length))
+    return {name: entry["dtype"] for name, entry in header.items() if name != "__metadata__"}
 
 
 # ----------------------------------------------------------------------------------------------------------

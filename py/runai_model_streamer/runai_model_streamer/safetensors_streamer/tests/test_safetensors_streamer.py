@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -191,6 +191,8 @@ class TestSafetensorsStreamer(unittest.TestCase):
             with patch.object(
                 streamer, "set_is_distributed",
                 side_effect=lambda *_a: setattr(streamer, "is_distributed", True),
+            ), patch.object(
+                streamer.distributed_streamer, "create_group"
             ), patch.object(
                 streamer.distributed_streamer, "stream_files", side_effect=empty_partition
             ):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
@@ -18,7 +18,7 @@ case "$1" in
         ;;
 esac
 
-git clone --recurse-submodules --depth 1 --branch "1.11.924" https://github.com/aws/aws-sdk-cpp /opt/aws-sdk-cpp
+git clone --recurse-submodules --depth 1 --branch "${AWS_SDK_CPP_VERSION:?}" https://github.com/aws/aws-sdk-cpp /opt/aws-sdk-cpp
 cd /opt/aws-sdk-cpp
 
 cmake -DBUILD_ONLY="s3-crt" \

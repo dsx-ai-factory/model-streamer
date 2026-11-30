@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 import os
@@ -108,6 +108,15 @@ class LibstreamerDLLWrapper:
             ctypes.POINTER(ctypes.c_size_t),
         ]
         self.fn_runai_probe_direct_block_size.restype = ctypes.c_int
+
+        self.fn_runai_fs_readers_per_mount = self.lib.runai_file_streamer_fs_readers_per_mount
+        self.fn_runai_fs_readers_per_mount.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        self.fn_runai_fs_readers_per_mount.restype = ctypes.c_int
 
         RunaiFileListCallback = ctypes.CFUNCTYPE(
             None,                # return void

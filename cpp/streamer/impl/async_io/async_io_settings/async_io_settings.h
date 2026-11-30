@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -47,6 +47,15 @@ class AsyncIoSettings
     // latency for any storage we run on. 1024 is roughly 34x that, and twice the largest depth
     static constexpr unsigned MinDepth = 3;
     static constexpr unsigned MaxDepth = 1024;
+
+    // How many readers ONE PROCESS may build for a mount whose node-wide budget is this deep, given
+    // the count that was asked for. A reader never runs below MinDepth, so more readers than the
+    // process's share of the budget allows would put more requests in flight than the budget names.
+    // At least one, because a mount with no reader reads nothing.
+    //
+    // The one place this rule lives: the pool builds the readers and the C API reports them, and a
+    // second copy would let a caller size a ring for readers that are never built.
+    static unsigned readers_within(unsigned asked, unsigned node_wide_depth);
 
     // Bytes per request, clamped to what the kernel will read in one go. Beyond that the kernel
     // short-reads and the caller re-stages, so the bytes actually in flight would be depth x the cap

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 """Read the external inputs of .devcontainer/Dockerfile and of the shell scripts it runs: base images,
@@ -9,6 +9,7 @@ Every reader takes the text of the file and its path. A path that ends in `.sh` 
 (every line is a command); any other path is read as a Dockerfile (the `RUN` instructions)."""
 
 import os
+import posixpath
 import re
 
 from util import REPO, requirement_lines
@@ -76,6 +77,24 @@ def is_script(path):
     return path.endswith(".sh")
 
 
+def copy_map(text):
+    """{path inside the image: path in the repository} for the files the COPY instructions of a
+    Dockerfile place. A destination that ends in `/` (or several sources) is a directory, and each
+    source keeps its file name. Directories and globs are listed as written."""
+    found = {}
+    for _, word, rest in instructions(text):
+        if word != "COPY":
+            continue
+        tokens = [token for token in rest.split() if not token.startswith("--")]
+        if len(tokens) < 2:
+            continue
+        sources, destination = tokens[:-1], tokens[-1]
+        for source in sources:
+            into_directory = destination.endswith("/") or len(sources) > 1
+            found[destination.rstrip("/") + "/" + posixpath.basename(source) if into_directory else destination] = source
+    return found
+
+
 def runs(text, path):
     """The shell commands of a file as (line, command): the `RUN` instructions of a Dockerfile, or
     every logical line of a script."""
@@ -96,6 +115,27 @@ def base_images(text):
         match = re.match(r"(\S+?)(?::([^@\s/]+))?(?:@(sha256:[0-9a-f]+))?(?:\s+AS\s+(\S+))?$", rest, re.I)
         found.append((number, match.group(1), match.group(2), match.group(3), match.group(4)))
     return found
+
+
+def external_images(text):
+    """(images, final): the images the FROM lines pull, and the one the last stage builds on.
+
+    A `FROM base AS devcontainer` line whose image is the name of an earlier stage pulls nothing: it
+    continues that stage, so it is not an image of its own. `images` has each pulled image once, as
+    `base_images` gives it (line, image, tag, digest, stage name); `final` is the image the last stage
+    starts from, following stage names back to a pulled image."""
+    stages, images, final = {}, [], None
+    for item in base_images(text):
+        line, image, tag, digest, stage = item
+        if image in stages and not tag and not digest:
+            origin = stages[image]
+        else:
+            origin = item
+            images.append(item)
+        if stage:
+            stages[stage] = origin
+        final = origin
+    return images, final
 
 
 def _tokens(segment):
@@ -230,39 +270,106 @@ def script_variables(text):
     return common, specific
 
 
+def script_file_variables(text):
+    """{name: absolute path} for the `NAME=$(cat FILE)` lines of a script, where FILE is relative to
+    the directory the last `cd /absolute/dir` before the line moved to. The script is not run: the
+    path says which file of the image holds the value (a version a COPY instruction placed)."""
+    found, cwd = {}, None
+    for _, line in logical_lines(text):
+        move = re.match(r"cd\s+(/\S+)\s*$", line)
+        if move:
+            cwd = move.group(1)
+            continue
+        assignment = re.match(r"([A-Za-z_]\w*)=\$\(\s*cat\s+(\S+)\s*\)\s*$", line)
+        if assignment:
+            path = assignment.group(2).strip("\"'")
+            if path.startswith("/") or cwd:
+                found[assignment.group(1)] = path if path.startswith("/") else posixpath.join(cwd, path)
+    return found
+
+
 def _expand(text, variables):
-    """Replace `${NAME}` by the value of NAME, also inside the values."""
+    """Replace `${NAME}` by the value of NAME, also inside the values, and the shell forms the
+    scripts use: `${NAME//a/b}` (replace every a), `${NAME%pattern}` (drop the shortest matching
+    suffix, pattern a glob), `${NAME:?}` (NAME, required) and `${NAME:-default}`."""
+    import fnmatch
+
+    def value(match):
+        name, operator, argument = match.group(1), match.group(2), match.group(3)
+        if operator == ":-" and not variables.get(name):
+            return argument
+        if name not in variables:
+            return match.group(0)
+        found = variables[name]
+        if operator == "//":
+            old, _, new = argument.partition("/")
+            return found.replace(old, new)
+        if operator == "%":
+            for cut in range(len(found), -1, -1):
+                if fnmatch.fnmatchcase(found[cut:], argument):
+                    return found[:cut]
+        return found
+
     for _ in range(5):
-        replaced = re.sub(r"\$\{(\w+)\}", lambda m: variables.get(m.group(1), m.group(0)), text)
+        replaced = re.sub(r"\$\{(\w+)(?:(//|%|:\?|:-)([^}]*))?\}", value, text)
         if replaced == text:
             break
         text = replaced
     return text
 
 
-def _script_environment(text, arch):
-    """The variables of a script when it runs for `arch` (a key of SCRIPT_ARCHES)."""
+def dockerfile_arguments(path=None):
+    """The default of every `ARG NAME=value` in the Dockerfile: the versions it passes to the
+    scripts it runs (`RUN NAME="$NAME" bash script.sh`)."""
+    import os
+
+    path = path or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))), DOCKERFILE)
+    found = {}
+    try:
+        with open(path) as handle:
+            for line in handle:
+                match = re.match(r"\s*ARG\s+([A-Za-z_]\w*)=(\S*)", line)
+                if match and match.group(1) not in found:
+                    found[match.group(1)] = match.group(2).strip("\"'")
+    except OSError:
+        pass
+    return found
+
+
+def _script_environment(text, arch, read_value=None):
+    """The variables of a script when it runs for `arch` (a key of SCRIPT_ARCHES). `read_value(path)`
+    gives the text of a file of the image that a `NAME=$(cat FILE)` line reads, or None."""
     common, specific = script_variables(text)
-    variables = dict(common)
+    variables = dockerfile_arguments()
+    variables.update(common)
     variables.update(specific[arch])
     for name, value in common.items():
         if value == "$1":  # `target_arch=$1`: the architecture argument
             variables[name] = arch
+    if read_value:
+        for name, path in script_file_variables(text).items():
+            value = read_value(path)
+            if value is not None:
+                variables[name] = value.strip()
     return variables
 
 
-def _script_downloads(text, path):
+def _script_downloads(text, path, read_value=None):
     found = []
-    environments = {arch: _script_environment(text, arch) for arch in SCRIPT_ARCHES}
+    environments = {arch: _script_environment(text, arch, read_value) for arch in SCRIPT_ARCHES}
     for number, line in logical_lines(text):
         for segment in _segments(line):
             if not re.match(r"curl\b", segment):
                 continue
             urls = read_urls(segment)
+            if not urls:  # `curl ... "${LIBURING_URL:?}"`: the URL is the value of a variable
+                urls = [token for token in re.findall(r"\$\{\w+[^}]*\}", segment)
+                        if URL_START.match(_expand(token, environments["amd64"]))][:1]
             if not urls:
                 continue
             output = re.search(r"-o\s+(\S+)", segment)
-            filename = output.group(1) if output else None
+            filename = _expand(output.group(1), environments["amd64"]) if output else None
             per_arch = {SCRIPT_ARCHES[arch]: _expand(urls[0], environments[arch]) for arch in SCRIPT_ARCHES}
             for url in per_arch.values():
                 if "$" in url:
@@ -270,7 +377,9 @@ def _script_downloads(text, path):
                                      "branch or an assignment, or teach script_variables about the new shape" % (path, number, url))
             pins = {}
             if filename:
-                pinned = re.search(r'echo\s+"(\S+)\s+%s"\s*\|\s*sha256sum' % re.escape(filename), text)
+                # The checksum line may spell the file name differently (`${V}` against `${V:?}`).
+                pinned = next((m for m in re.finditer(r'echo\s+"(\S+)\s+(\S+)"\s*\|\s*sha256sum', text)
+                               if _expand(m.group(2), environments["amd64"]) == filename), None)
                 if pinned:
                     for arch, name in SCRIPT_ARCHES.items():
                         value = _expand(pinned.group(1), environments[arch])
@@ -285,12 +394,13 @@ def _script_downloads(text, path):
     return found
 
 
-def downloads(text, path=DOCKERFILE):
+def downloads(text, path=DOCKERFILE, read_value=None):
     """Archives and scripts fetched with curl or wget, as dicts with line, filename, urls ({arch: url})
     and sha256 ({arch: hash}) where the file pins one. In a script the pin is an `echo "<hash>  <file>" |
-    sha256sum -c -` line anywhere in the script; the architecture comes from `case amd64)` branches."""
+    sha256sum -c -` line anywhere in the script; the architecture comes from `case amd64)` branches.
+    `read_value(path)` reads a file of the image for the `NAME=$(cat FILE)` lines of a script."""
     if is_script(path):
-        return _script_downloads(text, path)
+        return _script_downloads(text, path, read_value)
     found = []
     for number, word, rest in instructions(text):
         if word != "RUN" or "curl" not in rest:
@@ -322,13 +432,14 @@ def git_clones(text, path=DOCKERFILE):
     """`git clone` lines as (line, url, ref) where ref is --branch or a later `git checkout`."""
     found = []
     current = None  # the clone that a later `git checkout` applies to
+    variables = _script_environment(text, "amd64") if is_script(path) else dockerfile_arguments()
     for number, rest in runs(text, path):
         if "git clone" not in rest and "git checkout" not in rest:
             continue
         if not is_script(path):
             current = None  # in a Dockerfile a checkout applies to a clone of the same RUN only
         for segment in _segments(rest):
-            tokens = _tokens(segment)
+            tokens = [_expand(token, variables) for token in _tokens(segment)]
             if tokens[:2] == ["git", "clone"]:
                 branch = None
                 for index, token in enumerate(tokens):

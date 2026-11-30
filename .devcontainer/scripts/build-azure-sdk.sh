@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
@@ -23,7 +23,7 @@ export AZURE_SDK_DISABLE_AUTO_VCPKG=1
 
 git clone --recurse-submodules https://github.com/Azure/azure-sdk-for-cpp /opt/azure-sdk-cpp
 cd /opt/azure-sdk-cpp
-git checkout azure-storage-blobs_12.15.0
+git checkout "azure-storage-blobs_${AZURE_STORAGE_BLOBS_VERSION:?}"
 
 # Helper function to build Azure SDK components
 build_azure_sdk_components() {
