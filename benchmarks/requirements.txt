@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# What bench.py loads with. Install into the Python that runs it:
+#     pip install -r benchmarks/requirements.txt
+#
+# Each package is pinned to its latest release, and Renovate moves the pins.
+#
+# The streamer is not here: the benchmark measures the one already installed in this Python, and bench.py
+# says so when there is none. The streamer brings torch.
+safetensors==0.8.0
+
+# For the InstantTensor tests. Without it they are left out and the rest still runs.
+instanttensor==0.2.3
+
+# For the vLLM tests. Without it they are left out and the rest still runs. It pins its own torch.
+vllm==0.34.0
+
+# For a model on S3: downloads it for the loaders that read only local files, and calibrates S3.
+s5cmd==0.3.3
+
+# Not a Python package, so not installed from here: fio, for the disk ceilings (apt-get install fio).
