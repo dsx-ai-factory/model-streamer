@@ -4,4 +4,4 @@
 # Python packages of the devcontainer image: the Dockerfile copies this file and installs from it.
 boto3
 cpplint==1.5.4
-pytest
+pytest==8.3.5
