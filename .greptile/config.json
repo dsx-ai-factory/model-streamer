@@ -1,0 +1,50 @@
+{
+  "strictness": 2,
+  "commentTypes": ["logic", "syntax"],
+  "ignorePatterns": "COPYRIGHT\n**/NOTICE",
+  "instructions": "COPYRIGHT and every NOTICE file are generated from attribution.json by the repo-housekeeper Renovate workflow. Never ask for them to be regenerated or hand-edited in a pull request, and never report them as stale. Never ask a contributor to remove or edit an existing copyright notice or its year. Public C, C++ and Python APIs, package names and release artifact names must stay backward compatible.",
+  "rules": [
+    {
+      "id": "cpp-lifetime-and-threads",
+      "rule": "Flag use after free and dangling references to buffers whose owner may be released before worker threads finish writing into them; data races on state shared between worker threads without a lock or atomic; exceptions escaping an extern \"C\" function; error codes lost across the C API boundary; unchecked size or offset arithmetic that can overflow; resources not released on error paths.",
+      "scope": ["cpp/**/*.cc", "cpp/**/*.cpp", "cpp/**/*.h", "cpp/**/*.hpp"],
+      "severity": "high"
+    },
+    {
+      "id": "py-native-handles",
+      "rule": "Flag native handles or buffers released while still referenced, broad `except` clauses that hide errors from the native layer, and changes that break the public Python API or package names.",
+      "scope": ["py/**/*.py"],
+      "severity": "medium"
+    },
+    {
+      "id": "docker-base-image",
+      "rule": "Base images must be pinned to a version or digest, not :latest. The devcontainer base stays on ubuntu:20.04 so built wheels keep the manylinux_2_28 glibc floor; flag anything that raises it.",
+      "scope": ["**/Dockerfile", ".devcontainer/**"],
+      "severity": "high"
+    },
+    {
+      "id": "devcontainer-pins-consistent",
+      "rule": "Toolchain and SDK pins under .devcontainer/ must stay consistent with compatibility.h, the gcs README, attribution.json and the mappings in .github/scripts/dependencies/categories.json. Flag a pin changed in one place and not in the others.",
+      "scope": [".devcontainer/**", "attribution.json", ".github/scripts/dependencies/**"],
+      "severity": "medium"
+    },
+    {
+      "id": "workflow-injection",
+      "rule": "Flag ${{ }} expressions with attacker-controlled data (github.event.pull_request.*, github.head_ref, branch names, PR titles, or step outputs derived from them) inside run: or actions/github-script script bodies; pass them through env: instead. Flag approval, auto-merge or secret use gated on branch-name prefixes; gate on github.actor or the PR author. Flag pull_request_target or workflow_run jobs that check out PR head code, and missing top-level permissions: blocks.",
+      "scope": [".github/workflows/**"],
+      "severity": "high"
+    },
+    {
+      "id": "scripts-tls",
+      "rule": "Flag TLS verification disabled (verify=False, curl -k) on requests that carry passwords, tokens or secrets.",
+      "scope": [".github/scripts/**"],
+      "severity": "high"
+    },
+    {
+      "id": "spdx-headers",
+      "rule": "Every source file needs the SPDX copyright and license header described in CONTRIBUTING.md.",
+      "scope": ["**/*.cc", "**/*.h", "**/*.cpp", "**/*.hpp", "**/*.py", "**/*.sh", "**/*.bazel"],
+      "severity": "low"
+    }
+  ]
+}
