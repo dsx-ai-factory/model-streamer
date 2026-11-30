@@ -2,9 +2,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-License-Identifier: Apache-2.0
 
+import datetime
+import http.server
 import json
 import shutil
+import ssl
+import subprocess
 import tempfile
+import threading
 import unittest
 import os
 import time
@@ -218,6 +223,139 @@ class TestS3SpecificEndpointUrl(unittest.TestCase):
         with patch.dict(os.environ, {"AWS_ENDPOINT_URL_S3": self.server.url}):
             os.environ.pop("AWS_ENDPOINT_URL", None)  # restored by patch.dict
             self._stream_and_compare()
+
+
+class CredentialEndpoint:
+    """
+    HTTPS endpoint that answers every request with the given S3 keys as temporary credentials and
+    records the Authorization header it was sent. Its certificate is signed by a CA made for this
+    endpoint, written to `ca_file`.
+    """
+    def __init__(self, directory, access_key, secret_key):
+        self.ca_file = os.path.join(directory, "ca.pem")
+        self.tokens = []
+
+        def openssl(*args):
+            subprocess.run(["openssl", *args], cwd=directory, check=True, capture_output=True)
+
+        openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                "-keyout", "ca.key", "-out", "ca.pem", "-subj", "/CN=credential-endpoint-ca")
+        openssl("req", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=localhost")
+        with open(os.path.join(directory, "san.cnf"), "w") as f:
+            f.write("subjectAltName=DNS:localhost")
+        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                "-CAcreateserial", "-days", "1", "-extfile", "san.cnf", "-out", "server.pem")
+
+        tokens = self.tokens
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                tokens.append(self.headers.get("Authorization"))
+                expiration = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+                body = json.dumps({
+                    "AccessKeyId": access_key,
+                    "SecretAccessKey": secret_key,
+                    "Token": "",
+                    "Expiration": expiration.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(os.path.join(directory, "server.pem"), os.path.join(directory, "server.key"))
+        self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
+        self.url = f"https://localhost:{self._server.server_address[1]}/credentials"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
+class TestS3CredentialEndpoint(unittest.TestCase):
+    """
+    Credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI (issue #407): the request to an https
+    credential endpoint trusts the CA file, so an endpoint signed by a CA that is only in that file
+    resolves credentials for the read.
+    """
+    DIRECTORY = "credential-endpoint"
+    TOKEN = "service-account-token"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = SeaweedFSServer()
+        cls.server.wait_for_startup()
+        cls.bucket = os.getenv("AWS_BUCKET")
+        cls.temp_dir = tempfile.mkdtemp()
+        cls.file_path = create_random_safetensors(cls.temp_dir)
+        cls.server.upload_file(cls.bucket, cls.DIRECTORY, cls.file_path)
+
+        cls.endpoint = CredentialEndpoint(cls.temp_dir, cls.server.key, cls.server.password)
+        cls.token_file = os.path.join(cls.temp_dir, "token")
+        with open(cls.token_file, "w") as f:
+            f.write(cls.TOKEN)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.endpoint.stop()
+        shutil.rmtree(cls.temp_dir)
+
+    def _stream(self):
+        tensors = {}
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_file(f"s3://{self.bucket}/{self.DIRECTORY}/model.safetensors", None, "cpu")
+            for name, tensor in streamer.get_tensors():
+                tensors[name] = tensor
+        return tensors
+
+    def _endpoint_environment(self, **extra):
+        # The static keys of the test environment come first in the credential chain, so they are
+        # removed: the endpoint is then the only source of credentials
+        environment = patch.dict(os.environ, {
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI": self.endpoint.url,
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": self.token_file,
+            **extra,
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CA_BUNDLE"):
+            if name not in extra:
+                os.environ.pop(name, None)  # restored by patch.dict
+
+    def test_read_with_credentials_from_endpoint_behind_ca_file(self):
+        self._endpoint_environment(AWS_CA_BUNDLE=self.endpoint.ca_file)
+        self.endpoint.tokens.clear()
+
+        our = self._stream()
+
+        their = {}
+        with safe_open(self.file_path, framework="pt", device="cpu") as f:
+            for name in f.keys():
+                their[name] = f.get_tensor(name)
+        equal, message = tensor_maps_are_equal(our, their)
+        if not equal:
+            self.fail(f"Tensor mismatch: {message}")
+        self.assertIn(self.TOKEN, self.endpoint.tokens)
+
+    def test_read_fails_without_ca_file(self):
+        # Shows that the read above depends on the CA file: nothing else in the environment
+        # provides credentials or trusts the endpoint
+        self._endpoint_environment()
+        self.endpoint.tokens.clear()
+
+        with self.assertRaises(Exception):
+            self._stream()
+        self.assertEqual(self.endpoint.tokens, [])
 
 
 if __name__ == "__main__":
