@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Python packages of the devcontainer image: the Dockerfile copies this file and installs from it.
-boto3
+boto3==1.37.38
 cpplint==1.5.4
 pytest==8.3.5
