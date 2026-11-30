@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include <aws/core/auth/AWSCredentialsProvider.h>
 #include <aws/core/http/Scheme.h>
 
 #include "s3/client_configuration/client_configuration.h"
@@ -37,6 +38,17 @@ struct EndpointParseResult
 };
 
 EndpointParseResult parse_endpoint_scheme(const Aws::String & endpoint);
+
+// Credentials from the endpoint at uri, requested with the CA file. The token file, when set, is read
+// on every request.
+std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credential_endpoint_provider(const Aws::String & ca_file,
+                                                                                const Aws::String & uri,
+                                                                                const Aws::String & token,
+                                                                                const Aws::String & token_file);
+
+// The default credential chain with credential_endpoint_provider ahead of the SDK's provider for an
+// https AWS_CONTAINER_CREDENTIALS_FULL_URI. Null without a CA file or such an endpoint.
+std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credential_endpoint_chain(const Aws::String & ca_file);
 
 // Preserve AWS's retryability classification after the CRT retry policy is exhausted while never retrying
 // permanent client-side failures. Feature enablement is applied separately at the response call site.

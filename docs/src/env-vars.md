@@ -394,6 +394,8 @@ Specifies the path to a certificate bundle to use for HTTPS certificate validati
 
 If defined, this environment variable overrides the value for the profile setting ca_bundle.
 
+The file is also used for the request to an `https` credential endpoint set with `AWS_CONTAINER_CREDENTIALS_FULL_URI`. If the endpoint's certificate is not covered by the file, the request is tried again with the system certificates.
+
 #### Values accepted
 
 String
