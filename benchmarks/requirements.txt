@@ -4,17 +4,20 @@
 # What bench.py loads with. Install into the Python that runs it:
 #     pip install -r benchmarks/requirements.txt
 #
-# The streamer brings torch. An already installed streamer is kept, so a build under test is not replaced.
-runai-model-streamer
-safetensors
+# Each package is pinned to its latest release, and Renovate moves the pins.
+#
+# The streamer brings torch. To measure a build of the streamer, install it after these, so it replaces the
+# release pinned here.
+runai-model-streamer==0.17.3
+safetensors==0.8.0
 
 # For the InstantTensor tests. Without it they are left out and the rest still runs.
-instanttensor
+instanttensor==0.2.3
 
 # For the vLLM tests. Without it they are left out and the rest still runs. It pins its own torch.
-vllm
+vllm==0.34.0
 
 # For a model on S3: downloads it for the loaders that read only local files, and calibrates S3.
-s5cmd
+s5cmd==0.3.3
 
 # Not a Python package, so not installed from here: fio, for the disk ceilings (apt-get install fio).

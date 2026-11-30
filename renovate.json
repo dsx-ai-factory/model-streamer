@@ -11,7 +11,8 @@
   "includePaths": [
     "cpp/**",
     ".devcontainer/**",
-    "py/**"
+    "py/**",
+    "benchmarks/**"
   ],
   "packageRules": [
     {

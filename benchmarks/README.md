@@ -13,6 +13,8 @@ data fails.
 - Linux
 - The packages in [`requirements.txt`](requirements.txt):
   `pip install -r benchmarks/requirements.txt`
+  - Each is pinned to its latest release, and Renovate moves the pins. To
+    measure a build of the streamer, install it after these.
   - `runai-model-streamer` (which brings `torch`) and `safetensors` are
     required; `bench.py` checks for them and says what is missing.
   - `instanttensor` is for the InstantTensor tests. Without it they are left
