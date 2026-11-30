@@ -32,12 +32,6 @@ from the file system or from S3. Load time depends mostly on how fast the storag
 | Runs | Three per test; the tables show the median |
 | Page cache | Cold before every run |
 
-A ceiling is the fastest rate the storage gave in a direct test, without a loader. The local and
-NFS ceilings are parallel direct reads. The NFS ceiling was measured with fio. The S3 ceiling is
-parallel GET, measured with s5cmd. See
-[Machine ceilings](../../benchmarks/README.md#machine-ceilings) for how the benchmark measures
-them.
-
 ### Models
 
 | Model | Size | Safetensors files | Tensors | Average tensor | Largest tensor | Data type | GPUs |
@@ -68,6 +62,12 @@ startup, worker creation, kernel compilation and CUDA graph capture.
 
 **Throughput** is the model size divided by the load time. Each rank receives every tensor and
 keeps its share, so throughput counts the model once, not the data written to every GPU.
+
+**Ceiling** is the fastest rate the storage gave in a direct test, without a loader. The local and
+NFS ceilings are parallel direct reads. The NFS ceiling was measured with fio. The S3 ceiling is
+parallel GET, measured with s5cmd. See
+[Machine ceilings](../../benchmarks/README.md#machine-ceilings) for how the benchmark measures
+them.
 
 **Share of ceiling** is the throughput divided by the ceiling of the storage that held the model.
 
