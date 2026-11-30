@@ -1,6 +1,6 @@
 # Model Streamer Benchmarks
 
-We tested the Run:ai Model Streamer on four models of 61 to 641 GiB, on one to eight NVIDIA B200
+We tested the Model Streamer on four models of 61 to 641 GiB, on one to eight NVIDIA B200
 GPUs. We loaded each model through vLLM from local NVMe, NFS and S3 (SeaweedFS). The largest
 model, DeepSeek-R1, loaded in 10.73 seconds from local NVMe, 28.04 from NFS and 41.01 from S3.
 Throughput was 14.7–59.8 GiB/s. Read the [Limitations](#limitations) before you compare these
