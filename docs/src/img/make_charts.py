@@ -4,7 +4,8 @@
 
     python3 docs/src/img/make_charts.py
 
-Writes a light and a dark PNG of each figure next to this file.
+Writes a light and a dark PNG of each figure next to this file. The load time by storage figure has a light
+PNG only.
 """
 import pathlib
 
@@ -29,6 +30,7 @@ CEILING = [91, 38, 19]  # GiB/s
 STREAMER_S = [[1.53, 4.68, 4.15, 10.73], [3.28, 8.55, 10.26, 28.04], [4.07, 10.34, 14.00, 41.01]]
 STREAMER_GIBPS = [[39.9, 32.4, 55.9, 59.8], [18.6, 17.7, 22.6, 22.9], [15.0, 14.7, 16.6, 15.6]]
 INSTANT_S = [[2.50, 6.36, 4.79, 11.04], [7.01, 9.53, 14.40, 41.91], [6.72, 14.70, 20.83, 70.46]]
+SAFETENSORS_S = [5.86, 18.83, 38.89, 122.57]  # local NVMe only
 
 # Every chart color is NVIDIA green, #76B900, or a darker or lighter tint of it.
 # Every chart color is NVIDIA green, #76B900, or a darker or lighter step of it.
@@ -36,9 +38,9 @@ GREEN = "#76B900"
 DARK_GREEN = "#3F8500"
 LIGHT_GREEN = "#B5DE63"
 THEMES = {
-    "": dict(bg="#FFFFFF", fg="#1A1A1A", muted="#8A8A8A", grid="#E3E3E3", baseline=LIGHT_GREEN,
+    "": dict(bg="#FFFFFF", fg="#1A1A1A", muted="#8A8A8A", grid="#E3E3E3", baseline=LIGHT_GREEN, far="#DCEFB4",
              line=DARK_GREEN, greens=[DARK_GREEN, GREEN, LIGHT_GREEN]),
-    "-dark": dict(bg="#161616", fg="#F0F0F0", muted="#A0A0A0", grid="#333333", baseline=DARK_GREEN,
+    "-dark": dict(bg="#161616", fg="#F0F0F0", muted="#A0A0A0", grid="#333333", baseline=DARK_GREEN, far="#28540A",
                   line=LIGHT_GREEN, greens=[DARK_GREEN, GREEN, LIGHT_GREEN]),
 }
 for name in ("Arial", "Helvetica Neue", "Helvetica", "DejaVu Sans"):
@@ -150,16 +152,16 @@ def fig_comparison(t, suffix):
     fig, axes = plt.subplots(1, 3, figsize=(11, 5.4), dpi=200)
     style(fig, axes, t)
     for s, ax in enumerate(axes):
-        w = 0.38
-        a = [i - w / 2 - 0.01 for i in range(4)]
-        b = [i + w / 2 + 0.01 for i in range(4)]
-        ha = bars(ax, a, INSTANT_S[s], t["baseline"], w, lambda v: f"{v:.1f}", t, size=8)
-        hb = bars(ax, b, STREAMER_S[s], GREEN, w, lambda v: f"{v:.1f}", t, size=8)
-        top = max(INSTANT_S[s]) * 1.22
-        for i in range(4):
-            ratio = INSTANT_S[s][i] / STREAMER_S[s][i]
-            ax.text(i, max(INSTANT_S[s][i], STREAMER_S[s][i]) + top * 0.10, f"{ratio:.2f}×",
-                    ha="center", va="bottom", fontsize=10, color=t["fg"], fontweight="bold")
+        # Safetensors was run from local NVMe only, so that panel has a third bar
+        series = [(INSTANT_S[s], t["baseline"]), (STREAMER_S[s], GREEN)]
+        if s == 0:
+            series.insert(0, (SAFETENSORS_S, t["far"]))
+        w = (0.76 if len(series) == 2 else 0.86) / len(series)
+        handles = []
+        for k, (values, color) in enumerate(series):
+            xs = [i + (k - (len(series) - 1) / 2) * (w + 0.02) for i in range(4)]
+            handles.append(bars(ax, xs, values, color, w, lambda v: f"{v:.1f}", t, size=8 if len(series) == 2 else 6.5)[0])
+        top = max(max(values) for values, _ in series) * 1.06
         ax.set_ylim(0, top * 1.08)
         ax.set_xlim(-0.6, 3.6)
         ax.set_title(STORAGE[s], fontsize=12, fontweight="bold", color=t["fg"], pad=12)
@@ -167,16 +169,17 @@ def fig_comparison(t, suffix):
         ax.tick_params(axis="y", labelsize=10)
         if s == 0:
             ax.set_ylabel("seconds", color=t["muted"], fontsize=11)
-    legend(fig, [ha[0], hb[0]], ["InstantTensor (S3: download + load)", "Model Streamer"], t, y=0.865)
+            first = handles
+    legend(fig, first, ["Safetensors (local NVMe only)", "InstantTensor (S3: download + load)", "Model Streamer"],
+           t, y=0.905)
     fig.text(0.04, 0.985, "Load time", fontsize=15, fontweight="bold", color=t["fg"], va="top")
-    fig.text(0.04, 0.905, "Number above each pair: InstantTensor time divided by Model Streamer time.",
-             fontsize=10, color=t["muted"], va="top")
-    fig.subplots_adjust(left=0.07, right=0.99, top=0.72, bottom=0.14, wspace=0.26)
+    fig.subplots_adjust(left=0.07, right=0.99, top=0.76, bottom=0.14, wspace=0.26)
     fig.savefig(OUT / f"comparison-load-time{suffix}.png", facecolor=t["bg"])
     plt.close(fig)
 
 
 for suffix, theme in THEMES.items():
-    fig_load_time(theme, suffix)
+    if not suffix:  # this figure has no dark variant
+        fig_load_time(theme, suffix)
     fig_ceiling(theme, suffix)
     fig_comparison(theme, suffix)
