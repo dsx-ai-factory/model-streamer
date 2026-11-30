@@ -29,9 +29,18 @@ def check_installed():
     """Say what is missing before anything runs, instead of failing inside the first measured process."""
     needed = {"torch": "torch", "safetensors": "safetensors", "runai_model_streamer": "runai-model-streamer"}
     missing = [pip for module, pip in needed.items() if importlib.util.find_spec(module) is None]
-    if missing:
-        sys.exit(f"bench.py needs {', '.join(missing)} in this Python ({sys.executable}):\n"
-                 f"    pip install -r {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'requirements.txt')}")
+    if not missing:
+        return
+    lines = [f"bench.py needs {', '.join(missing)} in this Python ({sys.executable}):"]
+    if "runai-model-streamer" in missing:
+        lines += ["    the streamer to measure is not installed. Install your build of it, or the latest release:",
+                  "        pip install runai-model-streamer"]
+    if "safetensors" in missing:
+        requirements = os.path.join(os.path.dirname(os.path.abspath(__file__)), "requirements.txt")
+        lines += [f"    pip install -r {requirements}"]
+    if missing == ["torch"]:
+        lines += ["    torch comes with the streamer; reinstall the streamer, or install torch"]
+    sys.exit("\n".join(lines))
 
 
 def main():

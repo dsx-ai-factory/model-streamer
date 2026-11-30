@@ -4,11 +4,10 @@
 # What bench.py loads with. Install into the Python that runs it:
 #     pip install -r benchmarks/requirements.txt
 #
-# The other packages are pinned to their latest release, and Renovate moves the pins.
+# Each package is pinned to its latest release, and Renovate moves the pins.
 #
-# The streamer brings torch. It has no pin: an already installed streamer is kept, so a build under test is
-# not replaced.
-runai-model-streamer
+# The streamer is not here: the benchmark measures the one already installed in this Python, and bench.py
+# says so when there is none. The streamer brings torch.
 safetensors==0.8.0
 
 # For the InstantTensor tests. Without it they are left out and the rest still runs.

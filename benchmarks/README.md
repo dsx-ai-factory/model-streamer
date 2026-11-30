@@ -11,13 +11,15 @@ data fails.
 ## Requirements
 
 - Linux
+- The streamer to measure, installed in the Python that runs the benchmark:
+  a build of yours, or `pip install runai-model-streamer` for the latest
+  release. It brings `torch`. It is not in `requirements.txt`, so installing
+  those never replaces it. `bench.py` stops and says so when the streamer,
+  `torch` or `safetensors` is missing.
 - The packages in [`requirements.txt`](requirements.txt):
   `pip install -r benchmarks/requirements.txt`
-  - Each is pinned to its latest release, and Renovate moves the pins. The
-    streamer is the exception: it has no pin, so an already installed build
-    is kept.
-  - `runai-model-streamer` (which brings `torch`) and `safetensors` are
-    required; `bench.py` checks for them and says what is missing.
+  - Each is pinned to its latest release, and Renovate moves the pins.
+  - `safetensors` is required.
   - `instanttensor` is for the InstantTensor tests. Without it they are left
     out and the rest still runs.
   - `s5cmd` is for a model on S3: it downloads the model for the loaders that
