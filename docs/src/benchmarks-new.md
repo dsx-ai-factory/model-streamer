@@ -223,22 +223,6 @@ Figure 3 shows the same load times.
 | DeepSeek-R1 | 8 × B200 | InstantTensor | 58.1 | 15.3 | 9.1 |
 | | | **Model Streamer** | **59.8** | **22.9** | **15.6** |
 
-### S3 Runs
-
-| Model | Loader | Load time (s) | Runs (s) |
-|---|---|---|---|
-| Qwen3-32B | download + InstantTensor | 6.72 | 6.72, 6.71, 7.67 |
-| | **Model Streamer** | **4.07** | 4.07, 4.08, 3.78 |
-| Qwen3-Next-80B | download + InstantTensor | 14.70 | 16.14, 14.70, 14.32 |
-| | **Model Streamer** | **10.34** | 10.89, 10.26, 10.34 |
-| Nemotron 3.5 Super VL 120B | download + InstantTensor | 20.83 | 19.76, 20.83, 20.98 |
-| | **Model Streamer** | **14.00** | 14.12, 13.79, 14.00 |
-| DeepSeek-R1 | download + InstantTensor | 70.46 | 72.79, 69.47, 70.46 |
-| | **Model Streamer** | **41.01** | 41.01, 41.09, 40.82 |
-
-The download is about 15–16 seconds of the 20.83 seconds for Nemotron, and 58–62 seconds of the
-70.46 seconds for DeepSeek-R1.
-
 ### GPU Memory Left for the KV Cache
 
 | Model | Destination | InstantTensor (GiB per GPU) | Model Streamer (GiB per GPU) | Difference per GPU | Difference in total |
@@ -254,8 +238,8 @@ The download is about 15–16 seconds of the 20.83 seconds for Nemotron, and 58�
   1.03× as parity.
 - **NFS.** The ratio was highest on Qwen3-32B, at 2.14×. The Model Streamer reached 17.7–22.9
   GiB/s and InstantTensor reached 8.7–16.1 GiB/s.
-- **S3.** The ratio was 1.42–1.72×. The InstantTensor runs differed by 1.0–3.3 seconds. The
-  Model Streamer runs differed by 0.3–0.6 seconds.
+- **S3.** The ratio was 1.42–1.72×. InstantTensor spent about 15–16 seconds of its 20.83 seconds
+  on the download for Nemotron, and 58–62 seconds of its 70.46 seconds for DeepSeek-R1.
 - **KV cache.** On one GPU, both loaders left the same memory. On two or more GPUs, the Model
   Streamer left about 0.6 GiB more per GPU. A loader that sends tensors between ranks on the
   vLLM process group leaves that group's communicator allocated on each GPU. The KV cache cannot
