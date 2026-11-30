@@ -91,6 +91,24 @@ Each cell shows the load time, with the throughput in parentheses.
 | Nemotron 3.5 Super VL 120B | 4 | 4.15 (55.9) | 10.26 (22.6) | 14.00 (16.6) |
 | DeepSeek-R1 | 8 | 10.73 (59.8) | 28.04 (22.9) | 41.01 (15.6) |
 
+Figure 1 shows the load time of each model from the three storage types.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/load-time-by-storage-dark.png">
+  <img alt="Model Streamer load time by storage type for four models." src="img/load-time-by-storage.png">
+</picture>
+
+*Figure 1. Model Streamer load time from local NVMe, NFS and S3.*
+
+Figure 2 shows the throughput of each test and its share of the storage ceiling.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/throughput-vs-ceiling-dark.png">
+  <img alt="Model Streamer throughput compared with the ceiling of each storage type." src="img/throughput-vs-ceiling.png">
+</picture>
+
+*Figure 2. Model Streamer throughput compared with the storage ceiling.*
+
 ### Local NVMe
 
 | Model | Destination | Load time (s) | Throughput (GiB/s) | Share of ceiling |
@@ -203,6 +221,15 @@ all 12 tests, by 1.03–2.14 times.
 | Qwen3-Next-80B | 2 | **4.68** / 6.36 (1.36×) | **8.55** / 9.53 (1.11×) | **10.34** / 14.70 (1.42×) |
 | Nemotron 3.5 Super VL 120B | 4 | **4.15** / 4.79 (1.15×) | **10.26** / 14.40 (1.40×) | **14.00** / 20.83 (1.49×) |
 | DeepSeek-R1 | 8 | **10.73** / 11.04 (1.03×) | **28.04** / 41.91 (1.49×) | **41.01** / 70.46 (1.72×) |
+
+Figure 3 shows the same load times.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/comparison-load-time-dark.png">
+  <img alt="Load time of InstantTensor and Model Streamer on each storage type." src="img/comparison-load-time.png">
+</picture>
+
+*Figure 3. Load time with InstantTensor and with the Model Streamer.*
 
 ### Throughput
 
