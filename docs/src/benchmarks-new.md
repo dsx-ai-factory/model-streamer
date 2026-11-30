@@ -164,22 +164,8 @@ model on a different number of GPUs.
 
 ## Reproduce the Results
 
-The benchmark in this repository runs the same four models from local disk and from S3, and
-writes one report:
-
-```bash
-benchmarks/suite.sh /mnt/models s3://bench
-```
-
-Add `--repeats 1` for a shorter run. To test one model, run `bench.py` on its directory:
-
-```bash
-python3 benchmarks/bench.py /mnt/models/Qwen3-32B --vllm
-```
-
-The benchmark tests the runai_model_streamer that its Python imports, and prints where it came
-from. It calibrates the machine on the first run and reports each test against the ceilings. See
-the [benchmarks README](../../benchmarks/README.md) for all options.
+The benchmark that produced these results is in this repository. See the
+[benchmarks README](../../benchmarks/README.md) for how to run it.
 
 ## Tuning for Your Storage
 
