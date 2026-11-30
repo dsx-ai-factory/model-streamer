@@ -9,6 +9,7 @@ runai_cc_auto_library(
     name = "client",
     deps = [
         "//s3/client_configuration",
+        "//s3/credential_endpoint",
         "//common/backend_api/response",
         "//common/response_code",
         "//common/shared_queue",
