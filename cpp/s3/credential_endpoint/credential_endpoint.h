@@ -14,7 +14,7 @@ namespace runai::llm::streamer::impl::s3
 {
 
 // Credentials from the endpoint at uri, requested with the CA file. The token file, when set, is read
-// on every request.
+// on every request. Credentials that could not be renewed are not returned after they expire.
 std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credential_endpoint_provider(const Aws::String & ca_file,
                                                                                 const Aws::String & uri,
                                                                                 const Aws::String & token,

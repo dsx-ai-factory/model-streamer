@@ -62,6 +62,24 @@ struct CredentialEndpointClient : Aws::Internal::ECSCredentialsClient
     const Aws::String _token_file;
 };
 
+// The SDK's provider keeps the credentials of its last successful request after they expire, and a
+// chain does not go past a provider that returns credentials.
+struct UnexpiredCredentialsProvider : Aws::Auth::AWSCredentialsProvider
+{
+    explicit UnexpiredCredentialsProvider(const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & provider) :
+        _provider(provider)
+    {}
+
+    Aws::Auth::AWSCredentials GetAWSCredentials() override
+    {
+        const auto credentials = _provider->GetAWSCredentials();
+        return credentials.IsExpired() ? Aws::Auth::AWSCredentials() : credentials;
+    }
+
+ private:
+    const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> _provider;
+};
+
 struct CredentialEndpointChain : Aws::Auth::AWSCredentialsProviderChain
 {
     explicit CredentialEndpointChain(const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & endpoint_provider)
@@ -97,8 +115,8 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credential_endpoint_provider(
     config.requestTimeoutMs = 1000;
     config.retryStrategy = std::make_shared<Aws::Client::DefaultRetryStrategy>(1, 1000);
 
-    return std::make_shared<Aws::Auth::GeneralHTTPCredentialsProvider>(
-        std::make_shared<CredentialEndpointClient>(config, uri, token, token_file));
+    return std::make_shared<UnexpiredCredentialsProvider>(std::make_shared<Aws::Auth::GeneralHTTPCredentialsProvider>(
+        std::make_shared<CredentialEndpointClient>(config, uri, token, token_file)));
 }
 
 std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credential_endpoint_chain(const Aws::String & ca_file)

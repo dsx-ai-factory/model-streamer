@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <ctime>
 #include <fstream>
 #include <memory>
@@ -36,7 +37,7 @@ namespace
 {
 
 // Loopback credential endpoint that records the Authorization header of every request and answers
-// with credentials that are due for renewal at once.
+// with credentials that are due for renewal at once, or with an error while `fail` is set.
 struct CredentialEndpointServer
 {
     CredentialEndpointServer() : _socket(::socket(AF_INET, SOCK_STREAM, 0))
@@ -72,6 +73,7 @@ struct CredentialEndpointServer
     }
 
     std::string uri;
+    std::atomic<bool> fail{false};
 
  private:
     void serve()
@@ -107,14 +109,17 @@ struct CredentialEndpointServer
             }
 
             char expiration[32];
-            const std::time_t soon = std::time(nullptr) + 1;
+            // Inside the SDK's renewal window, and at least a second ahead
+            const std::time_t soon = std::time(nullptr) + 2;
             std::tm utc{};
             ::gmtime_r(&soon, &utc);
             std::strftime(expiration, sizeof(expiration), "%Y-%m-%dT%H:%M:%SZ", &utc);
             const std::string body = std::string("{\"AccessKeyId\":\"key\",\"SecretAccessKey\":\"secret\",\"Token\":\"session\",") +
                                      "\"Expiration\":\"" + expiration + "\"}";
-            const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
-                                         std::to_string(body.size()) + "\r\n\r\n" + body;
+            const std::string response = fail ?
+                "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n" :
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
+                    std::to_string(body.size()) + "\r\n\r\n" + body;
             const auto written = ::write(connection, response.data(), response.size());
             static_cast<void>(written);
             ::close(connection);
@@ -166,6 +171,22 @@ TEST(CredentialEndpoint, NoRequestWithoutToken)
 
     EXPECT_TRUE(provider->GetAWSCredentials().GetAWSAccessKeyId().empty());
     EXPECT_TRUE(endpoint.tokens().empty());
+}
+
+// Credentials that could not be renewed are not returned after they expire, so a chain goes on to
+// the provider after this one.
+TEST(CredentialEndpoint, NoCredentialsAfterExpiryWithoutRenewal)
+{
+    S3Init init;
+    CredentialEndpointServer endpoint;
+    const auto provider = credential_endpoint_provider("", endpoint.uri, "token", "");
+
+    EXPECT_EQ(provider->GetAWSCredentials().GetAWSAccessKeyId(), "key");
+
+    endpoint.fail = true;
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+
+    EXPECT_TRUE(provider->GetAWSCredentials().IsEmpty());
 }
 
 // The CA file reaches the credential endpoint only for an https full URI; every other setup keeps
