@@ -31,7 +31,7 @@ reviews:
         The generated NOTICE and COPYRIGHT files are refreshed by Renovate after merge. Do
         not ask for them to be regenerated in the pull request. Review only the collection
         and mapping logic.
-    - path: "cpp/**/*.{cc,h,cpp,hpp}"
+    - path: "cpp/**/*.{c,cc,h,cpp,hpp}"
       instructions: |
         Flag: use after free and dangling references or pointers to buffers whose owner may
         be released first (workers write into caller-provided buffers until the request
@@ -68,7 +68,7 @@ reviews:
       instructions: |
         Flag TLS verification disabled (verify=False, curl -k) on requests that carry
         passwords, tokens, or secrets.
-    - path: "**/*.{cc,h,cpp,hpp,py,sh,yml,yaml,bazel}"
+    - path: "**/*.{c,cc,h,cpp,hpp,py,sh,bzl}"
       instructions: |
         Every source file needs the SPDX copyright and license header described in
         CONTRIBUTING.md. Never ask a contributor to remove or edit an existing copyright

@@ -7,7 +7,7 @@
     {
       "id": "cpp-lifetime-and-threads",
       "rule": "Flag use after free and dangling references to buffers whose owner may be released before worker threads finish writing into them; data races on state shared between worker threads without a lock or atomic; exceptions escaping an extern \"C\" function; error codes lost across the C API boundary; unchecked size or offset arithmetic that can overflow; resources not released on error paths.",
-      "scope": ["cpp/**/*.cc", "cpp/**/*.cpp", "cpp/**/*.h", "cpp/**/*.hpp"],
+      "scope": ["cpp/**/*.c", "cpp/**/*.cc", "cpp/**/*.cpp", "cpp/**/*.h", "cpp/**/*.hpp"],
       "severity": "high"
     },
     {
@@ -43,7 +43,7 @@
     {
       "id": "spdx-headers",
       "rule": "Every source file needs the SPDX copyright and license header described in CONTRIBUTING.md.",
-      "scope": ["**/*.cc", "**/*.h", "**/*.cpp", "**/*.hpp", "**/*.py", "**/*.sh", "**/*.bazel"],
+      "scope": ["**/*.c", "**/*.cc", "**/*.h", "**/*.cpp", "**/*.hpp", "**/*.py", "**/*.sh", "**/*.bzl"],
       "severity": "low"
     }
   ]
