@@ -377,6 +377,8 @@ String
 
 Controls parsing the url endpoint for reading from object store 
 
+`0` sends path-style requests (`https://<endpoint>/<bucket>/<key>`), `1` sends virtual-hosted requests (`https://<bucket>.<endpoint>/<key>`)
+
 > [!NOTE]
 > Optional - No need to set this variable for reading from S3
 > 
