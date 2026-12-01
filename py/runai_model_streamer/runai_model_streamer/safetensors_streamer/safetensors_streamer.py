@@ -254,6 +254,7 @@ class SafetensorsStreamer:
             is_distributed: bool = False,
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
+            memory_limit: Optional[int] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -264,6 +265,7 @@ class SafetensorsStreamer:
             is_distributed=is_distributed,
             tensor_names=tensor_names,
             owned=owned,
+            memory_limit=memory_limit,
         )
 
 
@@ -275,6 +277,7 @@ class SafetensorsStreamer:
             is_distributed: bool = False,
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
+            memory_limit: Optional[int] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
@@ -286,6 +289,10 @@ class SafetensorsStreamer:
 
         Alignment is not under this flag, and nor is a device destination without distributed
         streaming - see docs/src/usage.md.
+
+        memory_limit is the bytes of host ring for this process. It overrides
+        RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
+        largest tensor in the request. None keeps the environment variable or the default.
         """
         # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.
@@ -377,6 +384,7 @@ class SafetensorsStreamer:
             is_distributed=is_distributed,
             owned=owned,
             discover_ranks=is_distributed,
+            memory_limit=memory_limit,
         )
         self._log_ring()
 
