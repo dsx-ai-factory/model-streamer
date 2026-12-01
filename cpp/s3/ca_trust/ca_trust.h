@@ -27,25 +27,25 @@ Aws::String configured_ca_file();
 const std::vector<std::string> & system_ca_bundles();
 
 // The CA certificates for the HTTPS requests of clients that the SDK builds itself, such as the
-// credential requests. The SDK gives those clients no CA file: it reads neither AWS_CA_BUNDLE nor
-// ca_bundle, and the CA file of the S3 client configuration reaches the S3 client only.
+// credential requests, when a CA file is configured. The SDK gives those clients no CA file: it reads
+// neither AWS_CA_BUNDLE nor ca_bundle, and the CA file of the S3 client configuration reaches the S3
+// client only. Without a configured CA file those clients keep their own defaults.
 struct CaTrust
 {
     // Must be created after the SDK loaded the config profile.
     explicit CaTrust(const std::vector<std::string> & system_bundles = system_ca_bundles());
 
-    // The system certificates followed by the configured CA file, or the system bundle when no CA
-    // file is configured. Empty when there is neither.
+    // The system certificates followed by the configured CA file. Empty when no CA file is
+    // configured, or the configured file does not exist.
     const Aws::String & ca_file() const;
 
-    // TLS options that trust ca_file() when a CA file is configured, the SDK's defaults otherwise.
+    // TLS options that trust ca_file(), or the SDK's defaults when it is empty.
     std::shared_ptr<Aws::Crt::Io::TlsConnectionOptions> tls_connection_options() const;
 
  private:
     // Holds the merged certificates in memory; ca_file() names it through /proc.
     utils::Fd _merged;
     Aws::String _ca_file;
-    bool _configured = false;
 };
 
 // The configuration with ca_file as its CA file, unless it names a CA file or path or ca_file is empty.

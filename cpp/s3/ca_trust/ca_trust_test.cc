@@ -79,16 +79,17 @@ TEST(ConfiguredCaFile, EnvironmentThenProfile)
     EXPECT_EQ(configured_ca_file(), "/environment/ca.pem");
 }
 
-TEST(CaTrust, SystemBundleWithoutConfiguredFile)
+// Clients of the SDK keep their own default when no CA file is configured.
+TEST(CaTrust, NoCaFileWithoutConfiguredFile)
 {
     Environment environment;
     S3Init init;
 
-    utils::temp::File first(environment.dir.path, "first.pem", bytes("FIRST\n"));
-    utils::temp::File second(environment.dir.path, "second.pem", bytes("SECOND\n"));
+    utils::temp::File system_bundle(environment.dir.path, "system.pem", bytes("SYSTEM\n"));
 
-    EXPECT_EQ(CaTrust({environment.dir.path + "/missing.pem", first.path, second.path}).ca_file(), first.path);
-    EXPECT_TRUE(CaTrust({environment.dir.path + "/missing.pem"}).ca_file().empty());
+    const CaTrust trust({system_bundle.path});
+    EXPECT_TRUE(trust.ca_file().empty());
+    EXPECT_TRUE(with_ca_file(Aws::Client::ClientConfiguration(), trust.ca_file()).caFile.empty());
 }
 
 TEST(CaTrust, SystemCertificatesThenConfiguredFile)
@@ -129,7 +130,7 @@ TEST(CaTrust, MissingConfiguredFile)
     utils::temp::File system_bundle(environment.dir.path, "system.pem", bytes("SYSTEM\n"));
     utils::temp::Env ca_bundle("AWS_CA_BUNDLE", (environment.dir.path + "/missing.pem").c_str());
 
-    EXPECT_EQ(CaTrust({system_bundle.path}).ca_file(), system_bundle.path);
+    EXPECT_TRUE(CaTrust({system_bundle.path}).ca_file().empty());
 }
 
 TEST(CaTrust, TlsConnectionOptions)

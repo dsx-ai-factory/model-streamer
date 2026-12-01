@@ -70,6 +70,17 @@ const std::vector<std::string> & system_ca_bundles()
 
 CaTrust::CaTrust(const std::vector<std::string> & system_bundles)
 {
+    const auto configured = configured_ca_file();
+    if (configured.empty())
+    {
+        return;
+    }
+    if (!utils::Fd::exists(configured))
+    {
+        LOG(ERROR) << "CA cert file not found: " << configured;
+        return;
+    }
+
     std::string system_bundle;
     for (const auto & bundle : system_bundles)
     {
@@ -80,20 +91,6 @@ CaTrust::CaTrust(const std::vector<std::string> & system_bundles)
         }
     }
 
-    const auto configured = configured_ca_file();
-    if (configured.empty())
-    {
-        _ca_file = system_bundle;
-        return;
-    }
-    if (!utils::Fd::exists(configured))
-    {
-        LOG(ERROR) << "CA cert file not found: " << configured;
-        _ca_file = system_bundle;
-        return;
-    }
-
-    _configured = true;
     LOG_IF(WARNING, system_bundle.empty()) << "No system CA bundle found; credential requests trust only " << configured;
 
     try
@@ -129,8 +126,8 @@ const Aws::String & CaTrust::ca_file() const
 
 std::shared_ptr<Aws::Crt::Io::TlsConnectionOptions> CaTrust::tls_connection_options() const
 {
-    auto context = tls_context(_configured ? _ca_file.c_str() : nullptr);
-    if (!context && _configured)
+    auto context = tls_context(_ca_file.empty() ? nullptr : _ca_file.c_str());
+    if (!context && !_ca_file.empty())
     {
         LOG(ERROR) << "Failed to load the CA certificates of " << _ca_file << "; credential requests trust the system certificates";
         context = tls_context(nullptr);
