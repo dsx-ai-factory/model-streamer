@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -330,11 +331,17 @@ class SafetensorsStreamer:
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
         self.start_time = timer()
 
-        # metadata is created on cpu and each process reads it individually
+        # metadata is created on cpu and each process reads it individually (or shards
+        # across ranks for object storage when is_distributed=True).
         safetensors_metadatas = safetensors_pytorch.prepare_request(
             self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
             memory_limit=memory_limit,
         )
+        prepare_elapsed = timer() - self.start_time
+        if prepare_elapsed >= 1.0:
+            logger.info(
+                f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
+            )
 
         # Every kept name, WITH duplicates - only tensor_names carries the expectation of one
         # tensor per requested name, so this is never tracked for the unfiltered load.
