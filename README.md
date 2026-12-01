@@ -34,13 +34,14 @@ transfers tensors to the selected CUDA or XPU device, as shown below, and uses t
 
 <div align="center">
   <picture>
-    <img width="900" alt="Model Streamer load time in vLLM from local NVMe, NFS and S3, for four models on one to eight B200 GPUs." src="docs/src/img/load-time-by-storage.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/src/img/throughput-vs-ceiling-dark.png">
+    <img width="900" alt="Model Streamer throughput in vLLM from local NVMe, NFS and S3 compared with the ceiling of each storage type, for four models on one to eight B200 GPUs." src="docs/src/img/throughput-vs-ceiling.png">
   </picture>
 </div>
 
-<p align="center"><i><b>Figure 1.</b> Model Streamer load time in vLLM from local NVMe, NFS and S3, on one to eight B200 GPUs.</i></p>
+<p align="center"><i><b>Figure 1.</b> Model Streamer throughput in vLLM from local NVMe, NFS and S3, with the share of each storage ceiling, on one to eight B200 GPUs.</i></p>
 
-For the experiment setup, the throughput against the storage limits, and the comparison with other tools, see [Benchmarks](docs/src/benchmarks.md).
+For the load times, the experiment setup and the comparison with other tools, see [Benchmarks](docs/src/benchmarks.md).
 
 ## Features
 
