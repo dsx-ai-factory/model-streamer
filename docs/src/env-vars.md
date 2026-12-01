@@ -209,8 +209,9 @@ value can be passed as `memory_limit` in `--model-loader-extra-config`.
 A caller that knows how many processes share the host can pass its own share instead, as `memory_limit` to
 `stream_file()` / `stream_files()`. It is the bytes of host buffers for that process: it overrides
 `RUNAI_STREAMER_MEMORY_LIMIT`, is never divided between the ranks on the node, and is raised to the largest read range
-when it is smaller. With 4 processes in an 8 GB container, each passing `memory_limit=2_000_000_000` keeps their
-buffers within 8 GB whether or not the stream is distributed.
+when it is smaller. With 4 processes, each passing `memory_limit=2_000_000_000` gives an 8 GB total buffer budget
+whether or not the stream is distributed, provided the largest read range is at most 2 GB. Larger ranges raise
+that budget, so leave room for them and the other memory costs described above when sizing the container.
 
 ### RUNAI_STREAMER_RING_BUFFERS
 

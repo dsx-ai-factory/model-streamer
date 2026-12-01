@@ -332,7 +332,8 @@ class SafetensorsStreamer:
 
         # metadata is created on cpu and each process reads it individually
         safetensors_metadatas = safetensors_pytorch.prepare_request(
-            self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed
+            self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
+            memory_limit=memory_limit,
         )
 
         # Every kept name, WITH duplicates - only tensor_names carries the expectation of one
