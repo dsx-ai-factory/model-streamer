@@ -45,6 +45,8 @@ struct Environment
 {
     Environment() :
         ca_bundle("AWS_CA_BUNDLE"),
+        profile("AWS_PROFILE"),
+        default_profile("AWS_DEFAULT_PROFILE"),
         config_file("AWS_CONFIG_FILE", (dir.path + "/aws_config").c_str()),
         metadata("AWS_EC2_METADATA_DISABLED", "true")
     {}
@@ -59,6 +61,8 @@ struct Environment
 
     utils::temp::Dir dir;
     utils::temp::UnsetEnv ca_bundle;
+    utils::temp::UnsetEnv profile;
+    utils::temp::UnsetEnv default_profile;
     utils::temp::Env config_file;
     utils::temp::Env metadata;
 };
@@ -131,6 +135,19 @@ TEST(CaTrust, MissingConfiguredFile)
     utils::temp::Env ca_bundle("AWS_CA_BUNDLE", (environment.dir.path + "/missing.pem").c_str());
 
     EXPECT_TRUE(CaTrust({system_bundle.path}).ca_file().empty());
+}
+
+// Not the configured file alone, which would drop the system certificates.
+TEST(CaTrust, NoCaFileWhenMergeFails)
+{
+    Environment environment;
+    S3Init init;
+
+    utils::temp::File configured(environment.dir.path, "configured.pem", bytes("CONFIGURED\n"));
+    utils::temp::Env ca_bundle("AWS_CA_BUNDLE", configured.path.c_str());
+
+    // a directory exists, and cannot be read
+    EXPECT_TRUE(CaTrust({environment.dir.path}).ca_file().empty());
 }
 
 TEST(CaTrust, TlsConnectionOptions)

@@ -113,9 +113,9 @@ CaTrust::CaTrust(const std::vector<std::string> & system_bundles)
     }
     catch (const std::exception &)
     {
-        LOG(WARNING) << "Failed to merge the system certificates with " << configured << "; credential requests trust only that file";
+        // Not the configured file alone: credential requests to public endpoints would lose the system certificates.
+        LOG(ERROR) << "Failed to merge the system certificates with " << configured << "; credential requests do not trust that file";
         _merged = utils::Fd();
-        _ca_file = configured;
     }
 }
 

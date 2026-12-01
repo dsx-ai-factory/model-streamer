@@ -36,7 +36,7 @@ struct CaTrust
     explicit CaTrust(const std::vector<std::string> & system_bundles = system_ca_bundles());
 
     // The system certificates followed by the configured CA file. Empty when no CA file is
-    // configured, or the configured file does not exist.
+    // configured, the configured file does not exist, or the certificates could not be merged.
     const Aws::String & ca_file() const;
 
     // TLS options that trust ca_file(), or the SDK's defaults when it is empty.

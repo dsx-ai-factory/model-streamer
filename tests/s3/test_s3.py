@@ -289,7 +289,8 @@ class TestS3CredentialEndpointCaFile(unittest.TestCase):
     not only by the S3 requests (issue #407): credentials come from an https credential endpoint whose
     CA is only in that file.
 
-    Every read runs in a new process, because the S3 plugin reads the CA file once, when it starts.
+    Every read runs in a new process, because the credential requests take the CA file once, when
+    the S3 plugin starts.
     """
     DIRECTORY = "credential-endpoint"
     TOKEN = "credential-endpoint-token"
@@ -346,12 +347,14 @@ sys.exit(0 if equal else message)
         # the endpoint is the only source of credentials
         environment = {
             name: value for name, value in os.environ.items()
-            if name not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CA_BUNDLE")
+            if name not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CA_BUNDLE",
+                            "AWS_PROFILE", "AWS_DEFAULT_PROFILE")
         }
         environment.update({
             "AWS_CONTAINER_CREDENTIALS_FULL_URI": self.endpoint.url,
             "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": self.token_file,
             "AWS_CONFIG_FILE": os.path.join(self.temp_dir, "no-config"),
+            "AWS_SHARED_CREDENTIALS_FILE": os.path.join(self.temp_dir, "no-credentials"),
             "PYTHONPATH": os.pathsep.join(path for path in sys.path if path),
             **extra,
         })

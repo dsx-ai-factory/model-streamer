@@ -394,7 +394,7 @@ Specifies the path to a certificate bundle to use for HTTPS certificate validati
 
 If defined, this environment variable overrides the value for the profile setting ca_bundle.
 
-The S3 requests trust only the certificates in the file. The requests that get credentials (an `https` credential endpoint set with `AWS_CONTAINER_CREDENTIALS_FULL_URI`, STS for a web identity token, and SSO) trust the certificates in the file and the system certificates. The file is read once, when the S3 plugin is first used in the process.
+The S3 requests trust only the certificates in the file. The requests that get credentials (an `https` credential endpoint set with `AWS_CONTAINER_CREDENTIALS_FULL_URI`, STS for a web identity token, and SSO) trust the certificates in the file and the system certificates. For the requests that get credentials the file is read once, when the S3 plugin is first used in the process; a change of the file or of its path after that reaches only S3 clients that are created later.
 
 #### Values accepted
 
