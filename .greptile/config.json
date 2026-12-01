@@ -2,6 +2,8 @@
   "strictness": 2,
   "commentTypes": ["logic", "syntax"],
   "ignorePatterns": "COPYRIGHT\n**/NOTICE",
+  "excludeAuthors": ["runai-infra-team"],
+  "shouldUpdateDescription": false,
   "instructions": "COPYRIGHT and every NOTICE file are generated from attribution.json by the repo-housekeeper Renovate workflow. Never ask for them to be regenerated or hand-edited in a pull request, and never report them as stale. Never ask a contributor to remove or edit an existing copyright notice or its year. Public C, C++ and Python APIs, package names and release artifact names must stay backward compatible.",
   "rules": [
     {

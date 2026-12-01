@@ -9,6 +9,9 @@ tone_instructions: >-
 reviews:
   poem: false
   in_progress_fortune: false
+  auto_review:
+    ignore_usernames:
+      - runai-infra-team
   tools:
     gitleaks:
       enabled: true
@@ -73,6 +76,13 @@ reviews:
         Every source file needs the SPDX copyright and license header described in
         CONTRIBUTING.md. Never ask a contributor to remove or edit an existing copyright
         notice or its year.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - CONTRIBUTING.md
 
 chat:
   art: false
