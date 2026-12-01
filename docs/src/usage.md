@@ -431,7 +431,7 @@ The streamer supports GCS URLs when using HMAC authentication
 
 #### Streaming from S3 compatible storage
 
-> **Note:** Streaming from S3 compatible storage requires the installation of the streamer S3 package, as can be found [here](#s3CapabilityInstallation).
+> **Note:** Streaming from S3 compatible storage requires the installation of the streamer S3 package, as can be found [here](installation.md#installation).
 
 To load tensors from S3 compatible object store, define the following environment variables:
 
