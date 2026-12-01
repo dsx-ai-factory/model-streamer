@@ -27,6 +27,7 @@
 #include "streamer/impl/batches/batches.h"
 #include "streamer/impl/request/request.h"
 #include "streamer/impl/submissions/submissions_mgr.h"
+#include "streamer/impl/object_writer/object_writer.h"
 #include "streamer/impl/device_io/device_issuer/device_issuer.h"
 #include "streamer/impl/device_io/device_writer/device_writer.h"
 #include "streamer/impl/pools/backend_pools.h"
@@ -75,6 +76,15 @@ struct Streamer
     // load spanning several GPUs submits once per GPU.
     common::ResponseCode async_request(
       std::vector<FileRanges> & request,
+      common::Device device,
+      SubmissionId * out_submission_id = nullptr);
+
+    // Submit a write request: a list of objects to create in object storage, each from an optional
+    // host-memory header followed by its ranges in order. `device` is where every range lives.
+    // Exactly one response is issued per file, with index 0, once its object is published or its
+    // upload discarded. A source must stay valid and unchanged until its file is answered.
+    common::ResponseCode async_write_request(
+      std::vector<FileWrite> & request,
       common::Device device,
       SubmissionId * out_submission_id = nullptr);
 
@@ -231,6 +241,12 @@ struct Streamer
     // Lazily-created worker pools, one per backend kind. Occupies the slot the single ThreadPool used
     // to, so object-storage workers still join between _s3_stop (S3Stop) and _s3 (S3Cleanup) on teardown.
     BackendPools _pools;
+
+    // Created by the first write submission. AFTER _pools and BEFORE _s3_stop, so on teardown the
+    // clients are stopped first, which unblocks the writer threads this then joins.
+    std::unique_ptr<ObjectWriter> _object_writer;
+    std::once_flag _object_writer_init_flag;
+
     std::unique_ptr<S3Stop> _s3_stop;
     std::unique_ptr<utils::FdLimitSetter> _fd_limit;
     std::shared_ptr<common::Responder> _responder;

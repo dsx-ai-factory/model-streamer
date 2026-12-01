@@ -72,6 +72,14 @@ extern "C" common::backend_api::ResponseCode_t obj_request_read(
     common::backend_api::ObjectRequestId_t request_id
 );
 
+extern "C" common::backend_api::ResponseCode_t obj_write(
+    common::backend_api::ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    common::backend_api::ObjectWriteSource_t source,
+    void* context
+);
+
 extern "C" common::backend_api::ResponseCode_t obj_wait_for_completions(common::backend_api::ObjectClientHandle_t client_handle,
                                                                         common::backend_api::ObjectCompletionEvent_t* event_buffer,
                                                                         unsigned int max_events_to_retrieve,

@@ -259,6 +259,101 @@ int runai_file_streamer_request(
     return static_cast<int>(common::ResponseCode::UnknownError);
 }
 
+int runai_file_streamer_write_request(
+    void * streamer,
+    RunaiFileStreamerSubmissionId * out_submission_id,
+    unsigned num_files,
+    const char ** paths,
+    const void ** headers,
+    size_t * header_sizes,
+    unsigned * num_ranges,
+    void ** range_srcs,
+    size_t * range_sizes,
+    RunaiFileStreamerDevice device
+)
+{
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = 0;
+    }
+
+    try
+    {
+        auto s = static_cast<impl::Streamer *>(streamer);
+        if (s == nullptr)
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        if (device.type == RUNAI_FILE_STREAMER_DEVICE_CUDA && device.id < 0)
+        {
+            return static_cast<int>(common::ResponseCode::InvalidDevice);
+        }
+
+        if (device.type != RUNAI_FILE_STREAMER_DEVICE_CPU &&
+            device.type != RUNAI_FILE_STREAMER_DEVICE_CUDA)
+        {
+            return static_cast<int>(common::ResponseCode::UnsupportedDeviceType);
+        }
+
+        if (num_files > 0 && (paths == nullptr || num_ranges == nullptr))
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        size_t total_ranges = 0;
+        for (unsigned i = 0; i < num_files; ++i)
+        {
+            total_ranges += num_ranges[i];
+        }
+
+        if (total_ranges > 0 && (range_srcs == nullptr || range_sizes == nullptr))
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        std::vector<impl::FileWrite> request(num_files);
+
+        size_t base = 0;
+        for (unsigned i = 0; i < num_files; ++i)
+        {
+            if (paths[i] == nullptr)
+            {
+                return static_cast<int>(common::ResponseCode::InvalidParameterError);
+            }
+            request[i].path = paths[i];
+
+            if (headers != nullptr && header_sizes != nullptr)
+            {
+                request[i].header = headers[i];
+                request[i].header_size = header_sizes[i];
+            }
+
+            const unsigned n = num_ranges[i];
+            request[i].ranges.reserve(n);
+            for (unsigned j = 0; j < n; ++j)
+            {
+                request[i].ranges.push_back(impl::WriteRange{ range_srcs[base + j], range_sizes[base + j] });
+            }
+            base += n;
+        }
+
+        common::Device source;
+        source.type = static_cast<common::DeviceType>(device.type);
+        source.id = static_cast<unsigned>(device.id);
+
+        return static_cast<int>(s->async_write_request(request, source, out_submission_id));
+    }
+    catch (const common::Exception & e)
+    {
+        return static_cast<int>(e.error());
+    }
+    catch(...)
+    {
+    }
+    return static_cast<int>(common::ResponseCode::UnknownError);
+}
+
 int runai_file_streamer_response(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id,

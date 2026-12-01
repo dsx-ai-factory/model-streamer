@@ -250,6 +250,11 @@ common::ResponseCode CudaDevice::memcpy_d2d_async(void * dst, const void * src, 
     return _lib.report(_lib.cuMemcpyDtoDAsync(reinterpret_cast<CUdeviceptr>(dst), reinterpret_cast<CUdeviceptr>(src), bytesize, to_stream(stream)), "cuMemcpyDtoDAsync", common::ResponseCode::DeviceTransferError);
 }
 
+common::ResponseCode CudaDevice::memcpy_d2h_async(void * dst, const void * src, size_t bytesize, StreamHandle stream)
+{
+    return _lib.report(_lib.cuMemcpyDtoHAsync(dst, reinterpret_cast<CUdeviceptr>(src), bytesize, to_stream(stream)), "cuMemcpyDtoHAsync", common::ResponseCode::DeviceTransferError);
+}
+
 common::ResponseCode CudaDevice::memset_async(void * dst, unsigned char value, size_t bytesize, StreamHandle stream)
 {
     return _lib.report(_lib.cuMemsetD8Async(reinterpret_cast<CUdeviceptr>(dst), value, bytesize, to_stream(stream)), "cuMemsetD8Async", common::ResponseCode::DeviceTransferError);

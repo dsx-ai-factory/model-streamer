@@ -230,6 +230,28 @@ common::backend_api::ResponseCode_t obj_request_read(common::backend_api::Object
     return common::ResponseCode::UnknownError;
 }
 
+common::backend_api::ResponseCode_t obj_write(common::backend_api::ObjectClientHandle_t client_handle,
+                                              const char* path,
+                                              size_t total_size,
+                                              common::backend_api::ObjectWriteSource_t source,
+                                              void* context)
+{
+    try
+    {
+        if (!client_handle || !path || !source || total_size == 0)
+        {
+            LOG(ERROR) << "obj_write called with invalid argument(s)";
+            return common::ResponseCode::UnknownError;
+        }
+        return static_cast<S3Client *>(client_handle)->write(path, total_size, source, context);
+    }
+    catch(const std::exception& e)
+    {
+        LOG(ERROR) << "Caught exception while writing an object: " << e.what();
+    }
+    return common::ResponseCode::UnknownError;
+}
+
 common::backend_api::ResponseCode_t obj_wait_for_completions(common::backend_api::ObjectClientHandle_t client_handle,
                                                               common::backend_api::ObjectCompletionEvent_t* event_buffer,
                                                               unsigned int max_events_to_retrieve,

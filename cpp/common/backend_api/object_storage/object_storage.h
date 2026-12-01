@@ -218,6 +218,25 @@ ResponseCode_t obj_cancel_all_reads();
  */
 ResponseCode_t obj_remove_all_clients();
 
+// --- Object Writing ---
+
+// Fills `destination` with the next `length` bytes of the object and returns the bytes produced,
+// fewer than `length` only on failure. Called serially, in object order, from any thread.
+using ObjectWriteSource_t = size_t (*)(void* context, char* destination, size_t length);
+
+/**
+ * Creates one object of `total_size` bytes pulled from `source`. Blocking.
+ * OPTIONAL: a plugin that cannot write leaves it out, and write submissions for it are rejected.
+ * - path - full URI of the object to create (e.g. "s3://bucket/key")
+ */
+ResponseCode_t obj_write(
+    ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    ObjectWriteSource_t source,
+    void* context
+);
+
 // --- File Listing ---
 
 /**
