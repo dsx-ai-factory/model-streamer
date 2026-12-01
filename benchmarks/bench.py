@@ -5,15 +5,15 @@
 
 Linux only. Needs torch, safetensors and runai_model_streamer (torch with NCCL for --nproc).
 
-    python3 bench.py /mnt/models/Qwen3-8B                  the streamer, to host memory and to one GPU
-    python3 bench.py /mnt/models/Qwen3-8B --device cuda    to one GPU only
-    python3 bench.py /mnt/models/Qwen3-8B --nproc 8        to the GPUs of 8 ranks on this node
+    python3 bench.py /mnt/models/Qwen3-8B                  the streamer inside vLLM, on one GPU
+    python3 bench.py /mnt/models/Qwen3-8B --nproc 8        inside vLLM in tensor parallel 8, on this node
     python3 bench.py /mnt/models/Qwen3-8B --loaders all    compared with safetensors and InstantTensor
-    python3 bench.py /mnt/models/Qwen3-8B --vllm           and the same loads inside vLLM
     python3 bench.py s3://bucket/Qwen3-8B                  the same from S3
+    python3 bench.py /mnt/models/Qwen3-8B --standalone     the streamer on its own, to host memory and to one GPU
 
-By default only the streamer is measured, on its own. Every run is a fresh process on a cold page
-cache, and its tensors are checked against safetensors. suite.sh is the daily run of three models, with one report.
+By default only the streamer is measured, inside vLLM, which needs vllm installed. --standalone measures
+the loaders on their own instead, without vLLM. Every run is a fresh process on a cold page cache, and its
+tensors are checked against safetensors. suite.sh is the daily run of four models, with one report.
 The tests, the machine profile and the results file are described in README.md next to this script.
 """
 import argparse
@@ -49,12 +49,13 @@ def main():
                     help="directory with *.safetensors files, or s3://bucket/prefix")
     ap.add_argument("--model-dir", help=argparse.SUPPRESS)  # the older spelling of MODEL
     ap.add_argument("--nproc", type=int, help="run the distributed tests on this many ranks, one GPU each")
+    ap.add_argument("--standalone", action="store_true",
+                    help="measure the loaders on their own, without vLLM, in place of the loads inside vLLM")
     ap.add_argument("--device", choices=("cpu", "cuda"),
-                    help="single-process tests to this destination only (default: both)")
+                    help="with --standalone: single-process tests to this destination only (default: both)")
     ap.add_argument("--loaders", default="",
                     help=f"the loaders to measure, a comma list of: {', '.join(LOADERS)}; or all (default: streamer)")
-    ap.add_argument("--vllm", dest="in_vllm", action="store_true",
-                    help="also time the same loads inside vLLM (needs vllm installed)")
+    ap.add_argument("--vllm", action="store_true", help=argparse.SUPPRESS)  # the default; accepted from older commands
     ap.add_argument("--tests", default="", help=f"comma list of: {', '.join(TESTS)}")
     ap.add_argument("--env", action="append", default=[], metavar="K=V",
                     help="set for every measured process (repeatable)")
@@ -89,6 +90,8 @@ def main():
         ap.error(f"--vllm-args is not JSON: {e}")
     if not isinstance(a.vllm_args, dict):
         ap.error("--vllm-args must be a JSON object")
+    if a.device and not a.standalone:
+        ap.error("--device is for the standalone tests: add --standalone")
     if a.nproc and a.device:
         ap.error("--device is for the single-process tests; --nproc loads to the GPUs")
     if not sys.platform.startswith("linux"):

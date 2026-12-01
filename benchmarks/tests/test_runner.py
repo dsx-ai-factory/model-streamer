@@ -70,9 +70,9 @@ class RunnerTest(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def run_bench(self, launch=child_output, prof=PROFILE, missing=None, gpus=0, vllm=False, **over):
-        # every loader and the vLLM tests, as --loaders all --vllm: most tests here are about all of them
+        # every loader on its own, as --loaders all --standalone: most tests here are about those
         a = argparse.Namespace(model_dir=self.dir.name, ref_dir=None, nproc=None, device=None, loaders=list(LOADERS),
-                               in_vllm=True, tests="",
+                               standalone=True, tests="",
                                env=[], scratch_dir=None, vllm_args={},
                                profile=None, no_calibrate=True, repeats=2, out=self.out, log_dir=None)
         vars(a).update(over)
@@ -276,21 +276,33 @@ class RunnerTest(unittest.TestCase):
             runner.prepare_s3(a)
         self.assertIn("same directory", str(stop.exception))
 
-    def test_only_the_streamer_runs_by_default(self):
-        self.run_bench(gpus=1, repeats=1, vllm=True, loaders=[], in_vllm=False)
-        self.assertEqual(self.ran(), ["streamer_cpu", "streamer_cuda"])
+    def test_only_the_streamer_in_vllm_runs_by_default(self):
+        self.run_bench(gpus=1, repeats=1, vllm=True, loaders=[], standalone=False)
+        self.assertEqual(self.ran(), ["vllm_streamer"])
         with open(os.path.splitext(self.out)[0] + ".md") as f:
             self.assertNotIn("Speedup", f.read())  # nothing to compare with
-        self.run_bench(gpus=8, nproc=2, repeats=1, vllm=True, loaders=[], in_vllm=False)
+        self.run_bench(gpus=8, nproc=2, repeats=1, vllm=True, loaders=[], standalone=False)
+        self.assertEqual(self.ran(), ["vllm_dist_streamer"])
+        # --loaders adds the other loaders, --standalone takes the loaders on their own instead
+        self.run_bench(gpus=1, repeats=1, vllm=True, loaders=["safetensors", "streamer"], standalone=False)
+        self.assertEqual(self.ran(), ["vllm_safetensors", "vllm_streamer"])
+        self.run_bench(gpus=1, repeats=1, vllm=True, loaders=[])
+        self.assertEqual(self.ran(), ["streamer_cpu", "streamer_cuda"])
+        self.run_bench(gpus=8, nproc=2, repeats=1, vllm=True, loaders=[])
         self.assertEqual(self.ran(), ["streamer_dist"])
-        # --vllm adds the same loads inside vLLM, --loaders the other loaders
-        self.run_bench(gpus=1, repeats=1, vllm=True, loaders=[], in_vllm=True, device="cuda")
-        self.assertEqual(self.ran(), ["streamer_cuda", "vllm_streamer"])
-        self.run_bench(gpus=1, repeats=1, vllm=True, loaders=["safetensors", "streamer"], in_vllm=False, device="cuda")
-        self.assertEqual(self.ran(), ["safetensors_cuda", "streamer_cuda"])
         # --tests names its tests whatever the defaults
-        self.run_bench(gpus=1, repeats=1, loaders=[], in_vllm=False, tests="safetensors_cuda")
+        self.run_bench(gpus=1, repeats=1, loaders=[], standalone=False, tests="safetensors_cuda")
         self.assertEqual(self.ran(), ["safetensors_cuda"])
+
+    def test_without_vllm_the_default_says_how_to_run_standalone(self):
+        for gpus in (1, 0):  # vllm is not installed here
+            code, out = self.run_bench(gpus=gpus, repeats=1, standalone=False)
+            self.assertIn("--standalone", code)
+            self.assertEqual((self.ran(), out), ([], None))
+        self.assertIn("no GPU", self.run_bench(gpus=0, standalone=False)[0])
+        # a model that does not fit one GPU: nothing to run, said with its own exit status
+        with mock.patch.object(runner, "misfit", return_value="the model is 80 GiB"):
+            self.assertEqual(self.run_bench(gpus=1, vllm=True, standalone=False)[0], 3)
 
     def test_env_overrides_the_logging_defaults(self):
         code, _ = self.run_bench(tests="streamer_cpu", env=["RUNAI_STREAMER_LOG_LEVEL=DEBUG"])
@@ -415,10 +427,10 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("reported a weight loading time", out["results"][0]["runs"][0]["failed"])
 
     def test_vllm_tests_are_left_out_where_they_cannot_run(self):
-        self.run_bench(gpus=1, repeats=1, device="cuda")  # vllm is not installed here
-        self.assertFalse([t for t in self.ran() if t.startswith("vllm")])
-        self.run_bench(gpus=1, repeats=1, device="cuda", vllm=True)
-        self.assertEqual(self.ran()[-3:], ["vllm_safetensors", "vllm_instanttensor", "vllm_streamer"])
+        self.run_bench(gpus=1, repeats=1, standalone=False)  # vllm is not installed here
+        self.assertEqual(self.ran(), [])
+        self.run_bench(gpus=1, repeats=1, standalone=False, vllm=True)
+        self.assertEqual(self.ran(), ["vllm_safetensors", "vllm_instanttensor", "vllm_streamer"])
         a = argparse.Namespace(model_dir=self.dir.name)
         with mock.patch.object(runner.importlib.util, "find_spec", return_value=object()):
             self.assertIn("config.json", runner.unavailable(a, "vllm_streamer"))

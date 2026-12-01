@@ -98,8 +98,9 @@ with SafetensorsStreamer() as streamer:
 ## Run the Benchmark
 
 [`benchmarks/bench.py`](benchmarks/bench.py) measures how fast the streamer loads
-a model on your machine, as a share of what the hardware can do. It can measure
-`safetensors` and InstantTensor the same way, and the same loads inside vLLM:
+a model inside vLLM on your machine, as a share of what the hardware can do. It
+can measure `safetensors` and InstantTensor the same way, and with
+`--standalone` the loaders on their own, without vLLM:
 
 ```bash
 python3 benchmarks/bench.py /mnt/models/Qwen3-8B

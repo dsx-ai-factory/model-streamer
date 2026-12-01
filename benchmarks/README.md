@@ -1,12 +1,12 @@
 # Model Streamer Benchmarks
 
-`bench.py` measures how fast the streamer loads a model on your machine and
-compares it with what the hardware can do. On request it measures two other
-loaders the same way, `safetensors` and
-[InstantTensor](https://github.com/scitix/InstantTensor), and the same loads
-inside vLLM. Every run is a fresh process on a cold page cache, and the
-loaded tensors are checked against `safetensors`. A run that returns wrong
-data fails.
+`bench.py` measures how fast the streamer loads a model inside vLLM on your
+machine and compares it with what the hardware can do. On request it measures
+two other loaders the same way, `safetensors` and
+[InstantTensor](https://github.com/scitix/InstantTensor). With `--standalone`
+it measures the loaders on their own instead, without vLLM. Every run is a
+fresh process on a cold page cache, and the loaded tensors are checked against
+`safetensors`. A run that returns wrong data fails.
 
 ## Requirements
 
@@ -24,12 +24,13 @@ data fails.
     out and the rest still runs.
   - `s5cmd` is for a model on S3: it downloads the model for the loaders that
     read only local files, and calibrates S3.
-  - `vllm` is for the vLLM tests. Without it they are left out and the rest
-    still runs. It pins its own `torch`, so installing it can change the
-    `torch` of that environment.
+  - `vllm` is for the vLLM tests, which are the default. Without it only the
+    standalone tests run, with `--standalone`. It pins its own `torch`, so
+    installing it can change the `torch` of that environment.
 - [`fio`](https://github.com/axboe/fio) on `PATH`, for the disk ceilings:
   `apt-get install fio`. Without it `bench.py` runs without ceilings.
-- torch built with NCCL and one GPU per rank, for the distributed tests
+- A GPU, and with `--nproc` torch built with NCCL and one GPU per rank. Only
+  the standalone test to host memory runs without a GPU.
 
 The benchmark measures the `runai_model_streamer` that this Python imports and
 prints where it came from. To measure another build, install it or put its
@@ -38,32 +39,32 @@ directory first on `PYTHONPATH`.
 ## Running the benchmark
 
 ```bash
-# the streamer, to host memory and to one GPU
+# the streamer inside vLLM, on one GPU
 python3 benchmarks/bench.py /mnt/models/Qwen3-8B
 
-# to one GPU only
-python3 benchmarks/bench.py /mnt/models/Qwen3-8B --device cuda
-
-# to the GPUs of 8 ranks of this node, one GPU each
+# inside vLLM in tensor parallel 8: the GPUs of 8 ranks of this node, one GPU each
 python3 benchmarks/bench.py /mnt/models/Qwen3-8B --nproc 8
 
 # compared with safetensors and InstantTensor (or name them: --loaders safetensors,streamer)
 python3 benchmarks/bench.py /mnt/models/Qwen3-8B --loaders all
 
-# and the same loads inside vLLM: on one GPU, or with --nproc 8 in tensor parallel 8
-python3 benchmarks/bench.py /mnt/models/Qwen3-8B --loaders all --vllm
+# the streamer on its own, without vLLM: to host memory and to one GPU
+python3 benchmarks/bench.py /mnt/models/Qwen3-8B --standalone
+
+# on its own to one GPU only, or with --nproc 8 to the GPUs of 8 ranks
+python3 benchmarks/bench.py /mnt/models/Qwen3-8B --standalone --device cuda
 
 # one test, with a streamer setting
-python3 benchmarks/bench.py /mnt/models/Qwen3-8B --tests streamer_cuda \
+python3 benchmarks/bench.py /mnt/models/Qwen3-8B --tests vllm_streamer \
     --env RUNAI_STREAMER_FS_STRATEGY=io_uring_buffered
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--nproc N` | off | Run the distributed tests on N ranks, one GPU each, in place of the single-process ones |
-| `--device cpu\|cuda` | both | Run the single-process tests to this destination only |
 | `--loaders a,b` | `streamer` | The loaders to measure: `safetensors`, `instanttensor`, `streamer`, or `all` |
-| `--vllm` | off | Also time the same loads inside vLLM |
+| `--standalone` | off | Measure the loaders on their own, without vLLM, in place of the loads inside vLLM |
+| `--device cpu\|cuda` | both | With `--standalone`: run the single-process tests to this destination only |
 | `--tests a,b` | chosen by the options above | Run exactly the named tests |
 | `--env K=V` | none | Set a variable for the measured processes (repeatable) |
 | `--vllm-args JSON` | none | Extra vLLM engine options for the vLLM tests, for example `'{"trust_remote_code": true}'` |
@@ -84,7 +85,57 @@ numbers are then not those of an idle machine.
 
 ## Tests
 
-A test is one loader bringing the whole model to one destination:
+A test is one loader bringing the whole model to its destination. By default
+the tests are the loads inside vLLM, and only the streamer's. `--loaders` adds
+the other loaders, `--standalone` takes the loaders on their own in place of
+the loads inside vLLM, and `--tests` names tests of either kind one by one.
+
+Without `--tests`, a test runs when the model fits where it goes: host memory
+or one GPU has to hold the whole model, and with N ranks each GPU keeps a 1/N
+share of it. A test that cannot run is left out with a note, for example an
+InstantTensor test when `instanttensor` is not installed.
+
+### vLLM tests
+
+By default the loaders are timed inside vLLM, which shows what a server start
+gains from each:
+
+| Destination | Safetensors | InstantTensor | Model Streamer |
+|---|---|---|---|
+| One GPU | `vllm_safetensors` | `vllm_instanttensor` | `vllm_streamer` |
+| `--nproc` GPUs, tensor parallel | `vllm_dist_safetensors` | `vllm_dist_instanttensor` | `vllm_dist_streamer` |
+
+Each test starts a vLLM engine on the model with the loader selected
+(vLLM's `--load-format`), and the load
+time is the time vLLM spends in its weight loading step, on the slowest rank.
+The results also keep vLLM's own "Model loading took" time and the whole
+start-up time.
+
+The results file also keeps the KV cache vLLM then fits on each GPU
+(`kv_cache_gib`, the smallest over the ranks). Whatever a loader leaves on the
+GPU comes out of it: a loader that sends on vLLM's process group leaves that
+group's NCCL communicator allocated, about 0.6 GiB per GPU on a B200.
+
+- They need a GPU, `vllm` installed and the model's `config.json` next to
+  the weights, on local disk or in the bucket. Where none of them can run,
+  `bench.py` stops and names `--standalone`.
+- For a model on S3 the streamer test gives vLLM the `s3://` address, as a
+  server would be started. The other loaders first download the weights and
+  the files next to them, and the download is part of their load time.
+- The vLLM used is the one installed in this Python; its version is in the
+  report. A streamer build on `PYTHONPATH` is used in place of the one vLLM
+  was installed with.
+- The timer wraps vLLM's model loader classes. If a later vLLM renames them,
+  these tests fail with "ranks reported no weight loading time" and the
+  standalone tests are not affected.
+- A model that needs engine options gets them through `--vllm-args`.
+
+### Standalone tests
+
+With `--standalone` the loaders are measured on their own, without vLLM, in
+place of the tests above. They need no `vllm` and no `config.json`, and they
+are the only tests that load to host memory. A standalone test is one loader bringing the whole model to one
+destination:
 
 | Destination | Safetensors | InstantTensor | Model Streamer |
 |---|---|---|---|
@@ -104,12 +155,8 @@ The tests are named in [`benchmark/__init__.py`](benchmark/__init__.py)
 `single` and `distributed` wrap it with the timing and the validation
 (`check`).
 
-By default only the streamer's tests run. `--loaders` adds the other loaders,
-`--vllm` adds the vLLM tests below, and `--tests` names tests one by one.
-Without `--tests`, a test runs when the model fits where it goes: host memory
-or one GPU has to hold the whole model, and with N ranks each GPU keeps a 1/N
-share of it. The GPU tests also need a GPU. A test that cannot run is left out with a note, for example an
-InstantTensor test when `instanttensor` is not installed.
+The report gives these tests a table of their own, apart from the loads
+inside vLLM.
 
 In a distributed test every rank receives every tensor on its GPU, as the
 ranks of a tensor-parallel engine do. Each rank keeps a 1/N share of the
@@ -130,42 +177,6 @@ The clock starts where it does for a loader inside an engine:
   pay about 2 s for NCCL's first start in the process.
 
 The barriers that line the ranks up run on a separate gloo group.
-
-### vLLM tests
-
-With `--vllm` the same loaders are also timed inside vLLM, which shows what a
-server start gains from each:
-
-| Destination | Safetensors | InstantTensor | Model Streamer |
-|---|---|---|---|
-| One GPU | `vllm_safetensors` | `vllm_instanttensor` | `vllm_streamer` |
-| `--nproc` GPUs, tensor parallel | `vllm_dist_safetensors` | `vllm_dist_instanttensor` | `vllm_dist_streamer` |
-
-Each test starts a vLLM engine on the model with the loader selected
-(vLLM's `--load-format`), and the load
-time is the time vLLM spends in its weight loading step, on the slowest rank.
-The results also keep vLLM's own "Model loading took" time and the whole
-start-up time.
-
-The report gives these tests a table of their own. The results file also keeps
-the KV cache vLLM then fits on each GPU (`kv_cache_gib`, the smallest over the
-ranks). Whatever a loader leaves on the GPU comes out of it:
-a loader that sends on vLLM's process group leaves that group's NCCL
-communicator allocated, about 0.6 GiB per GPU on a B200.
-
-- They need `vllm` installed and the model's `config.json` next to the
-  weights, on local disk or in the bucket. Otherwise they are left out with a
-  note.
-- For a model on S3 the streamer test gives vLLM the `s3://` address, as a
-  server would be started. The other loaders first download the weights and
-  the files next to them, and the download is part of their load time.
-- The vLLM used is the one installed in this Python; its version is in the
-  report. A streamer build on `PYTHONPATH` is used in place of the one vLLM
-  was installed with.
-- The timer wraps vLLM's model loader classes. If a later vLLM renames them,
-  these tests fail with "ranks reported no weight loading time" and the other
-  tests are not affected.
-- A model that needs engine options gets them through `--vllm-args`.
 
 ## Machine ceilings
 
@@ -287,8 +298,8 @@ benchmark from. Their default names are in `.gitignore`.
 
 `bench_results.md` is the report: the test setting (the hardware, the storage's
 measured read rate, the versions of each loader), and tables with a row per
-loader giving its load time, throughput and speedup: one for local disk, one
-for the loads inside vLLM and one for S3. Speedup, shown when Safetensors was
+loader giving its load time, throughput and speedup: one for local disk and
+one for S3, with the loads inside vLLM apart from the standalone ones. Speedup, shown when Safetensors was
 one of the loaders, is against
 Safetensors to the same destination, and with several GPUs the load time is
 the slowest rank's. To make it again from a results file, or one report from several:
@@ -328,7 +339,8 @@ comes one entry per test:
 - `load_s` and `gibps` are medians over the runs.
 - `ceiling` is absent, and `calibration` is null, when the benchmark ran
   without a profile.
-- `group` is the destination: `cpu`, `cuda` or `dist`. `speedup` is against the
+- `group` is the destination: `vllm` or `vllm_dist` inside vLLM, and `cpu`,
+  `cuda` or `dist` for a standalone test. `speedup` is against the
   safetensors test of the same group, and is absent when that test did not run.
 - A run carries `errors` (wrong data) or `warnings` (for example a cache that
   was not cold) only when it has some. A run that gave no result is
@@ -369,24 +381,32 @@ The tests stub the measured processes, so they need no GPU, torch or Linux.
 ## The suite script
 
 `suite.sh` is the fixed run we repeat ourselves: the same four models every
-time through `bench.py`, from local disk and from S3, in one report. It is a
+time through `bench.py`, inside vLLM, from local disk and from S3, in one
+report. It is a
 convenience around the commands above, not another way to measure.
 
 ```bash
 benchmarks/suite.sh /mnt/models s3://bench
 ```
 
-The cases, each with every loader, first from local disk and then from S3.
-Where `vllm` is installed, the loads to GPUs then run inside vLLM as cases of
-their own, with tensor parallelism over the same number of GPUs, from S3 too
-when the bucket holds the model's `config.json`:
+The cases, each with every loader inside vLLM, with tensor parallelism over
+the GPUs, first from local disk and then from S3, for the models whose
+`config.json` the bucket holds. They need `vllm` installed:
 
 | Model | Loaded to |
 |---|---|
 | [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B) (61 GiB) | One GPU |
 | [Qwen3-Next-80B](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct) (151 GiB) | 2 GPUs |
 | [Nemotron 3.5 Super VL 120B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16) (232 GiB) | 4 GPUs |
-| [DeepSeek-R1](https://huggingface.co/deepseek-ai/DeepSeek-R1) (641 GiB) | 8 GPUs, and host memory |
+| [DeepSeek-R1](https://huggingface.co/deepseek-ai/DeepSeek-R1) (641 GiB) | 8 GPUs |
+
+`STANDALONE=1` also runs the standalone cases: the same loads to the same
+GPUs with the loaders on their own, and DeepSeek-R1 to host memory. Without
+`vllm` they are the only cases that can run:
+
+```bash
+STANDALONE=1 benchmarks/suite.sh /mnt/models s3://bench
+```
 
 The first argument is the directory the models are in. The second, optional,
 is where they are on S3; without it only the local disk is used:
@@ -418,6 +438,7 @@ A few things can be set through the environment:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `STANDALONE` | off | `1` also runs the standalone cases |
 | `OUT_DIR` | `bench_suite` | A directory named after the date is made in it |
 | `SCRATCH_DIR` | `MODELS_DIR/bench_scratch` | Where an S3 model is downloaded to for the loaders that read only local files |
 | `PYTHON` | `python3` | The Python that has the loaders installed |
@@ -426,7 +447,8 @@ A few things can be set through the environment:
 
 The results go to `OUT_DIR/<date>/`: for each case `<model>_<case>.json`
 (`..._s3.json` for the S3 run), its report and its logs, and the combined
-`report.md` with the test setting, a table for local disk and a table for S3:
+`report.md` with the test setting, a table for local disk and a table for S3,
+and with `STANDALONE=1` the same two for the standalone cases:
 
 | Model | Destination | Loader | Load time (s) | Throughput (GiB/s) | Speedup |
 |---|---|---|---|---|---|

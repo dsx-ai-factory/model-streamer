@@ -206,19 +206,21 @@ def nothing_fits(why):
 
 
 def select_tests(a, remote, size_gib=0.0):
-    """The tests to run: --tests, else the distributed ones with --nproc, else the single-process ones
-    that apply here (to host memory and, with a GPU, to one GPU; --device keeps one of the two). Unless
-    --tests names them, they are the streamer's alone: --loaders adds the other loaders and --vllm the
-    same loads inside vLLM. A test that cannot run here is left out with a note unless --tests asked
+    """The tests to run: --tests, else the loads inside vLLM, on one GPU or with --nproc on that many
+    ranks. --standalone takes the loaders on their own in their place: the distributed tests with
+    --nproc, else the single-process ones that apply here (to host memory and, with a GPU, to one GPU;
+    --device keeps one of the two). Unless --tests names them, they are the streamer's alone: --loaders
+    adds the other loaders. A test that cannot run here is left out with a note unless --tests asked
     for it."""
     if a.tests:
         names = [n for n in a.tests.split(",") if n not in TESTS or not a.loaders or loader_of(n) in a.loaders]
     else:
         gpu = gpu_count() > 0
-        names = [t for t in TESTS if is_dist(t) == bool(a.nproc) and (gpu or TESTS[t]["device"] == "cpu")]
+        names = [t for t in TESTS if is_vllm(t) != a.standalone and is_dist(t) == bool(a.nproc)
+                 and (gpu or TESTS[t]["device"] == "cpu")]
         if a.device and not a.nproc:
             names = [n for n in names if TESTS[n]["device"] == a.device]
-        names = [n for n in names if loader_of(n) in (a.loaders or ["streamer"]) and (a.in_vllm or not is_vllm(n))]
+        names = [n for n in names if loader_of(n) in (a.loaders or ["streamer"])]
         for n in list(names):
             why = unavailable(a, n, remote) or (None if is_dist(n) else misfit(group_of(n), size_gib))
             if why:
@@ -226,8 +228,12 @@ def select_tests(a, remote, size_gib=0.0):
                 names.remove(n)
         if a.nproc and misfit("dist", size_gib, a.nproc):
             nothing_fits(misfit("dist", size_gib, a.nproc))
-        if not names and a.device and misfit(a.device, size_gib):
-            nothing_fits(misfit(a.device, size_gib))
+        place = a.device if a.standalone else None if a.nproc else "cuda"
+        if not names and place and misfit(place, size_gib):
+            nothing_fits(misfit(place, size_gib))
+        if not names and not a.standalone:
+            sys.exit("no load inside vLLM can run here" + ("" if gpu else ": this machine has no GPU")
+                     + "; --standalone measures the loaders on their own, without vLLM")
     for n in names:
         if n not in TESTS:
             sys.exit(f"unknown test {n}; choose from {', '.join(TESTS)}")
