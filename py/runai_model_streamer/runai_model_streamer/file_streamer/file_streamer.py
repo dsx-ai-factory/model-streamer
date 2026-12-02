@@ -760,7 +760,16 @@ class FileStreamer:
                     dst_views[(file_chunks.id, range_idx)] = torch.empty(0, dtype=torch.uint8)
                     flat_dsts.append(dst.data_ptr() or sentinel_ptr)
                 else:
-                    dst_views[(file_chunks.id, range_idx)] = dst.reshape(-1).view(torch.uint8)
+                    # Contiguous singletons (e.g. torch.empty(2)[::2], stride (2,)) keep
+                    # their non-unit stride under reshape(-1), which makes view(uint8)
+                    # fail. Build a unit-stride alias of the same storage first.
+                    unit_stride_view = torch.as_strided(
+                        dst.detach(),
+                        (dst.numel(),),
+                        (1,),
+                        dst.storage_offset(),
+                    )
+                    dst_views[(file_chunks.id, range_idx)] = unit_stride_view.view(torch.uint8)
                     flat_dsts.append(dst.data_ptr())
 
         resolved_paths = [

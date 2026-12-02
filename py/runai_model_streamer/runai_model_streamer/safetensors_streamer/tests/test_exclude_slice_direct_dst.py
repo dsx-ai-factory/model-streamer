@@ -353,5 +353,64 @@ class TestExcludeSliceAndDirectDst(unittest.TestCase):
         self.assertTrue(torch.equal(loaded["model.layers.0.self_attn.q_proj.weight"], big))
         self.assertTrue(torch.equal(loaded["extra"], extra))
 
+    def test_tensor_dsts_contiguous_singleton_with_non_unit_stride(self):
+        from runai_model_streamer.file_streamer.file_streamer import FileStreamer
+        from runai_model_streamer.file_streamer.requests_iterator import FileChunks
+
+        # Contiguous singleton views like torch.empty(2, dtype=torch.float32)[::2]
+        # have stride (2,), which reshape(-1) preserves and view(torch.uint8) rejects.
+        a = torch.tensor([3.25], dtype=torch.float32)
+        b = torch.tensor([-7.5], dtype=torch.float32)
+        p1 = self._save_shard("singleton.safetensors", {"a": a, "b": b})
+
+        backing = torch.full((2,), -1.0, dtype=torch.float32)
+        dst_a = backing[::2]
+        self.assertTrue(dst_a.is_contiguous())
+        self.assertEqual(dst_a.stride(), (2,))
+        orig_ptr_a = dst_a.data_ptr()
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([p1], tensor_dsts={"a": dst_a})
+            loaded = dict(streamer.get_tensors())
+
+        self.assertIs(loaded["a"], dst_a)
+        self.assertEqual(loaded["a"].data_ptr(), orig_ptr_a)
+        self.assertTrue(torch.equal(dst_a, a))
+        self.assertEqual(backing[0].item(), 3.25)
+        self.assertEqual(backing[1].item(), -1.0)
+
+        # Also verify non-zero storage offset and FileStreamer.stream_files_into byte view.
+        dst_b = backing[1::2]
+        self.assertTrue(dst_b.is_contiguous())
+        self.assertEqual(dst_b.stride(), (2,))
+        orig_ptr_b = dst_b.data_ptr()
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([p1], tensor_dsts={"b": dst_b})
+            loaded_b = dict(streamer.get_tensors())
+
+        self.assertIs(loaded_b["b"], dst_b)
+        self.assertEqual(loaded_b["b"].data_ptr(), orig_ptr_b)
+        self.assertTrue(torch.equal(dst_b, b))
+        self.assertEqual(backing.tolist(), [3.25, -7.5])
+
+        raw_path = os.path.join(self.test_dir, "singleton_raw.bin")
+        expected_raw = torch.tensor([42.5], dtype=torch.float32)
+        with open(raw_path, "wb") as f:
+            f.write(expected_raw.view(torch.uint8).numpy().tobytes())
+        raw_backing = torch.zeros(2, dtype=torch.float32)
+        raw_dst = raw_backing[::2]
+        with FileStreamer() as fs:
+            fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[raw_dst]])
+            chunks = list(fs.get_chunks())
+        self.assertEqual(len(chunks), 1)
+        _, _, byte_view = chunks[0]
+        self.assertEqual(byte_view.dtype, torch.uint8)
+        self.assertEqual(byte_view.shape, (1, 4))
+        self.assertEqual(byte_view.data_ptr(), raw_dst.data_ptr())
+        self.assertEqual(raw_dst.item(), 42.5)
+        self.assertEqual(raw_backing[1].item(), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
