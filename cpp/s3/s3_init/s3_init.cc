@@ -23,7 +23,28 @@ S3Init::S3Init()
         options.loggingOptions.logLevel = Aws::Utils::Logging::LogLevel::Trace;
     }
 
+    options.ioOptions.tlsConnectionOptions_create_fn = [this]()
+    {
+        return ca_trust().tls_connection_options();
+    };
+
+    const bool init_curl = options.httpOptions.initAndCleanupCurl;
+    const bool install_sigpipe_handler = options.httpOptions.installSigPipeHandler;
+    options.httpOptions.httpClientFactory_create_fn = [this, init_curl, install_sigpipe_handler]()
+    {
+        return Aws::MakeShared<CaHttpClientFactory>("RunaiS3Init", ca_trust().ca_file(), init_curl, install_sigpipe_handler);
+    };
+
     Aws::InitAPI(options);
+}
+
+const CaTrust & S3Init::ca_trust()
+{
+    if (_ca_trust == nullptr)
+    {
+        _ca_trust = std::make_unique<CaTrust>();
+    }
+    return *_ca_trust;
 }
 
 S3Init::~S3Init()

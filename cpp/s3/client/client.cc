@@ -10,7 +10,6 @@
 #include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/auth/AWSCredentialsProvider.h>
 #include <aws/core/client/CoreErrors.h>
-#include <aws/core/config/ConfigAndCredentialsCacheManager.h>
 #include <aws/core/http/Scheme.h>
 #include <aws/s3-crt/model/GetObjectRequest.h>
 #include <aws/s3-crt/model/ListObjectsV2Request.h>
@@ -23,6 +22,7 @@
 
 #include "common/backend_api/object_storage/object_storage.h"
 #include "s3/client/client.h"
+#include "s3/ca_trust/ca_trust.h"
 
 #include "common/exception/exception.h"
 
@@ -221,18 +221,7 @@ S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
         _client_config.config.region = _region.value();
     }
 
-    // Resolve the TLS CA bundle: the AWS_CA_BUNDLE environment variable takes
-    // precedence; otherwise fall back to the "ca_bundle" setting in the shared
-    // AWS config profile (~/.aws/config), matching boto3/aws-cli behavior. The
-    // config file is already parsed and cached by Aws::InitAPI (see s3_init).
-    if (!utils::try_getenv("AWS_CA_BUNDLE", _client_config.config.caFile))
-    {
-        const auto ca_bundle = Aws::Config::GetCachedConfigValue(Aws::Auth::GetConfigProfileName(), "ca_bundle");
-        if (!ca_bundle.empty())
-        {
-            _client_config.config.caFile = ca_bundle;
-        }
-    }
+    _client_config.config.caFile = configured_ca_file();
 
     if (!_client_config.config.caFile.empty())
     {
