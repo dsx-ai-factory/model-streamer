@@ -14,9 +14,11 @@
 #include <aws/core/http/Scheme.h>
 #include <aws/s3-crt/model/GetObjectRequest.h>
 #include <aws/s3-crt/model/ListObjectsV2Request.h>
+#include <aws/s3-crt/model/PutObjectRequest.h>
 
 #include <cstring>
 #include <algorithm>
+#include <streambuf>
 #include <string>
 #include <utility>
 #include <optional>
@@ -377,6 +379,84 @@ common::backend_api::ResponseCode_t S3Client::async_read(const char* path,
     });
 
     return _stop ? common::ResponseCode::FinishedError : common::ResponseCode::Success;
+}
+
+namespace
+{
+
+// Forward-only stream over a pull callback, for a request body.
+class SourceBuf : public std::streambuf
+{
+ public:
+    SourceBuf(common::backend_api::ObjectWriteSource_t source, void * context, size_t total) :
+        _source(source), _context(context), _left(total)
+    {}
+
+ protected:
+    std::streamsize xsgetn(char * destination, std::streamsize count) override
+    {
+        const auto wanted = std::min(static_cast<size_t>(count), _left);
+        const auto got = wanted == 0 ? 0 : _source(_context, destination, wanted);
+        _left -= got;
+        return static_cast<std::streamsize>(got);
+    }
+
+    int_type underflow() override
+    {
+        if (xsgetn(&_one, 1) != 1)
+        {
+            return traits_type::eof();
+        }
+        setg(&_one, &_one, &_one + 1);
+        return traits_type::to_int_type(_one);
+    }
+
+ private:
+    const common::backend_api::ObjectWriteSource_t _source;
+    void * const _context;
+    size_t _left;
+    char _one = 0;
+};
+
+struct SourceStream : Aws::IOStream
+{
+    SourceStream(common::backend_api::ObjectWriteSource_t source, void * context, size_t total) :
+        Aws::IOStream(nullptr), buffer(source, context, total)
+    {
+        rdbuf(&buffer);
+    }
+
+    SourceBuf buffer;
+};
+
+} // namespace
+
+common::ResponseCode S3Client::write(const char* path, size_t total_size,
+                                     common::backend_api::ObjectWriteSource_t source, void* context)
+{
+    if (_stop)
+    {
+        return common::ResponseCode::FinishedError;
+    }
+
+    const auto uri = common::s3::StorageUri(path);
+
+    Aws::S3Crt::Model::PutObjectRequest request;
+    request.SetBucket(Aws::String(uri.bucket));
+    request.SetKey(Aws::String(uri.path));
+    // The body cannot seek, so the SDK cannot measure it.
+    request.SetContentLength(static_cast<long long>(total_size));
+    request.SetBody(Aws::MakeShared<SourceStream>("RunaiWrite", source, context, total_size));
+
+    const auto outcome = _client->PutObject(request);
+    if (!outcome.IsSuccess())
+    {
+        const auto & err = outcome.GetError();
+        LOG(ERROR) << "Failed to write " << path << " " << err.GetExceptionName() << ": " << err.GetMessage()
+                   << " (http_status=" << static_cast<int>(err.GetResponseCode()) << ")";
+        return common::ResponseCode::FileAccessError;
+    }
+    return common::ResponseCode::Success;
 }
 
 void S3Client::stop()

@@ -58,6 +58,7 @@ class CudaDevice : public Device
 
     common::ResponseCode memcpy_h2d_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) override;
     common::ResponseCode memcpy_d2d_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) override;
+    common::ResponseCode memcpy_d2h_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) override;
     common::ResponseCode memset_async(void * dst, unsigned char value, size_t bytesize, StreamHandle stream) override;
 
  private:

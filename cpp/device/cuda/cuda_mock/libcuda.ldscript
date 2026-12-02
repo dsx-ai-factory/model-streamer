@@ -40,6 +40,7 @@
 
         cuMemcpyHtoDAsync_v2;
         cuMemcpyDtoDAsync_v2;
+        cuMemcpyDtoHAsync_v2;
         cuMemsetD8Async;
 
         runai_mock_cuda_set_device_count;
