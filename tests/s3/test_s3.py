@@ -318,26 +318,31 @@ class StsEndpoint:
             def log_message(self, *args):
                 pass
 
-        # localhost may resolve to either address family
-        class DualStackServer(http.server.ThreadingHTTPServer):
+        class Ipv6Server(http.server.ThreadingHTTPServer):
             address_family = socket.AF_INET6
 
-        try:
-            self._server = DualStackServer(("::", self.PORT), Handler)
-        except PermissionError:
-            raise
-        except OSError:
-            self._server = http.server.ThreadingHTTPServer(("127.0.0.1", self.PORT), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(os.path.join(directory, "endpoint.pem"), os.path.join(directory, "endpoint.key"))
-        self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
+
+        # Loopback only, because the answer holds the keys. Both addresses, because localhost may
+        # resolve to either; a host without IPv6 has only the first
+        self._servers = [http.server.ThreadingHTTPServer(("127.0.0.1", self.PORT), Handler)]
+        try:
+            self._servers.append(Ipv6Server(("::1", self.PORT), Handler))
+        except OSError:
+            pass
+        self._threads = []
+        for server in self._servers:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            self._threads.append(threading.Thread(target=server.serve_forever, daemon=True))
+            self._threads[-1].start()
 
     def stop(self):
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join()
+        for server in self._servers:
+            server.shutdown()
+            server.server_close()
+        for thread in self._threads:
+            thread.join()
 
 
 class TestS3CredentialEndpointCaFile(unittest.TestCase):
