@@ -2,9 +2,5 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Questions use the "Question" form; blank issues stay off so every issue arrives with the fields triage needs.
+# The chooser's security entry comes from SECURITY.md, so no contact link is needed for it.
 blank_issues_enabled: false
-
-contact_links:
-  - name: Report a security vulnerability
-    url: https://www.nvidia.com/en-us/support/submit-security-vulnerability/
-    about: Report vulnerabilities privately to NVIDIA PSIRT. Do not open a public issue.
