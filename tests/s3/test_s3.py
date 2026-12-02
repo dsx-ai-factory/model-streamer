@@ -6,6 +6,7 @@ import datetime
 import http.server
 import json
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -283,6 +284,62 @@ class CredentialEndpoint:
         self._thread.join()
 
 
+class StsEndpoint:
+    """
+    An https STS endpoint that answers AssumeRoleWithWebIdentity with the given keys and counts the
+    requests. It uses the certificate that CredentialEndpoint created in the directory.
+
+    Raises OSError when it cannot listen on port 443.
+    """
+    # The SDK takes AWS_ENDPOINT_URL_STS as a host name and connects to port 443
+    HOST = "localhost"
+    PORT = 443
+
+    def __init__(self, directory, access_key, secret_key):
+        self.requests = []
+        requests = self.requests
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                requests.append(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                expiration = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+                body = f"""<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+<AssumeRoleWithWebIdentityResult><Credentials>
+<AccessKeyId>{access_key}</AccessKeyId><SecretAccessKey>{secret_key}</SecretAccessKey>
+<SessionToken></SessionToken><Expiration>{expiration.strftime("%Y-%m-%dT%H:%M:%SZ")}</Expiration>
+</Credentials></AssumeRoleWithWebIdentityResult>
+</AssumeRoleWithWebIdentityResponse>""".encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/xml")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        # localhost may resolve to either address family
+        class DualStackServer(http.server.ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        try:
+            self._server = DualStackServer(("::", self.PORT), Handler)
+        except PermissionError:
+            raise
+        except OSError:
+            self._server = http.server.ThreadingHTTPServer(("127.0.0.1", self.PORT), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(os.path.join(directory, "endpoint.pem"), os.path.join(directory, "endpoint.key"))
+        self._server.socket = context.wrap_socket(self._server.socket, server_side=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
 class TestS3CredentialEndpointCaFile(unittest.TestCase):
     """
     The CA file (AWS_CA_BUNDLE, or ca_bundle of the profile) is trusted by the credential requests too,
@@ -337,8 +394,15 @@ sys.exit(0 if equal else message)
         with open(cls.token_file, "w") as f:
             f.write(cls.TOKEN)
 
+        try:
+            cls.sts = StsEndpoint(cls.temp_dir, cls.server.key, cls.server.password)
+        except OSError:
+            cls.sts = None
+
     @classmethod
     def tearDownClass(cls):
+        if cls.sts is not None:
+            cls.sts.stop()
         cls.endpoint.stop()
         shutil.rmtree(cls.temp_dir)
 
@@ -384,6 +448,32 @@ sys.exit(0 if equal else message)
         result = self._read()
         self.assertEqual(result.returncode, self.READ_FAILED, result.stderr)
         self.assertEqual(self.endpoint.tokens, [])
+
+    def _read_with_sts(self, **extra):
+        if self.sts is None:
+            self.skipTest(f"cannot listen on port {StsEndpoint.PORT} for the STS endpoint")
+        self.sts.requests.clear()
+        return self._read(
+            AWS_CONTAINER_CREDENTIALS_FULL_URI="",
+            AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE="",
+            AWS_WEB_IDENTITY_TOKEN_FILE=self.token_file,
+            AWS_ROLE_ARN="arn:aws:iam::123456789012:role/test",
+            AWS_ROLE_SESSION_NAME="test",
+            AWS_REGION="us-east-1",
+            AWS_ENDPOINT_URL_STS=StsEndpoint.HOST,
+            **extra)
+
+    # The STS request does not go through the HTTP client of the credential endpoint: it takes the
+    # default TLS options of the SDK
+    def test_read_with_sts_and_ca_file(self):
+        result = self._read_with_sts(AWS_CA_BUNDLE=self.endpoint.ca_file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.sts.requests, [])
+
+    def test_read_with_sts_fails_without_ca_file(self):
+        result = self._read_with_sts()
+        self.assertEqual(result.returncode, self.READ_FAILED, result.stderr)
+        self.assertEqual(self.sts.requests, [])
 
 
 if __name__ == "__main__":

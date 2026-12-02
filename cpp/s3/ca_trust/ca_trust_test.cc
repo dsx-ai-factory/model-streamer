@@ -150,6 +150,30 @@ TEST(CaTrust, NoCaFileWhenMergeFails)
     EXPECT_TRUE(CaTrust({environment.dir.path}).ca_file().empty());
 }
 
+TEST(CaTrust, TemporaryFileWithoutMemory)
+{
+    Environment environment;
+    S3Init init;
+
+    utils::temp::File system_bundle(environment.dir.path, "system.pem", bytes("SYSTEM\n"));
+    utils::temp::File configured(environment.dir.path, "configured.pem", bytes("CONFIGURED\n"));
+    utils::temp::Env ca_bundle("AWS_CA_BUNDLE", configured.path.c_str());
+    utils::temp::Env temporary_directory("TMPDIR", environment.dir.path.c_str());
+
+    std::string path;
+    {
+        const CaTrust trust({system_bundle.path}, false);
+        path = trust.ca_file();
+        EXPECT_EQ(path.rfind(environment.dir.path + "/", 0), 0u);
+        EXPECT_EQ(read(path), "SYSTEM\nCONFIGURED\n");
+    }
+    EXPECT_FALSE(utils::Fd::exists(path));
+
+    // no writable directory either
+    utils::temp::Env missing_directory("TMPDIR", (environment.dir.path + "/missing").c_str());
+    EXPECT_TRUE(CaTrust({system_bundle.path}, false).ca_file().empty());
+}
+
 TEST(CaTrust, TlsConnectionOptions)
 {
     Environment environment;

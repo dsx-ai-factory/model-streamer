@@ -10,6 +10,7 @@
 #include <aws/core/http/HttpClientFactory.h>
 #include <aws/crt/io/TlsOptions.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -32,19 +33,30 @@ const std::vector<std::string> & system_ca_bundles();
 // client only. Without a configured CA file those clients keep their own defaults.
 struct CaTrust
 {
-    // Must be created after the SDK loaded the config profile.
-    explicit CaTrust(const std::vector<std::string> & system_bundles = system_ca_bundles());
+    // Must be created after the SDK loaded the config profile. Without in_memory the certificates
+    // go to a temporary file, as they do when they cannot be kept in memory.
+    explicit CaTrust(const std::vector<std::string> & system_bundles = system_ca_bundles(), bool in_memory = true);
+    ~CaTrust();
 
-    // The system certificates followed by the configured CA file. Empty when no CA file is
-    // configured, the configured file does not exist, or the certificates could not be merged.
+    CaTrust(const CaTrust &)             = delete;
+    CaTrust & operator=(const CaTrust &) = delete;
+
+    // The system certificates followed by the configured CA file, both as they were at creation.
+    // Empty when no CA file is configured, the configured file does not exist, or the
+    // certificates could not be merged.
     const Aws::String & ca_file() const;
 
     // TLS options that trust ca_file(), or the SDK's defaults when it is empty.
     std::shared_ptr<Aws::Crt::Io::TlsConnectionOptions> tls_connection_options() const;
 
  private:
+    bool write_to_memory(const std::vector<uint8_t> & certificates);
+    bool write_to_temporary_file(const std::vector<uint8_t> & certificates);
+
     // Holds the merged certificates in memory; ca_file() names it through /proc.
     utils::Fd _merged;
+    // Set when the certificates are in a file on disk, which is removed on destruction.
+    std::string _temporary_file;
     Aws::String _ca_file;
 };
 

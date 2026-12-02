@@ -15,7 +15,9 @@
 #include <unistd.h>
 
 #include <csignal>
+#include <cstdlib>
 #include <exception>
+#include <utility>
 
 #include "utils/env/env.h"
 #include "utils/logging/logging.h"
@@ -68,7 +70,7 @@ const std::vector<std::string> & system_ca_bundles()
     return bundles;
 }
 
-CaTrust::CaTrust(const std::vector<std::string> & system_bundles)
+CaTrust::CaTrust(const std::vector<std::string> & system_bundles, bool in_memory)
 {
     const auto configured = configured_ca_file();
     if (configured.empty())
@@ -93,30 +95,97 @@ CaTrust::CaTrust(const std::vector<std::string> & system_bundles)
 
     LOG_IF(WARNING, system_bundle.empty()) << "No system CA bundle found; credential requests trust only " << configured;
 
+    std::vector<uint8_t> certificates;
     try
     {
-        auto certificates = system_bundle.empty() ? std::vector<uint8_t>() : utils::Fd::read(system_bundle);
+        if (!system_bundle.empty())
+        {
+            certificates = utils::Fd::read(system_bundle);
+        }
         if (!certificates.empty() && certificates.back() != '\n')
         {
             certificates.push_back('\n');
         }
         const auto configured_certificates = utils::Fd::read(configured);
         certificates.insert(certificates.end(), configured_certificates.begin(), configured_certificates.end());
-
-        // In memory, so nothing is left on disk when the process is killed, and no writable directory is needed.
-        // The system call, because the glibc wrapper would raise the minimal glibc version of the library.
-        _merged = utils::Fd(static_cast<int>(::syscall(SYS_memfd_create, "runai-streamer-ca", MFD_CLOEXEC)));
-        ASSERT(_merged.fd() != -1) << "memfd_create failed";
-        _merged.write(certificates);
-        _ca_file = "/proc/self/fd/" + std::to_string(_merged.fd());
-        LOG(DEBUG) << "Credential requests trust " << (system_bundle.empty() ? "no system bundle" : system_bundle) << " and " << configured;
     }
     catch (const std::exception &)
     {
         // Not the configured file alone: credential requests to public endpoints would lose the system certificates.
-        LOG(ERROR) << "Failed to merge the system certificates with " << configured << "; credential requests do not trust that file";
-        _merged = utils::Fd();
+        LOG(ERROR) << "Failed to read the system certificates and " << configured << "; credential requests do not trust that file";
+        return;
     }
+
+    if (!(in_memory && write_to_memory(certificates)) && !write_to_temporary_file(certificates))
+    {
+        LOG(ERROR) << "Failed to store the system certificates with " << configured << "; credential requests do not trust that file";
+        return;
+    }
+
+    LOG(DEBUG) << "Credential requests trust " << (system_bundle.empty() ? "no system bundle" : system_bundle) << " and " << configured;
+}
+
+CaTrust::~CaTrust()
+{
+    if (!_temporary_file.empty())
+    {
+        ::unlink(_temporary_file.c_str());
+    }
+}
+
+bool CaTrust::write_to_memory(const std::vector<uint8_t> & certificates)
+{
+    try
+    {
+        // In memory, so nothing is left on disk when the process is killed, and no writable directory is needed.
+        // The system call, because the glibc wrapper would raise the minimal glibc version of the library.
+        utils::Fd merged(static_cast<int>(::syscall(SYS_memfd_create, "runai-streamer-ca", MFD_CLOEXEC)));
+        ASSERT(merged.fd() != -1) << "memfd_create failed";
+        merged.write(certificates);
+
+        const std::string path = "/proc/self/fd/" + std::to_string(merged.fd());
+        ASSERT(::access(path.c_str(), R_OK) == 0) << path << " is not readable";
+
+        _merged = std::move(merged);
+        _ca_file = path;
+        return true;
+    }
+    catch (const std::exception &)
+    {
+        LOG(WARNING) << "Failed to keep the CA certificates in memory; using a temporary file";
+        return false;
+    }
+}
+
+bool CaTrust::write_to_temporary_file(const std::vector<uint8_t> & certificates)
+{
+    std::string directory;
+    if (!utils::try_getenv("TMPDIR", directory) || directory.empty())
+    {
+        directory = "/tmp";
+    }
+    std::string path = directory + "/runai-streamer-ca-XXXXXX";
+
+    utils::Fd merged(::mkstemp(&path[0]));
+    if (merged.fd() == -1)
+    {
+        return false;
+    }
+    _temporary_file = path;
+
+    try
+    {
+        merged.write(certificates);
+    }
+    catch (const std::exception &)
+    {
+        ::unlink(_temporary_file.c_str());
+        _temporary_file.clear();
+        return false;
+    }
+
+    _ca_file = path;
+    return true;
 }
 
 const Aws::String & CaTrust::ca_file() const
