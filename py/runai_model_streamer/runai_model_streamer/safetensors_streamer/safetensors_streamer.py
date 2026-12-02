@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Collection, Dict, Iterator, Optional, Tuple
+from typing import Any, Collection, Dict, Iterator, Optional, Tuple
 from collections import Counter
 import torch
 import glob
@@ -410,8 +410,11 @@ class SafetensorsStreamer:
         self.start_time = timer()
 
         # metadata is created on cpu and each process reads it individually
+        prepare_kwargs: Dict[str, Any] = {"discover_ranks": is_distributed}
+        if memory_limit is not None:
+            prepare_kwargs["memory_limit"] = memory_limit
         safetensors_metadatas = safetensors_pytorch.prepare_request(
-            self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed
+            self.file_streamer, paths, s3_credentials, **prepare_kwargs
         )
 
         # Every kept name, WITH duplicates - tracked whenever tensor_names or tensor_dsts is

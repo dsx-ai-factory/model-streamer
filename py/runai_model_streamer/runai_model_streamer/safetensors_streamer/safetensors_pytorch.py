@@ -6,7 +6,7 @@ import os
 import torch
 import struct
 import json
-from typing import List, Tuple, Optional, Any
+from typing import Dict, List, Tuple, Optional, Any
 from runai_model_streamer.distributed_streamer.distributed_streamer import (DistributedStreamer, FileChunks)
 from runai_model_streamer.s3_utils.s3_utils import S3Credentials, is_s3_path, is_gs_path, is_azure_path
 
@@ -166,13 +166,28 @@ class SafetensorsMetadata:
             self.read_sizes.append(required_size)
 
     @staticmethod
-    def from_files(fs: DistributedStreamer, filenames: List[str], s3_credentials: Optional[S3Credentials], discover_ranks: bool = True) -> List[SafetensorsMetadata]:
+    def from_files(
+        fs: DistributedStreamer,
+        filenames: List[str],
+        s3_credentials: Optional[S3Credentials],
+        discover_ranks: bool = True,
+        memory_limit: Optional[int] = None,
+    ) -> List[SafetensorsMetadata]:
         # a distributed load discovers in its first read, because that read fixes the queue depth of the CPP layer
         # 1. Read the first 8 bytes (The Header Size)
         # ring_buffers=1: this sweep is one 8-byte range per file, and at the default depth the ring
         # gives each range its own buffer - so 17 shards become 17 submissions, each a full round-trip
         # through the C++ layer to read 8 bytes. There is nothing to overlap here either way.
-        fs.stream_files([FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))], s3_credentials, "cpu", False, discover_ranks=discover_ranks, ring_buffers=1)
+        header_kwargs: Dict[str, Any] = {"discover_ranks": discover_ranks, "ring_buffers": 1}
+        if memory_limit is not None:
+            header_kwargs["memory_limit"] = memory_limit
+        fs.stream_files(
+            [FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))],
+            s3_credentials,
+            "cpu",
+            False,
+            **header_kwargs,
+        )
         
         header_sizes = {}
         
@@ -197,7 +212,13 @@ class SafetensorsMetadata:
 
         # 2. Read the JSON Header Body
         metadatas = {}
-        fs.stream_files([FileChunks.contiguous(i, filenames[i], SAFETENSORS_HEADER_BUFFER_SIZE, [header_size]) for i, header_size in header_sizes.items()], s3_credentials, "cpu", False, discover_ranks=discover_ranks, ring_buffers=1)
+        fs.stream_files(
+            [FileChunks.contiguous(i, filenames[i], SAFETENSORS_HEADER_BUFFER_SIZE, [header_size]) for i, header_size in header_sizes.items()],
+            s3_credentials,
+            "cpu",
+            False,
+            **header_kwargs,
+        )
         
         # Wrap the second loop to catch truncation during JSON read
         try:
@@ -342,9 +363,15 @@ class Offsets:
 
 
 def prepare_request(
-    fs: DistributedStreamer, paths: List[str], s3_credentials: Optional[S3Credentials], discover_ranks: bool = True
+    fs: DistributedStreamer,
+    paths: List[str],
+    s3_credentials: Optional[S3Credentials],
+    discover_ranks: bool = True,
+    memory_limit: Optional[int] = None,
 ) -> List[Tuple[int, List[SafetensorMetadata], List[int]]]:
-    safetensors_metadatas = SafetensorsMetadata.from_files(fs, paths, s3_credentials, discover_ranks)
+    safetensors_metadatas = SafetensorsMetadata.from_files(
+        fs, paths, s3_credentials, discover_ranks, memory_limit=memory_limit
+    )
     return [(
         safetensors_metadata.offset,
         safetensors_metadata.tensors_metadata,

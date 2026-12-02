@@ -232,30 +232,93 @@ class TestExcludeSliceAndDirectDst(unittest.TestCase):
 
         good_dst = torch.empty(4, dtype=torch.uint8)
         bad_dst = torch.empty(2, dtype=torch.uint8)
-        reqs = [
-            FileChunks(0, "s3://bucket/a.safetensors", [0], [4]),
-            FileChunks(1, "s3://bucket/b.safetensors", [0], [4]),
+
+        cases = [
+            (
+                "byte size",
+                [
+                    FileChunks(0, "s3://bucket/a.safetensors", [0], [4]),
+                    FileChunks(1, "s3://bucket/b.safetensors", [0], [4]),
+                ],
+                [[good_dst], [bad_dst]],
+            ),
+            (
+                "offset",
+                [FileChunks(0, "s3://bucket/a.safetensors", [-1], [4])],
+                [[good_dst]],
+            ),
+            (
+                "appears twice",
+                [
+                    FileChunks(0, "s3://bucket/a.safetensors", [0], [4]),
+                    FileChunks(0, "s3://bucket/b.safetensors", [0], [4]),
+                ],
+                [[good_dst], [torch.empty(4, dtype=torch.uint8)]],
+            ),
         ]
+
         with FileStreamer() as fs:
-            with patch.object(fs, "handle_object_store") as mock_obj:
-                with self.assertRaisesRegex(ValueError, "byte size"):
-                    fs.stream_files_into(reqs, [[good_dst], [bad_dst]])
-                mock_obj.assert_not_called()
-            self.assertEqual(fs._direct_dst_refs, [])
-            self.assertEqual(reqs[0].path, "s3://bucket/a.safetensors")
+            for pattern, reqs, dsts in cases:
+                orig_paths = [r.path for r in reqs]
+                with patch.object(fs, "handle_object_store") as mock_obj:
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        fs.stream_files_into(reqs, dsts)
+                    mock_obj.assert_not_called()
+                self.assertEqual(fs._direct_dst_refs, [])
+                self.assertEqual([r.path for r in reqs], orig_paths)
+
+    def test_stream_files_into_retains_earlier_destinations_until_exit(self):
+        from runai_model_streamer.file_streamer.file_streamer import FileStreamer
+        from runai_model_streamer.file_streamer.requests_iterator import FileChunks
+
+        p1 = os.path.join(self.test_dir, "raw1.bin")
+        p2 = os.path.join(self.test_dir, "raw2.bin")
+        with open(p1, "wb") as f:
+            f.write(b"\x01\x02\x03\x04")
+        with open(p2, "wb") as f:
+            f.write(b"\x05\x06\x07\x08")
+
+        dst1 = torch.zeros(4, dtype=torch.uint8)
+        dst2 = torch.zeros(4, dtype=torch.uint8)
+
+        with FileStreamer() as fs:
+            fs.stream_files_into([FileChunks(0, p1, [0], [4])], [[dst1]])
+            list(fs.get_chunks())
+            fs.stream_files_into([FileChunks(1, p2, [0], [4])], [[dst2]])
+            list(fs.get_chunks())
+            # Both calls' destination buffers must stay retained until __exit__ (runai_end).
+            self.assertEqual(len(fs._direct_dst_refs), 2)
+            self.assertIs(fs._direct_dst_refs[0], dst1)
+            self.assertIs(fs._direct_dst_refs[1], dst2)
+
+        self.assertEqual(fs._direct_dst_refs, [])
+        self.assertEqual(dst1.tolist(), [1, 2, 3, 4])
+        self.assertEqual(dst2.tolist(), [5, 6, 7, 8])
 
     def test_memory_limit_parameter_overrides_env_without_mutating_it(self):
-        # 4 KiB tensor; env limit is 100 bytes (too small), explicit memory_limit=0 succeeds.
+        # Env limit is 16 bytes, smaller than BOTH the JSON header (>100 bytes)
+        # and the 4 KiB tensor data. Explicit memory_limit=0 must override both
+        # header reads and the tensor data read without mutating os.environ.
         big = torch.arange(1024, dtype=torch.float32)
-        p1 = self._save_shard("mem_override.safetensors", {"big": big})
+        extra = torch.arange(8, dtype=torch.float32)
+        p1 = self._save_shard(
+            "mem_override.safetensors",
+            {"model.layers.0.self_attn.q_proj.weight": big, "extra": extra},
+        )
 
-        with patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "100"}):
+        with patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "16"}):
+            # Without memory_limit override, even the header read fails under 16 bytes.
+            with SafetensorsStreamer() as streamer:
+                with self.assertRaises(RunaiStreamerMemoryLimitException):
+                    streamer.stream_files([p1])
+
             with SafetensorsStreamer() as streamer:
                 streamer.stream_files([p1], memory_limit=0)
                 loaded = dict(streamer.get_tensors())
-            self.assertEqual(os.environ[RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME], "100")
+            self.assertEqual(os.environ[RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME], "16")
 
-        self.assertTrue(torch.equal(loaded["big"], big))
+        self.assertTrue(torch.equal(loaded["model.layers.0.self_attn.q_proj.weight"], big))
+        self.assertTrue(torch.equal(loaded["extra"], extra))
 
 if __name__ == "__main__":
     unittest.main()

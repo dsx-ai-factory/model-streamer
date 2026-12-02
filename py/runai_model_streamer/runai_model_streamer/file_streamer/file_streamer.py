@@ -5,6 +5,8 @@
 
 from typing import Any, Callable, Dict, List, Iterator, Optional, Tuple, Union
 from runai_model_streamer.libstreamer.libstreamer import (
+    UINT32_LIMIT,
+    UINT64_LIMIT,
     runai_probe_direct_block_size,
     runai_fs_readers_per_mount,
     SUCCESS_ERROR_CODE,
@@ -697,7 +699,9 @@ class FileStreamer:
                 "Cannot stream files from multiple source types in parallel"
             )
 
-        # Validate every input before mutating streamer state or initializing object-store clients.
+        # Validate every input (including duplicate file IDs and range offsets)
+        # before mutating streamer state or initializing object-store clients.
+        yield_order = yield_order_for(file_stream_requests)
         direct_dst_refs: List[Any] = []
         dst_views: Dict[Tuple[int, int], torch.Tensor] = {}
         flat_dsts: List[int] = []
@@ -705,15 +709,37 @@ class FileStreamer:
         sentinel_ptr = self._zero_sentinel.data_ptr()
 
         for file_chunks, file_dsts in zip(file_stream_requests, dst_tensors):
+            if len(file_chunks.offsets) != len(file_chunks.sizes):
+                raise ValueError(
+                    f"file {file_chunks.path!r} has {len(file_chunks.offsets)} offsets "
+                    f"but {len(file_chunks.sizes)} sizes"
+                )
             if len(file_chunks.sizes) != len(file_dsts):
                 raise ValueError(
                     f"file {file_chunks.path!r} has {len(file_chunks.sizes)} ranges "
                     f"but {len(file_dsts)} destination tensors"
                 )
+            if len(file_chunks.sizes) >= UINT32_LIMIT:
+                raise ValueError(
+                    f"file {file_chunks.path!r} range count {len(file_chunks.sizes)} "
+                    f"exceeds uint32 limit"
+                )
             if not file_chunks.sizes:
                 continue
             non_empty_files.append(file_chunks)
-            for range_idx, (size, dst) in enumerate(zip(file_chunks.sizes, file_dsts)):
+            for range_idx, (offset, size, dst) in enumerate(
+                zip(file_chunks.offsets, file_chunks.sizes, file_dsts)
+            ):
+                if isinstance(offset, bool) or not isinstance(offset, int) or not (0 <= offset < UINT64_LIMIT):
+                    raise ValueError(
+                        f"range offset ({offset}) for {file_chunks.path!r} range {range_idx} "
+                        f"must fit an unsigned 64-bit integer"
+                    )
+                if isinstance(size, bool) or not isinstance(size, int) or not (0 <= size < UINT64_LIMIT):
+                    raise ValueError(
+                        f"range size ({size}) for {file_chunks.path!r} range {range_idx} "
+                        f"must fit an unsigned 64-bit integer"
+                    )
                 if not torch.is_tensor(dst) or dst.device.type != "cpu":
                     raise ValueError(
                         f"destination tensor for {file_chunks.path!r} range {range_idx} "
@@ -737,15 +763,21 @@ class FileStreamer:
                     dst_views[(file_chunks.id, range_idx)] = dst.reshape(-1).view(torch.uint8)
                     flat_dsts.append(dst.data_ptr())
 
+        resolved_paths = [
+            self.handle_object_store(req.path, self.streamer, credentials)
+            for req in file_stream_requests
+        ]
+        for req, resolved_path in zip(file_stream_requests, resolved_paths):
+            req.path = resolved_path
+
         self.device_str = "cpu"
         self._device = (RUNAI_FILE_STREAMER_DEVICE_CPU, 0)
-        for req in file_stream_requests:
-            req.path = self.handle_object_store(req.path, self.streamer, credentials)
-
         self._wait_for_copies_out_of_the_ring()
         self.requests_iterator = _DirectRequestsIterator(dst_views)
-        self._direct_dst_refs = direct_dst_refs
-        self.yield_order = yield_order_for(file_stream_requests)
+        # Accumulate rather than replace: runai_request requires every submitted
+        # destination buffer to stay alive until runai_end() joins all workers.
+        self._direct_dst_refs.extend(direct_dst_refs)
+        self.yield_order = yield_order
         self.live_requests = {}
         self.ranges_not_yielded = {}
         self.reported_done = set()
