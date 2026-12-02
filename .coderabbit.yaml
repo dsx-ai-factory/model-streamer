@@ -3,10 +3,7 @@
 # Merge on top of the organization defaults and override only what we need.
 inheritance: true
 tone_instructions: >-
-  Be concise. Skip nitpicks. Prioritize correctness, memory safety, thread
-  safety, supply-chain or CI security findings, performance regressions on the
-  read and copy hot path, and backward-incompatible changes to public APIs, CLI
-  flags, environment variables, and package or artifact names.
+  Be concise and direct. Skip nitpicks.
 
 reviews:
   poem: false
@@ -26,6 +23,12 @@ reviews:
     - "!COPYRIGHT"
     - "!**/NOTICE"
   path_instructions:
+    - path: "**"
+      instructions: |
+        Prioritize correctness, memory safety, thread safety, and supply-chain or CI
+        security findings. Also flag performance regressions on the read and copy hot
+        path, and backward-incompatible changes to public APIs, CLI flags, environment
+        variables, and package or artifact names.
     - path: "attribution.json"
       instructions: |
         COPYRIGHT and every NOTICE file are generated from this file by the
