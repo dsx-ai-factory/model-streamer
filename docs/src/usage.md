@@ -431,13 +431,29 @@ The streamer supports GCS URLs when using HMAC authentication
 
 #### Streaming from S3 compatible storage
 
-To load tensors from S3 compatible object store, define the following environment variables
+> **Note:** Streaming from S3 compatible storage requires the installation of the streamer S3 package, as can be found [here](installation.md#installation).
 
-`RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0 AWS_ENDPOINT_URL="your_S3_endpoint" AWS_EC2_METADATA_DISABLED=true`
+To load tensors from S3 compatible object store, define the following environment variables:
+
+```bash
+export AWS_ENDPOINT_URL="https://your-s3-endpoint.example.com"
+export AWS_EC2_METADATA_DISABLED=true
+export RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0
+```
 
 Setting the environment variable `AWS_ENDPOINT_URL` is mandatory. Alternatively set `AWS_ENDPOINT_URL_S3`, which applies to S3 only and takes precedence over `AWS_ENDPOINT_URL` - use it when other AWS services (e.g. STS for IRSA credentials) must keep their own endpoint
 
 Setting the environment variable `AWS_EC2_METADATA_DISABLED` is needed in order to avoid a delay of few seconds, which happens only when the aws s3 sdk is used for compatible storage as explained [here](https://github.com/aws/aws-sdk-cpp/issues/1410)   
+
+`RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0` is the recommended setting for S3 compatible stores. It sends path-style requests (`https://<endpoint>/<bucket>/<key>`) instead of the virtual-hosted requests (`https://<bucket>.<endpoint>/<key>`) of the AWS S3 default `1`.
+
+Credentials can be set via `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or any other method described in [S3 authentication](#s3-authentication).
+
+Then replace the file path in the code above with your S3 path, e.g.:
+
+```python
+file_path = "s3://my-bucket/my/file/path.safetensors"
+```
 
 ####  Troubleshooting
 
