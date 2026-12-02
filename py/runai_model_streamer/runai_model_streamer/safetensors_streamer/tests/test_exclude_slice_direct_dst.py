@@ -295,6 +295,39 @@ class TestExcludeSliceAndDirectDst(unittest.TestCase):
         self.assertEqual(dst1.tolist(), [1, 2, 3, 4])
         self.assertEqual(dst2.tolist(), [5, 6, 7, 8])
 
+    def test_distributed_streamer_stream_files_into_preserves_mode_on_failure(self):
+        from runai_model_streamer.distributed_streamer.distributed_streamer import (
+            DistributedStreamer,
+        )
+        from runai_model_streamer.file_streamer.requests_iterator import FileChunks
+
+        p1 = os.path.join(self.test_dir, "raw_dist.bin")
+        with open(p1, "wb") as f:
+            f.write(b"\x01\x02\x03\x04")
+        dst = torch.zeros(4, dtype=torch.uint8)
+        ring_info = (0, 2, 1024, "device")
+
+        with DistributedStreamer() as ds:
+            ds.is_distributed = True
+            ds._ring_info = ring_info
+            ds.file_streamer.outstanding = 1
+            try:
+                with self.assertRaisesRegex(ValueError, "still live"):
+                    ds.stream_files_into([FileChunks(0, p1, [0], [4])], [[dst]])
+                # Failed direct setup must leave the active distributed mode intact.
+                self.assertTrue(ds.is_distributed)
+                self.assertEqual(ds._ring_info, ring_info)
+            finally:
+                ds.file_streamer.outstanding = 0
+
+            # Once idle, a successful direct call switches to plain delivery and clears ring_info.
+            ds.stream_files_into([FileChunks(0, p1, [0], [4])], [[dst]])
+            self.assertFalse(ds.is_distributed)
+            self.assertIsNone(ds._ring_info)
+            list(ds.get_chunks())
+
+        self.assertEqual(dst.tolist(), [1, 2, 3, 4])
+
     def test_memory_limit_parameter_overrides_env_without_mutating_it(self):
         # Env limit is 16 bytes, smaller than BOTH the JSON header (>100 bytes)
         # and the 4 KiB tensor data. Explicit memory_limit=0 must override both

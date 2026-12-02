@@ -708,13 +708,13 @@ class DistributedStreamer:
         credentials: Optional[S3Credentials] = None,
     ) -> None:
         """Stream ranges directly into caller-provided CPU destination tensors."""
-        self.is_distributed = False
-        self._ring_info = None
         self.file_streamer.stream_files_into(
             file_stream_requests,
             dst_tensors,
             credentials=credentials,
         )
+        self.is_distributed = False
+        self._ring_info = None
 
     def ring_info(self) -> Optional[Tuple[int, int, int, str]]:
         """(rank, num_buffers, buffer_size, label) for the ring the last stream_files built, or
