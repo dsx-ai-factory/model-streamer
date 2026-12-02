@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Bug report
+description: Report a reproducible bug in Model Streamer, including a failing or flaky test.
+title: "[bug] "
+labels: ["bug"]
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report. Reproducible reports are fixed much faster.
+
+        **Before filing:**
+        - **Security vulnerabilities:** stop here and follow [`SECURITY.md`](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/SECURITY.md) instead.
+        - **Performance problems:** use the "Performance report" form.
+        - **Usage questions:** use the "Question" form.
+
+  - type: input
+    id: version
+    attributes:
+      label: Model Streamer version or commit
+      description: Output of `pip show runai-model-streamer`, or the commit SHA for a build from source or a failure seen in CI.
+      placeholder: "0.15.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-source
+    attributes:
+      label: Installation source
+      options:
+        - PyPI wheel
+        - Built from source
+        - Container image
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Python version, OS and glibc version (`ldd --version`), CPU architecture, and GPU / driver if relevant.
+      placeholder: |
+        - Python: 3.11
+        - OS: Ubuntu 22.04, glibc 2.35, x86_64
+        - GPU: H100, driver 560
+    validations:
+      required: true
+
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Storage backend
+      options:
+        - Local file system
+        - S3 or S3-compatible
+        - Google Cloud Storage
+        - Azure Blob Storage
+        - Not sure / not applicable
+    validations:
+      required: false
+
+  - type: input
+    id: integration
+    attributes:
+      label: Integration and version
+      description: The inference engine or framework using Model Streamer, if any.
+      placeholder: "vLLM 0.11.0"
+    validations:
+      required: false
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: Any `RUNAI_STREAMER_*` environment variables you set. Redact secrets and private endpoints.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the bug, including a short script or command.
+      placeholder: |
+        1. `pip install runai-model-streamer`
+        2. Run `...`
+        3. Observe the error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant output or stack trace. Redact secrets before pasting.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Anything else that might help — related issues, what you have already tried.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I searched [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) for the same problem.
+          required: true
+        - label: I removed secrets, credentials, private links, and other sensitive data from this report.
+          required: true
