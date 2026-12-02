@@ -4,17 +4,17 @@
   "ignorePatterns": "COPYRIGHT\n**/NOTICE",
   "excludeAuthors": ["runai-infra-team"],
   "shouldUpdateDescription": false,
-  "instructions": "COPYRIGHT and every NOTICE file are generated from attribution.json by the repo-housekeeper Renovate workflow. Never ask for them to be regenerated or hand-edited in a pull request, and never report them as stale. Never ask a contributor to remove or edit an existing copyright notice or its year. Public C, C++ and Python APIs, package names and release artifact names must stay backward compatible.",
+  "instructions": "COPYRIGHT and every NOTICE file are generated from attribution.json by the repo-housekeeper Renovate workflow. Never ask for them to be regenerated or hand-edited in a pull request, and never report them as stale. Never ask a contributor to remove or edit an existing copyright notice or its year. Public C, C++ and Python APIs, CLI flags, environment variables, package names and release artifact names must stay backward compatible. Flag performance regressions on the read and copy hot path.",
   "rules": [
     {
       "id": "cpp-lifetime-and-threads",
-      "rule": "Flag use after free and dangling references to buffers whose owner may be released before worker threads finish writing into them; data races on state shared between worker threads without a lock or atomic; exceptions escaping an extern \"C\" function; error codes lost across the C API boundary; unchecked size or offset arithmetic that can overflow; resources not released on error paths.",
+      "rule": "Flag use after free and dangling references to buffers whose owner may be released before worker threads finish writing into them; data races on state shared between worker threads without a lock or atomic; exceptions escaping an extern \"C\" function; error codes lost across the C API boundary; unchecked size or offset arithmetic that can overflow; resources not released on error paths; performance regressions such as extra buffer copies, added syscalls, lock contention, or blocking calls on the read path.",
       "scope": ["cpp/**/*.c", "cpp/**/*.cc", "cpp/**/*.cpp", "cpp/**/*.h", "cpp/**/*.hpp"],
       "severity": "high"
     },
     {
       "id": "py-native-handles",
-      "rule": "Flag native handles or buffers released while still referenced, broad `except` clauses that hide errors from the native layer, and changes that break the public Python API or package names.",
+      "rule": "Flag native handles or buffers released while still referenced, broad `except` clauses that hide errors from the native layer, extra copies or per-chunk Python overhead on the read path, and changes that break the public Python API or package names.",
       "scope": ["py/**/*.py"],
       "severity": "medium"
     },

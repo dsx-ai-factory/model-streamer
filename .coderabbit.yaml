@@ -4,7 +4,9 @@
 inheritance: true
 tone_instructions: >-
   Be concise. Skip nitpicks. Prioritize correctness, memory safety, thread
-  safety, and supply-chain or CI security findings.
+  safety, supply-chain or CI security findings, performance regressions on the
+  read and copy hot path, and backward-incompatible changes to public APIs, CLI
+  flags, environment variables, and package or artifact names.
 
 reviews:
   poem: false
@@ -41,13 +43,15 @@ reviews:
         ends); data races on state shared between worker threads without a lock or atomic;
         missing error-code propagation across the C API boundary; exceptions escaping an
         extern "C" function; unchecked size or offset arithmetic that can overflow;
-        resources not released on error paths. Public C and C++ APIs must stay
-        backward compatible.
+        resources not released on error paths; performance regressions such as extra
+        buffer copies, added syscalls, lock contention, or blocking calls on the read
+        path. Public C and C++ APIs must stay backward compatible.
     - path: "py/**/*.py"
       instructions: |
         Flag: native handles or buffers released while still referenced; broad `except` that
-        hides errors from the native layer; changes that break the public Python API or
-        package names.
+        hides errors from the native layer; extra copies or per-chunk Python overhead on
+        the read path; changes that break the public Python API, package names, or
+        environment variables.
     - path: "**/Dockerfile"
       instructions: |
         Base images must be pinned to a version or digest, not :latest. The devcontainer
