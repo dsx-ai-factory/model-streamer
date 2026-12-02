@@ -12,7 +12,6 @@ body:
         Thanks for taking the time to file a bug report. Reproducible reports are fixed much faster.
 
         **Before filing:**
-        - Search [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) — your bug may already be tracked.
         - **Security vulnerabilities:** stop here and follow [`SECURITY.md`](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/SECURITY.md) instead.
         - **Performance problems:** use the "Performance report" form.
         - **Usage questions:** use the "Question" form.
@@ -36,7 +35,7 @@ body:
         - Container image
         - Other
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: environment
@@ -61,7 +60,7 @@ body:
         - Azure Blob Storage
         - Not sure / not applicable
     validations:
-      required: true
+      required: false
 
   - type: input
     id: integration
@@ -129,9 +128,7 @@ body:
     attributes:
       label: Submission checks
       options:
-        - label: I searched existing issues for the same problem.
+        - label: I searched [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) for the same problem.
           required: true
         - label: I removed secrets, credentials, private links, and other sensitive data from this report.
-          required: true
-        - label: I agree to follow this project's [Code of Conduct](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/CODE_OF_CONDUCT.md).
           required: true

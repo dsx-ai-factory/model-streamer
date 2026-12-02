@@ -10,7 +10,7 @@ body:
     attributes:
       value: |
         Thanks for the report. Numbers and a baseline make performance issues actionable.
-        Search [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) first, and see the [benchmarks](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/docs/src/benchmarks.md) for expected figures.
+        See the [benchmarks](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/docs/src/benchmarks.md) for expected figures.
 
   - type: input
     id: version
@@ -39,10 +39,18 @@ body:
   - type: textarea
     id: results
     attributes:
-      label: Measured throughput and baseline
-      description: Throughput you measured, the throughput you expected, and a baseline such as `fio`, `aws s3 cp`, or the loader you compared against.
+      label: Measured throughput
+      description: Throughput you measured and the throughput you expected.
     validations:
-      required: true
+      required: false
+
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Baseline
+      description: A comparison such as `fio`, `aws s3 cp`, or the loader you compared against.
+    validations:
+      required: false
 
   - type: textarea
     id: config
@@ -65,7 +73,5 @@ body:
     attributes:
       label: Submission checks
       options:
-        - label: I searched existing issues for the same problem.
-          required: true
-        - label: I agree to follow this project's [Code of Conduct](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/CODE_OF_CONDUCT.md).
+        - label: I searched [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) for the same problem.
           required: true

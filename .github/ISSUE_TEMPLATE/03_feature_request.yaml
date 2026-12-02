@@ -34,9 +34,9 @@ body:
     id: proposal
     attributes:
       label: Proposed solution
-      description: How would you like this to work? Include API shape or configuration where relevant. This is a starting point; the design may evolve in discussion.
+      description: How would you like this to work? Include API shape or configuration where relevant. This is optional, since a use case alone is enough and the design may evolve in discussion.
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: alternatives
@@ -58,7 +58,5 @@ body:
     attributes:
       label: Submission checks
       options:
-        - label: I searched existing issues for a similar request.
-          required: true
-        - label: I agree to follow this project's [Code of Conduct](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/CODE_OF_CONDUCT.md).
+        - label: I searched [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) for a similar request.
           required: true
