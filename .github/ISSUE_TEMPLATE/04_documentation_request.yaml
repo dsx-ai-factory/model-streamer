@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Documentation request or correction
+description: Request new documentation, or report a problem with existing documentation.
+title: "[docs] "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve the docs. Include the file path and section heading so maintainers can find the issue quickly.
+
+  - type: input
+    id: location
+    attributes:
+      label: Documentation location
+      description: File path or URL of the page, for example `docs/src/env-vars.md`. Write "Missing" if requesting new documentation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue
+    attributes:
+      label: What's wrong or missing?
+      description: Incorrect information, outdated example, missing step, unclear wording, broken link, etc.
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggested-fix
+    attributes:
+      label: Suggested fix
+      description: A rewrite of the affected paragraph is ideal but optional.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I searched existing issues for the same documentation problem.
+          required: true
+        - label: I agree to follow this project's [Code of Conduct](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/CODE_OF_CONDUCT.md).
+          required: true
