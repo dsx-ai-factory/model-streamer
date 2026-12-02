@@ -17,12 +17,14 @@
 
 #include <cstring>
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <utility>
 #include <optional>
 
 #include "common/backend_api/object_storage/object_storage.h"
 #include "s3/client/client.h"
+#include "s3/credential_endpoint/credential_endpoint.h"
 
 #include "common/exception/exception.h"
 
@@ -248,8 +250,16 @@ S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
 
     if (_client_credentials == nullptr)
     {
-        _client = std::make_unique<Aws::S3Crt::S3CrtClient>(_client_config.config);
-        LOG(DEBUG) << "Using default authentication";
+        if (const auto credentials = credential_endpoint_chain(_client_config.config.caFile))
+        {
+            _client = std::make_unique<Aws::S3Crt::S3CrtClient>(credentials, _client_config.config);
+            LOG(DEBUG) << "Using default authentication, with the ca certificate file for the credential endpoint";
+        }
+        else
+        {
+            _client = std::make_unique<Aws::S3Crt::S3CrtClient>(_client_config.config);
+            LOG(DEBUG) << "Using default authentication";
+        }
     }
     else
     {

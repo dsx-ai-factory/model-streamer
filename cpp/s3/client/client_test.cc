@@ -232,4 +232,22 @@ TEST(CaBundle, ResolvedFromConfigProfile)
     EXPECT_NO_THROW(S3Client client(config));
 }
 
+// A client that takes its credentials from an https credential endpoint is created with the CA file.
+TEST(CaBundle, ClientCreatedWithCredentialEndpoint)
+{
+    utils::temp::UnsetEnv relative_uri_env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
+    utils::temp::Dir dir;
+    utils::temp::File ca(dir.path, "ca.pem");
+    utils::temp::File token(dir.path, "token", std::vector<uint8_t>{'t', 'o', 'k', 'e', 'n'});
+    utils::temp::Env ca_bundle_env("AWS_CA_BUNDLE", ca.path);
+    utils::temp::Env uri_env("AWS_CONTAINER_CREDENTIALS_FULL_URI", "https://credentials.example.test/v1");
+    utils::temp::Env token_file_env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", token.path);
+
+    S3Init init;
+
+    std::vector<common::backend_api::ObjectConfigParam_t> params;
+    const auto config = make_config(params);
+    EXPECT_NO_THROW(S3Client client(config));
+}
+
 }; // namespace runai::llm::streamer::impl::s3
