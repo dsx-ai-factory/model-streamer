@@ -5,6 +5,7 @@ name: Documentation request or correction
 description: Request new documentation, or report a problem with existing documentation.
 title: "[docs] "
 labels: ["documentation"]
+type: Documentation
 body:
   - type: markdown
     attributes:

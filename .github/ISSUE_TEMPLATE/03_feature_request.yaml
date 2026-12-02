@@ -5,6 +5,7 @@ name: Feature request
 description: Suggest a new feature or enhancement.
 title: "[feature] "
 labels: ["enhancement"]
+type: Enhancement
 body:
   - type: markdown
     attributes:

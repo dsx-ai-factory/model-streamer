@@ -5,6 +5,7 @@ name: Performance report
 description: Report slower-than-expected loading throughput or high resource use.
 title: "[perf] "
 labels: ["performance"]
+type: Enhancement
 body:
   - type: markdown
     attributes:

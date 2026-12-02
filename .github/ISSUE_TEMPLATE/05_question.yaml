@@ -5,6 +5,7 @@ name: Question
 description: Ask a usage or configuration question.
 title: "[question] "
 labels: ["question"]
+type: Task
 body:
   - type: markdown
     attributes:
