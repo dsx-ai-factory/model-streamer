@@ -261,6 +261,25 @@ The page cache is dropped on this machine only, so a cache on the file server
 can still make a repeated run faster than a truly cold load. Drop the server's
 cache between runs when you need server-cold numbers.
 
+## Tuning the streamer
+
+The best settings depend on your storage and on the number of GPUs that read
+at the same time. Start with the defaults. Then change one setting at a time
+with `--env` and measure again, against the same machine profile:
+
+```bash
+python3 benchmarks/bench.py s3://bucket/Qwen3-32B --env RUNAI_STREAMER_OBJ_CONCURRENCY=16
+```
+
+| Setting | Use |
+|---|---|
+| `RUNAI_STREAMER_OBJ_CONCURRENCY` | Object storage. One unit is one client that targets 10 Gbit/s. Default 8. |
+| `RUNAI_STREAMER_FS_QUEUE_DEPTH` | File systems, including NFS. The number of reads in flight. Default 64. |
+| `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` | File systems that answer many requests at once, such as a scale-out filer or a striped local array. The number of reader threads per mount, for the whole node. Default 1. |
+| `RUNAI_STREAMER_MEMORY_LIMIT` | Loads into host memory, and containers with a memory limit. |
+
+See [Environment variables](../docs/src/env-vars.md) for all settings.
+
 ## Results
 
 The results and the machine profile are written to the directory you run the
