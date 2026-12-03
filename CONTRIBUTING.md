@@ -142,7 +142,7 @@ Comment *why*, not *what*. A comment states the contract or invariant that holds
 - When you change code, re-read the comments around it and update or remove any that no longer hold.
 
 ### Reporting Issues
-Open an issue with a clear description, steps to reproduce, and relevant environment details.
+Open an issue from the [issue chooser](https://github.com/dsx-ai-factory/model-streamer/issues/new/choose) and fill in the form for a bug, performance problem, feature request, documentation fix, or question. Report security vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a public issue.
 
 ### Improving Documentation
 Help us keep the docs clear and useful by fixing typos, updating outdated information, or adding examples.
@@ -384,7 +384,7 @@ python3 .github/scripts/release_bundle.py verify \
 
 ## Getting Help
 Need support or have a question? We're here to help:
-- Report issues or ask questions by [opening an issue on GitHub](https://github.com/dsx-ai-factory/model-streamer/issues).
+- Report issues or ask questions by [opening an issue on GitHub](https://github.com/dsx-ai-factory/model-streamer/issues/new/choose) and choosing the matching form.
 
 ## License
 By contributing, you agree that your contributions will be licensed under the Apache License 2.0.

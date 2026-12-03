@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: ❓ Question
+description: Ask a usage or configuration question.
+title: "[question] "
+labels: ["question"]
+type: Task
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [documentation](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/docs/README.md) and [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) first.
+        Do not report security vulnerabilities here; follow [`SECURITY.md`](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/SECURITY.md).
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and what is unclear?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Model Streamer version, storage backend, integration, and what you have already tried.
+    validations:
+      required: false
+
