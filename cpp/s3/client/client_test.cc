@@ -232,4 +232,70 @@ TEST(CaBundle, ResolvedFromConfigProfile)
     EXPECT_NO_THROW(S3Client client(config));
 }
 
+TEST(UseVirtualAddressing, Parse)
+{
+    EXPECT_TRUE(parse_use_virtual_addressing("1"));
+    EXPECT_FALSE(parse_use_virtual_addressing("0"));
+
+    for (const char * value : {"", "true", "false", "2", "01", " 1"})
+    {
+        try
+        {
+            parse_use_virtual_addressing(value);
+            FAIL() << "expected InvalidParameterError for '" << value << "'";
+        }
+        catch (const common::Exception & e)
+        {
+            EXPECT_EQ(e.error(), common::ResponseCode::InvalidParameterError);
+        }
+    }
+
+    EXPECT_THROW(parse_use_virtual_addressing(nullptr), common::Exception);
+}
+
+// The client parameter decides the addressing style of its own client and wins over the
+// environment variable; without it the environment variable decides.
+TEST(UseVirtualAddressing, ClientParameterOverridesEnvironment)
+{
+    // creating a client is slow, so only the two cases that differ are created
+    utils::temp::Env imds_env("AWS_EC2_METADATA_DISABLED", "true");
+    utils::temp::Env env("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", "1");
+
+    S3Init init;
+
+    {
+        std::vector<common::backend_api::ObjectConfigParam_t> params;
+        const auto config = make_config(params);
+        EXPECT_TRUE(S3Client(config).use_virtual_addressing());
+    }
+
+    {
+        std::vector<common::backend_api::ObjectConfigParam_t> params;
+        params.push_back({common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY, "0"});
+        const auto config = make_config(params);
+        EXPECT_FALSE(S3Client(config).use_virtual_addressing());
+    }
+}
+
+// A pooled client is reused only by a streamer that asks for the same addressing style.
+TEST(UseVirtualAddressing, ClientIsNotReusedForAnotherStyle)
+{
+    std::vector<common::backend_api::ObjectConfigParam_t> path_params;
+    path_params.push_back({common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY, "0"});
+    const auto path_config = make_config(path_params);
+
+    std::vector<common::backend_api::ObjectConfigParam_t> virtual_params;
+    virtual_params.push_back({common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY, "1"});
+    const auto virtual_config = make_config(virtual_params);
+
+    std::vector<common::backend_api::ObjectConfigParam_t> unset_params;
+    const auto unset_config = make_config(unset_params);
+
+    // the comparison is in the base, which needs no connection to a store
+    const S3ClientBase client(path_config);
+    EXPECT_TRUE(client.verify_credentials(path_config));
+    EXPECT_FALSE(client.verify_credentials(virtual_config));
+    EXPECT_FALSE(client.verify_credentials(unset_config));
+}
+
 }; // namespace runai::llm::streamer::impl::s3
