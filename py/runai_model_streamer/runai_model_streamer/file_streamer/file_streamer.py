@@ -5,6 +5,8 @@
 
 from typing import Any, Callable, Dict, List, Iterator, Optional, Tuple, Union
 from runai_model_streamer.libstreamer.libstreamer import (
+    UINT32_LIMIT,
+    UINT64_LIMIT,
     runai_probe_direct_block_size,
     runai_fs_readers_per_mount,
     SUCCESS_ERROR_CODE,
@@ -25,6 +27,7 @@ from runai_model_streamer.file_streamer.requests_iterator import (
     FilesRequestsIteratorWithBuffer,
     FilesRequest,
     FileChunks,
+    HOST_SLOTS,
     SlotMemory,
     device_ring_budget,
     device_ring_floor,
@@ -165,6 +168,34 @@ def homogeneous_paths(paths: List[str]) -> bool:
             return False
     return True
 
+class _DirectRequestsIterator:
+    """Minimal stand-in for FilesRequestsIteratorWithBuffer when streaming directly
+    into caller-owned CPU destination tensors (zero staging ring allocation)."""
+
+    slots: SlotMemory = HOST_SLOTS
+    num_buffers: int = 0
+    buffer_size: int = 0
+
+    def __init__(self, dst_views: Dict[Tuple[int, int], torch.Tensor]) -> None:
+        self._dst_views = dst_views
+
+    def has_free_buffer(self) -> bool:
+        return True
+
+    def next_request(self) -> Optional[FilesRequest]:
+        return None
+
+    def release(self, request: FilesRequest, ready_event: Any = None) -> None:
+        return
+
+    def get_global_file_and_range(
+        self, request: FilesRequest, local_file_index: int, local_range_index: int
+    ) -> Tuple[int, int, torch.Tensor]:
+        file_id = request.files[local_file_index].id
+        global_range_index = request.global_range_index(local_file_index, local_range_index)
+        return file_id, global_range_index, self._dst_views[(file_id, global_range_index)]
+
+
 class FileStreamer:
     def __init__(self) -> None:
         # Initialized here (not only in __enter__) so methods such as list_files
@@ -193,6 +224,10 @@ class FileStreamer:
         # released, so the ring can be dropped once the copies out of it have finished.
         self._clone_stream = None
         self._clone_event = None
+        # Caller-owned CPU destination tensors kept alive until runai_end() returns (see
+        # libstreamer.runai_request lifetime contract).
+        self._direct_dst_refs: List[Any] = []
+        self._zero_sentinel = torch.empty(1, dtype=torch.uint8)
 
     def __enter__(self) -> "FileStreamer":
         self.streamer = runai_start()
@@ -223,6 +258,8 @@ class FileStreamer:
         # than kept because a device ring holds up to its whole budget in device memory, and would
         # hold it for the life of this object, competing with the model it has just loaded.
         self.requests_iterator = None
+        # Safe to drop caller destination refs only after runai_end() has joined workers.
+        self._direct_dst_refs.clear()
         # And whatever is parked, which points INTO those slots and would keep them alive after the
         # ring is dropped. The drain does this too, but it runs when the generator is resumed - a
         # generator still held and still paused here has not reached it.
@@ -632,6 +669,149 @@ class FileStreamer:
         self.outstanding = 0
 
         self._submit_while_buffers_free()
+
+    def stream_files_into(
+        self,
+        file_stream_requests: List[FileChunks],
+        dst_tensors: List[List[torch.Tensor]],
+        credentials: Optional[S3Credentials] = None,
+    ) -> None:
+        """Stream file ranges directly into caller-provided contiguous CPU tensors.
+
+        Bypasses the staging ring buffer completely: zero extra host staging memory
+        and no memory-limit rejection even when a single range exceeds
+        RUNAI_STREAMER_MEMORY_LIMIT. Destination tensor references are kept alive
+        until __exit__ (runai_end()) returns.
+        """
+        if self.live_requests or self.outstanding > 0:
+            raise ValueError(
+                f"cannot start a new stream while {len(self.live_requests)} submission(s) and "
+                f"{self.outstanding} response(s) are still live from the previous one - consume or "
+                f"close get_chunks() before calling stream_files_into again"
+            )
+        if len(file_stream_requests) != len(dst_tensors):
+            raise ValueError(
+                f"file_stream_requests ({len(file_stream_requests)}) and dst_tensors "
+                f"({len(dst_tensors)}) must have the same length"
+            )
+        if not homogeneous_paths([req.path for req in file_stream_requests]):
+            raise RunaiStreamerInvalidInputException(
+                "Cannot stream files from multiple source types in parallel"
+            )
+
+        # Validate every input (including duplicate file IDs and range offsets)
+        # before mutating streamer state or initializing object-store clients.
+        yield_order = yield_order_for(file_stream_requests)
+        direct_dst_refs: List[Any] = []
+        dst_views: Dict[Tuple[int, int], torch.Tensor] = {}
+        flat_dsts: List[int] = []
+        non_empty_files: List[FileChunks] = []
+        sentinel_ptr = self._zero_sentinel.data_ptr()
+
+        for file_chunks, file_dsts in zip(file_stream_requests, dst_tensors):
+            if len(file_chunks.offsets) != len(file_chunks.sizes):
+                raise ValueError(
+                    f"file {file_chunks.path!r} has {len(file_chunks.offsets)} offsets "
+                    f"but {len(file_chunks.sizes)} sizes"
+                )
+            if len(file_chunks.sizes) != len(file_dsts):
+                raise ValueError(
+                    f"file {file_chunks.path!r} has {len(file_chunks.sizes)} ranges "
+                    f"but {len(file_dsts)} destination tensors"
+                )
+            if len(file_chunks.sizes) >= UINT32_LIMIT:
+                raise ValueError(
+                    f"file {file_chunks.path!r} range count {len(file_chunks.sizes)} "
+                    f"exceeds uint32 limit"
+                )
+            if not file_chunks.sizes:
+                continue
+            non_empty_files.append(file_chunks)
+            for range_idx, (offset, size, dst) in enumerate(
+                zip(file_chunks.offsets, file_chunks.sizes, file_dsts)
+            ):
+                if isinstance(offset, bool) or not isinstance(offset, int) or not (0 <= offset < UINT64_LIMIT):
+                    raise ValueError(
+                        f"range offset ({offset}) for {file_chunks.path!r} range {range_idx} "
+                        f"must fit an unsigned 64-bit integer"
+                    )
+                if isinstance(size, bool) or not isinstance(size, int) or not (0 <= size < UINT64_LIMIT):
+                    raise ValueError(
+                        f"range size ({size}) for {file_chunks.path!r} range {range_idx} "
+                        f"must fit an unsigned 64-bit integer"
+                    )
+                if not torch.is_tensor(dst) or dst.device.type != "cpu":
+                    raise ValueError(
+                        f"destination tensor for {file_chunks.path!r} range {range_idx} "
+                        f"must be a CPU torch.Tensor"
+                    )
+                if not dst.is_contiguous():
+                    raise ValueError(
+                        f"destination tensor for {file_chunks.path!r} range {range_idx} "
+                        f"must be contiguous"
+                    )
+                if dst.nbytes != size:
+                    raise ValueError(
+                        f"destination tensor byte size ({dst.nbytes}) does not match "
+                        f"range size ({size}) for {file_chunks.path!r} range {range_idx}"
+                    )
+                direct_dst_refs.append(dst)
+                if size == 0:
+                    dst_views[(file_chunks.id, range_idx)] = torch.empty(0, dtype=torch.uint8)
+                    flat_dsts.append(dst.data_ptr() or sentinel_ptr)
+                else:
+                    # Contiguous singletons (e.g. torch.empty(2)[::2], stride (2,)) keep
+                    # their non-unit stride under reshape(-1), which makes view(uint8)
+                    # fail. Build a unit-stride alias of the same storage first.
+                    unit_stride_view = torch.as_strided(
+                        dst.detach(),
+                        (dst.numel(),),
+                        (1,),
+                        dst.storage_offset(),
+                    )
+                    dst_views[(file_chunks.id, range_idx)] = unit_stride_view.view(torch.uint8)
+                    flat_dsts.append(dst.data_ptr())
+
+        resolved_paths = [
+            self.handle_object_store(req.path, self.streamer, credentials)
+            for req in file_stream_requests
+        ]
+        for req, resolved_path in zip(file_stream_requests, resolved_paths):
+            req.path = resolved_path
+
+        self.device_str = "cpu"
+        self._device = (RUNAI_FILE_STREAMER_DEVICE_CPU, 0)
+        self._wait_for_copies_out_of_the_ring()
+        self.requests_iterator = _DirectRequestsIterator(dst_views)
+        # Accumulate rather than replace: runai_request requires every submitted
+        # destination buffer to stay alive until runai_end() joins all workers.
+        self._direct_dst_refs.extend(direct_dst_refs)
+        self.yield_order = yield_order
+        self.live_requests = {}
+        self.ranges_not_yielded = {}
+        self.reported_done = set()
+        self.outstanding = 0
+
+        request = FilesRequest()
+        for file_chunks in non_empty_files:
+            request.append(file_chunks, 0)
+
+        if request.num_ranges == 0:
+            return
+
+        request.range_dsts = flat_dsts
+        submission_id = runai_request(
+            self.streamer,
+            [file_request.path for file_request in request.files],
+            [len(file_request.sizes) for file_request in request.files],
+            [offset for file_request in request.files for offset in file_request.offsets],
+            [size for file_request in request.files for size in file_request.sizes],
+            request.range_dsts,
+            *self._device,
+        )
+        self.live_requests[submission_id] = request
+        self.ranges_not_yielded[submission_id] = request.num_ranges
+        self.outstanding = request.num_ranges
 
     def _submit_while_buffers_free(self) -> None:
         """Fill the ring: build and submit a request for every free buffer, until the data runs out.
