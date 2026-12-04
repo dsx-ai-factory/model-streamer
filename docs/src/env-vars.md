@@ -95,12 +95,36 @@ Positive integer, at most 1024. A larger value is capped, with a warning.
 
 ### RUNAI_STREAMER_FS_DIRECT_ASYNC
 
-Whether `io_uring_direct` hands direct reads to the kernel's io-wq workers (`IOSQE_ASYNC`) on mounts
-backed by a block device (local NVMe, RAID, EBS and other block volumes). This speeds up loads into
-newly allocated host memory.
+Whether the `io_uring` strategies hand reads to the kernel's io-wq workers (`IOSQE_ASYNC`) instead of
+issuing them inline on the streamer's one I/O thread per mount. When on:
 
-Set to `0` to issue every direct read inline, as before. Buffered reads and `libaio_direct` are not
-affected.
+- **Block devices** (local NVMe, RAID, EBS and other block volumes): direct reads go to io-wq. This
+  speeds up loads into newly allocated host memory.
+- **NFS**: direct reads go to io-wq too. An inline direct read on NFS pins its destination and builds
+  one request per page before any RPC goes out, so a deep window is read one request at a time. Each
+  file is also read through several descriptors, and the window is spread over the files queued:
+  each file gets up to 8 reads in flight, oldest file first, before any file gets more (see
+  `RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH`). The spreading applies to `io_uring_buffered` reads on NFS
+  as well, which always go to io-wq.
+
+Measured with one process loading to host memory, against a disk-backed NFS export with server and
+client caches dropped ("cold") or the server cache populated ("warm"):
+
+| | inline (`0`) | `1` |
+|---|---|---|
+| 141 GB, 30 shards, kernel nfsd, NFSv4.2 over RDMA, cold | 51.1 s | 24.0 s |
+| same, warm | 24.6 s | 6.6 s |
+| same, NFS-Ganesha 5.9 limited to 16 CPUs, NFSv4.1 over TCP, cold | 116.3 s | 22.2 s |
+| 61 GiB, 17 shards, NFS-Ganesha 4.3 limited to 32 CPUs, NFSv4.1 over TCP, cold | 12.9 s | 8.6 s |
+| same, warm | 11.7 s | 5.8 s |
+| same model as one 61 GiB file, cold | 12.4 s | 14.4 s |
+| same, warm | 13.0 s | 6.1 s |
+
+A checkpoint stored as one file has no other file to spread to, so on a cold server it can load about
+15% slower than inline. Sharded checkpoints, and any warm server, are faster.
+
+Set to `0` to issue every direct read inline and leave NFS reads unspread, as before. Under
+`libaio_direct` there is no io-wq, so only the spreading over descriptors and files applies.
 
 #### Values accepted
 
@@ -109,6 +133,80 @@ Boolean: `1` or `0`
 #### Default value
 
 `1`
+
+### RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH
+
+How many reads of one file on NFS are in flight before the window goes to other files, while
+`RUNAI_STREAMER_FS_DIRECT_ASYNC` is on. The window goes first to the files queued that are under this
+cap, oldest first. When every queued file is at its cap, a free slot goes to the least loaded file, so
+the window is never left empty; see `RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH_STRICT` to keep it as a hard
+limit. Has no effect on other file systems or with `RUNAI_STREAMER_FS_DIRECT_ASYNC=0`.
+
+The cap counts chunks, not bytes: the file server sees up to this many times
+`RUNAI_STREAMER_FS_CHUNK_BYTESIZE` (8 MiB by default) divided by the mount's `rsize` reads of one file
+at once. Raise the cap, or set `0`, for a fast warm server: a single file read at 15 GB/s with a cap of
+4 and at 23 GB/s with 8.
+
+The cap applies to each reader. With `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` above 1, a file can be
+divided between several readers, and then up to that many times the cap of its reads are in flight
+at once.
+
+#### Values accepted
+
+Non-negative integer, at most 1024. `0` removes the cap. A larger value is capped, with a warning.
+
+#### Default value
+
+8
+
+### RUNAI_STREAMER_FS_DIRECT_FDS
+
+How many descriptors each file on NFS is opened with for direct reads, used in turn, while
+`RUNAI_STREAMER_FS_DIRECT_ASYNC` is on. The Linux NFS client keeps one lock
+context per open file, so io-wq workers reading through one descriptor contend on it: a 141 GB load
+over NFSv4.2/RDMA reached 16.9 GB/s through one descriptor and 20.9 GB/s through eight, at less than
+a fifth of the CPU. Under `libaio_direct` a cold 17-shard load over NFS/RDMA went from 2.62 to 4.67
+GiB/s. Each file then holds this many descriptors while it is read; lower it if the process is short
+of descriptors. With `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` above 1 the number is divided between the
+readers, as the queue depth is, so a file is never held open through more descriptors than this.
+
+#### Values accepted
+
+Integer from 1 to 64. A value outside that range is clamped, with a warning.
+
+#### Default value
+
+8
+
+### RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH_STRICT
+
+Makes `RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH` a hard limit: once every queued file has that many reads
+in flight, a free slot stays empty until one of them completes.
+
+Use it when the NFS server reads the model cold from its own disks, such as kernel nfsd or
+NFS-Ganesha in front of a local file system, and especially when the server is short of CPU. Such a
+server serializes the readers of one file on that file's page cache, so more reads of one file add
+server CPU and no throughput. Leave it off for a server that serves from cache or is bound by latency:
+there the whole window is faster.
+
+Measured with one process loading to host memory, two HB120rs_v3 (120 cores, 448 GiB) over HDR
+InfiniBand, with the window limited by `RUNAI_STREAMER_MEMORY_LIMIT` as when loading to a GPU, in GiB/s:
+
+| | `0` | `1` |
+|---|---|---|
+| 17 shards, kernel nfsd, NFSv4.2 over RDMA, cold | 4.66 | 5.57 |
+| 41 shards, same, cold | 4.85 | 5.51 |
+| 17 shards, NFS-Ganesha 5.9 limited to 16 CPUs, NFSv4.1 over TCP, cold | 2.67 | 3.62 |
+| 17 shards, kernel nfsd, NFSv3 over TCP with `nconnect=16`, warm | 11.65 | 9.37 |
+| 41 shards, same, warm | 10.85 | 8.93 |
+
+#### Values accepted
+
+Boolean: `1` or `0`
+
+#### Default value
+
+`0`
 
 ### RUNAI_STREAMER_FS_WORKERS_PER_MOUNT
 
