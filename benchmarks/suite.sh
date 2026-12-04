@@ -2,17 +2,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# The daily run: the same four models with every loader, from local disk and from S3, in one report.
+# The daily run: the same four models with every loader inside vLLM, from local disk and from S3, in one
+# report.
 #
 #     benchmarks/suite.sh MODELS_DIR [s3://BUCKET[/PREFIX]] [bench.py options]
 #
-#     Qwen3-32B                    to one GPU
-#     Qwen3-Next-80B               to 2 GPUs
-#     Nemotron 3.5 Super VL 120B   to 4 GPUs
-#     DeepSeek-R1                  to 8 GPUs, and to host memory
+#     Qwen3-32B                    on one GPU
+#     Qwen3-Next-80B               on 2 GPUs, in tensor parallel
+#     Nemotron 3.5 Super VL 120B   on 4 GPUs
+#     DeepSeek-R1                  on 8 GPUs
 #
-# and then, where vllm is installed, the same loads to GPUs inside vLLM, with tensor parallelism over the
-# same number of GPUs. A case that needs more GPUs than the machine has is left out with a note.
+# It needs vllm installed. With STANDALONE=1 the loaders are also measured on their own, without vLLM: the
+# same loads to the same GPUs, and DeepSeek-R1 to host memory. A case that needs more GPUs than the machine
+# has is left out with a note.
 #
 # MODELS_DIR is where the models are. One that is missing there is downloaded, from the bucket when it has
 # the model and from Hugging Face otherwise. A model that the directory has no room for is left out with a
@@ -29,6 +31,7 @@
 #
 # Optional environment variables:
 #
+#     STANDALONE   1 also runs the standalone cases                  (default: the cases inside vLLM only)
 #     OUT_DIR      a directory named after the date is made in it   (default: bench_suite)
 #     SCRATCH_DIR  where an S3 model is downloaded to for the loaders that read only local files
 #                                                                   (default: MODELS_DIR/bench_scratch)
@@ -56,7 +59,7 @@ VLLM=vllm_safetensors,vllm_instanttensor,vllm_streamer
 VLLM_DIST=vllm_dist_safetensors,vllm_dist_instanttensor,vllm_dist_streamer
 # One line per bench.py run: a name for it, the model, the GPUs it loads to (0 is host memory; more than
 # one is that many ranks, one GPU each), and the options bench.py is run with. The cases named vllm* load
-# inside vLLM, as runs of their own.
+# inside vLLM; the others are the standalone ones, which run with STANDALONE=1.
 CASES=(
     "gpu             $QWEN       1  --tests safetensors_cuda,instanttensor_cuda,streamer_cuda"
     "multi_gpu       $QWEN_NEXT  2  --tests $DIST"
@@ -177,9 +180,16 @@ mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 # the GPUs the loads can use, as bench.py counts them: with CUDA_VISIBLE_DEVICES that is fewer than the machine has
 GPUS=$("$PYTHON" -c 'import torch; print(torch.cuda.device_count())' 2> /dev/null || echo 0)
+STANDALONE=${STANDALONE:-}
+[ "$STANDALONE" != 0 ] || STANDALONE=
 # bench.py refuses a test it is asked for by name when its loader is missing, so the vLLM cases are left out here
 vllm=yes
 if ! "$PYTHON" -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("vllm") is None)'; then
+    if [ -z "$STANDALONE" ]; then
+        echo "vllm is not installed in $PYTHON (pip install vllm); STANDALONE=1 runs the standalone cases," \
+            "which do not need it" >&2
+        exit 1
+    fi
     echo "leaving the vLLM cases out: vllm is not installed in $PYTHON"
     vllm=
 fi
@@ -190,6 +200,8 @@ for entry in "${CASES[@]}"; do
     read -r case name gpus options <<< "$entry"
     model "$name"
     if [[ $case == vllm* ]] && [ -z "$vllm" ]; then
+        continue
+    elif [[ $case != vllm* ]] && [ -z "$STANDALONE" ]; then
         continue
     elif [ "$gpus" -gt "$GPUS" ]; then
         echo "leaving ${name}_$case out: it needs $gpus of the GPUs and this machine has $GPUS"
