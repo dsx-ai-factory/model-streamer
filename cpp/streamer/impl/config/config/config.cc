@@ -167,6 +167,11 @@ unsigned Config::resolve_fs_direct_file_depth()
     return static_cast<unsigned>(used);
 }
 
+bool Config::resolve_fs_direct_file_depth_strict()
+{
+    return utils::getenv<bool>("RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH_STRICT", default_fs_direct_file_depth_strict);
+}
+
 unsigned Config::to_concurrency(unsigned long value, const char * source)
 {
     // Caps BEFORE narrowing. The variables are parsed as 64-bit, so a cast alone would wrap:

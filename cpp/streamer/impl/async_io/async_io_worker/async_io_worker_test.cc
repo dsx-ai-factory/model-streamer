@@ -1125,10 +1125,11 @@ TEST(AsyncIoWorker, Extras_Stay_Within_The_Descriptor_Budget)
 namespace
 {
 
-Workload capped(PuntFixture & fixture, unsigned file_depth)
+Workload capped(PuntFixture & fixture, unsigned file_depth, bool strict = true)
 {
     auto w = fixture.workload(true, 1);
     w.file_depth = file_depth;
+    w.file_depth_strict = strict;
     return w;
 }
 
@@ -1149,8 +1150,8 @@ std::map<ino_t, unsigned> reads_per_file(MockIoEngine & engine)
 
 } // namespace
 
-// A capped file takes no more than its share of the window, and the rest goes to the next file - the
-// oldest file first.
+// A strictly capped file takes no more than its share of the window, and the rest goes to the next
+// file - the oldest file first.
 TEST(AsyncIoWorker, Reads_Per_File_Are_Capped_And_The_Window_Spreads)
 {
     PuntFixture a;
@@ -1159,6 +1160,7 @@ TEST(AsyncIoWorker, Reads_Per_File_Are_Capped_And_The_Window_Spreads)
 
     auto w = two_files(a, b, 1);
     w.file_depth = 2;
+    w.file_depth_strict = true;
     driver.execute(std::move(w));
 
     const auto staged = driver.engine->staged();
@@ -1207,8 +1209,8 @@ TEST(AsyncIoWorker, Reads_Per_File_Are_Capped_And_The_Window_Spreads)
     EXPECT_TRUE(driver.worker.idle());
 }
 
-// The spreading reaches across workloads: once the first workload's file is at its cap, the worker
-// returns for the next one instead of waiting on the first.
+// The spreading reaches across workloads: once the first workload's file is at its strict cap, the
+// worker returns for the next one instead of waiting on the first.
 TEST(AsyncIoWorker, A_Capped_Workload_Leaves_Room_For_The_Next)
 {
     PuntFixture a;
@@ -1238,6 +1240,75 @@ TEST(AsyncIoWorker, A_Capped_Workload_Leaves_Room_For_The_Next)
         EXPECT_EQ(response.ret, common::ResponseCode::Success);
     }
     for (const auto & response : drain_responses(*b.fixture.responder, 4))
+    {
+        EXPECT_EQ(response.ret, common::ResponseCode::Success);
+    }
+}
+
+// BY DEFAULT THE CAP IS A PREFERENCE. Once every file is at its cap, a free slot still goes to a
+// file - the least loaded one - instead of staying empty. A window of 6 over two files capped at 2
+// holds 3 of each: 2 + 2 under the cap, then the overflow alternates.
+TEST(AsyncIoWorker, A_Soft_Cap_Fills_The_Window_From_The_Least_Loaded_File)
+{
+    PuntFixture a;
+    PuntFixture b;
+    Driver driver(Strategy::IoUringDirect, 4096, std::nullopt, 6 /* depth */);
+
+    auto w = two_files(a, b, 1);
+    w.file_depth = 2;
+    driver.execute(std::move(w));
+    driver.issue();
+
+    EXPECT_EQ(driver.engine->staged_count() + driver.engine->in_flight_count(), 6u) << "no slot is left empty";
+    const auto per_file = reads_per_file(*driver.engine);
+    ASSERT_EQ(per_file.size(), 2u);
+    for (const auto & [inode, count] : per_file)
+    {
+        EXPECT_EQ(count, 3u) << "file " << inode << ": the overflow is spread, not piled on one file";
+    }
+
+    for (unsigned turns = 0; turns < 64 && !driver.worker.idle(); ++turns)
+    {
+        driver.issue();
+        for (const auto id : driver.engine->in_flight())
+        {
+            driver.engine->complete(id);
+        }
+        driver.route();
+    }
+    EXPECT_TRUE(driver.worker.idle());
+
+    for (const auto & response : drain_responses(*a.fixture.responder, 4))
+    {
+        EXPECT_EQ(response.ret, common::ResponseCode::Success);
+    }
+    for (const auto & response : drain_responses(*b.fixture.responder, 4))
+    {
+        EXPECT_EQ(response.ret, common::ResponseCode::Success);
+    }
+}
+
+// A soft cap still prefers a file under its cap: the overflow only goes to a file at its cap when no
+// other file has room. A single soft-capped workload is not held back at all.
+TEST(AsyncIoWorker, A_Soft_Cap_Does_Not_Hold_A_Lone_File_Back)
+{
+    PuntFixture a;
+    Driver driver(Strategy::IoUringDirect);
+
+    driver.execute(capped(a, 1, false /* strict */));
+    EXPECT_EQ(driver.engine->staged_count(), 4u) << "every chunk fits the window";
+
+    for (unsigned turns = 0; turns < 64 && !driver.worker.idle(); ++turns)
+    {
+        driver.issue();
+        for (const auto id : driver.engine->in_flight())
+        {
+            driver.engine->complete(id);
+        }
+        driver.route();
+    }
+    EXPECT_TRUE(driver.worker.idle());
+    for (const auto & response : drain_responses(*a.fixture.responder, 4))
     {
         EXPECT_EQ(response.ret, common::ResponseCode::Success);
     }

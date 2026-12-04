@@ -37,6 +37,11 @@ struct Workload
     unsigned direct_fds = 1;
     unsigned file_depth = 0;
 
+    // Whether file_depth is a hard limit. By default it is a preference: a window slot that no file
+    // under its cap can take goes to the least loaded file rather than staying empty. See
+    // AsyncIoWorker::fill_from_backlog.
+    bool file_depth_strict = false;
+
     Workload() = default;
     Workload(Workload &&) = default;
     Workload & operator=(Workload &&) = default;

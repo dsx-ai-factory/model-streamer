@@ -130,6 +130,7 @@ FsAsyncRouter::Groups FsAsyncRouter::groups(const std::vector<FileRanges> & requ
 
     const auto strategy = _strategy_resolver->resolved();
     const bool io_uring = strategy == posix_io::Strategy::IoUringDirect || strategy == posix_io::Strategy::IoUringBuffered;
+    const bool libaio = strategy == posix_io::Strategy::LibaioDirect;
 
     // Directory -> its group. MountCapabilities caches by st_dev, which saves the statfs but NOT the
     // stat that finds st_dev - so without this a 200-shard model would stat its directory 200 times.
@@ -183,9 +184,10 @@ FsAsyncRouter::Groups FsAsyncRouter::groups(const std::vector<FileRanges> & requ
                         const bool may_register = registers == nullptr || registers(capability.fs_type);
                         out.registers.push_back(may_register);
 
-                        // Spread only under io_uring: libaio issues every read inline, so its window
-                        // rarely gets deep enough on one file for a cap to matter.
-                        const bool spread = direct_async && io_uring && spreads_reads(capability.fs_type);
+                        // Spread under libaio too: its reads are issued inline, but several
+                        // descriptors still spare NFS the per-open lock context - a cold 17-shard
+                        // load over NFS/RDMA went from 2.62 to 4.67 GiB/s at 38% of the server CPU.
+                        const bool spread = direct_async && (io_uring || libaio) && spreads_reads(capability.fs_type);
                         out.spreads.push_back(spread);
 
                         // Block devices by device, not type name: a name list would miss unlisted

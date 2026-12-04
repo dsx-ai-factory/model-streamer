@@ -269,7 +269,8 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
     // extra reader of the same file mostly waits, on a CPU. A deep window spent on one file therefore
     // costs the server CPU and buys no throughput. The same window spread over several files is
     // served in parallel. So a capped workload's chunks wait here, one list per file in the order the
-    // files arrived, and fill_from_backlog() lets at most `depth` of each file into the window.
+    // files arrived, and fill_from_backlog() lets `depth` of each file into the window before any file
+    // gets more - and, with Workload::file_depth_strict, never more.
     //
     // Workloads are still taken whole and in order, and the oldest file with room always goes first,
     // so the window only spreads to a later file when the earlier ones are at their cap. Nothing here
@@ -278,6 +279,7 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
     {
         std::string path;
         unsigned depth = 0;
+        bool strict = false;   // Workload::file_depth_strict
         std::deque<QueuedChunk> chunks;
     };
     std::deque<FileBacklog> _backlog;
@@ -290,7 +292,7 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
     std::map<posix_io::RequestId, std::string> _counted_against;
 
     // Queue `chunk` behind the other chunks of its file.
-    void hold_back(const std::string & path, unsigned depth, const QueuedChunk & chunk);
+    void hold_back(const std::string & path, unsigned depth, bool strict, const QueuedChunk & chunk);
 
     // Move chunks from the backlog into the window, oldest file with room first, while the window has
     // room. Called whenever a slot may have been freed and when a workload arrives.
