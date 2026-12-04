@@ -217,8 +217,17 @@ struct Config
     static constexpr unsigned long max_fs_direct_file_depth = 1024;
     unsigned fs_direct_file_depth = resolve_fs_direct_file_depth();
 
+    // RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH_STRICT: whether the cap above is a hard limit. Off, a window
+    // slot that no file under its cap can take goes to the least loaded file: a server that serves
+    // from cache or is bound by latency wants the whole window (+21-24% warm over NFSv3/TCP). On, the
+    // slot stays empty until a file has room: a server reading cold from local disk serializes on the
+    // file's page cache, and there the hard limit was 7-36% faster at half the server CPU.
+    static constexpr bool default_fs_direct_file_depth_strict = false;
+    bool fs_direct_file_depth_strict = resolve_fs_direct_file_depth_strict();
+
     static unsigned resolve_fs_direct_fds();
     static unsigned resolve_fs_direct_file_depth();
+    static bool resolve_fs_direct_file_depth_strict();
 
     // Whether reads on a mount of this type may use registered buffers. Prefix matched, so `nfs`
     // covers `nfs4`. An unknown or empty type registers - we deny what we have measured, not what we

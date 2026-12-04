@@ -424,13 +424,19 @@ TEST_F(Creation, Register_Buffers_Denies_Nfs_By_Default)
     EXPECT_FALSE(config.registers_buffers("nfs4")) << "a prefix must cover the versioned name";
 }
 
-// The NFS spreading knobs are internal, and clamped rather than rejected.
-TEST_F(Creation, Direct_Fds_And_File_Depth_Are_Internal_And_Clamped)
+// The NFS spreading knobs are clamped rather than rejected.
+TEST_F(Creation, Direct_Fds_And_File_Depth_Are_Clamped)
 {
     {
         const Config config;
         EXPECT_EQ(config.fs_direct_fds, Config::default_fs_direct_fds);
         EXPECT_EQ(config.fs_direct_file_depth, Config::default_fs_direct_file_depth);
+        EXPECT_FALSE(config.fs_direct_file_depth_strict) << "the cap is a preference by default";
+    }
+    {
+        const utils::temp::Env strict("RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH_STRICT", "1");
+        const Config config;
+        EXPECT_TRUE(config.fs_direct_file_depth_strict);
     }
     {
         const utils::temp::Env fds("RUNAI_STREAMER_FS_DIRECT_FDS", 16UL);

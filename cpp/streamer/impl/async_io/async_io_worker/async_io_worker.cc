@@ -418,7 +418,7 @@ void AsyncIoWorker::enqueue(Workload && workload)
             const QueuedChunk queued{ id, chunk.offset, chunk.bytesize, chunk.buffer };
             if (wl.workload.file_depth > 0)
             {
-                hold_back(batch.path, wl.workload.file_depth, queued);
+                hold_back(batch.path, wl.workload.file_depth, wl.workload.file_depth_strict, queued);
             }
             else
             {
@@ -1462,7 +1462,7 @@ void AsyncIoWorker::pre_pump()
     fill_from_backlog();
 }
 
-void AsyncIoWorker::hold_back(const std::string & path, unsigned depth, const QueuedChunk & chunk)
+void AsyncIoWorker::hold_back(const std::string & path, unsigned depth, bool strict, const QueuedChunk & chunk)
 {
     // Behind the file's earlier chunks, wherever that file sits in the backlog, so one file's chunks
     // keep their order across workloads.
@@ -1475,7 +1475,7 @@ void AsyncIoWorker::hold_back(const std::string & path, unsigned depth, const Qu
         }
     }
 
-    _backlog.push_back(FileBacklog{ path, depth, { chunk } });
+    _backlog.push_back(FileBacklog{ path, depth, strict, { chunk } });
 }
 
 void AsyncIoWorker::fill_from_backlog()
@@ -1502,7 +1502,24 @@ void AsyncIoWorker::fill_from_backlog()
 
         if (file == _backlog.end())
         {
-            return;   // every queued file is at its cap; a completion will free one
+            // Every queued file is at its cap. Unless the cap is strict it is a preference, not a
+            // limit on the window: the slot goes to the LEAST loaded file, so the overflow is spread
+            // too rather than piled on the oldest file. A window left empty cost up to 27% against a
+            // server bound by latency (24 of 64 slots used on a 17-shard model).
+            auto least = _backlog.end();
+            for (auto other = _backlog.begin(); other != _backlog.end(); ++other)
+            {
+                if (!other->strict && (least == _backlog.end() || _file_reads[other->path] < _file_reads[least->path]))
+                {
+                    least = other;
+                }
+            }
+
+            if (least == _backlog.end())
+            {
+                return;   // every queued file is at a strict cap; a completion will free one
+            }
+            file = least;
         }
 
         const auto chunk = file->chunks.front();

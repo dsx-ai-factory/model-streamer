@@ -353,8 +353,9 @@ TEST(FsAsyncRouter, The_Kill_Switch_Turns_Nfs_Spreading_Off)
     EXPECT_FALSE(groups.spreads[0]);
 }
 
-// libaio issues every read inline and has no io-wq, so NFS under libaio is left as it was.
-TEST(FsAsyncRouter, Libaio_Does_Not_Spread_Nfs)
+// libaio issues every read inline and has no io-wq, but several descriptors still spare NFS its
+// per-open lock context, so NFS under libaio is spread too.
+TEST(FsAsyncRouter, Libaio_Spreads_Nfs_Too)
 {
     FsAsyncRouter router(libaio_candidates, with_direct(nfs4));
     ASSERT_EQ(router.resolve(), common::ResponseCode::Success);
@@ -363,7 +364,7 @@ TEST(FsAsyncRouter, Libaio_Does_Not_Spread_Nfs)
     const auto groups = router.groups(request_for({ "/nfs/a.st" }), FsQueueDepth(512), common::Device::host());
 
     ASSERT_EQ(groups.spreads.size(), 1u);
-    EXPECT_FALSE(groups.spreads[0]);
+    EXPECT_TRUE(groups.spreads[0]);
 }
 
 // Nor does libaio ask for io-wq on a block device: it has none, and the flag keys the engine, so a
