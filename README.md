@@ -107,7 +107,8 @@ Model Streamer.
 
 ## Development
 
-Our repository is built using devcontainer ([Further reading](https://containers.dev/))
+Our repository is built using devcontainer ([Further reading](https://containers.dev/)).
+For a step-by-step setup that needs no GPU, see the [local development guide](docs/local-development.md).
 
 The following commands should run inside the dev container
 
