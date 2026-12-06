@@ -783,7 +783,7 @@ class TestDistributedPathOrder(unittest.TestCase):
         """The path list stream_files actually works from, captured before anything reads a file."""
         seen = []
 
-        def capture(_streamer, paths, _credentials, discover_ranks):
+        def capture(_streamer, paths, _credentials, discover_ranks, memory_limit=None):
             seen.extend(paths)
             raise RuntimeError("stop here - the order is all this test needs")
 
