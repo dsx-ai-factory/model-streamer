@@ -14,7 +14,10 @@ import torch
 from safetensors.torch import save_file
 
 from runai_model_streamer.safetensors_streamer.safetensors_streamer import SafetensorsStreamer
-from runai_model_streamer.file_streamer.requests_iterator import RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME
+from runai_model_streamer.file_streamer.requests_iterator import (
+    RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME,
+    RunaiStreamerMemoryLimitException,
+)
 
 # Smaller than the header of the file below, so a read sized by the variable alone is refused.
 TINY_LIMIT = {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "16"}
@@ -37,7 +40,7 @@ class MemoryLimitCoversTheWholeLoad(unittest.TestCase):
 
     @patch.dict(os.environ, TINY_LIMIT)
     def test_the_variable_alone_cannot_fit_the_header(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(RunaiStreamerMemoryLimitException):
             self.load()
 
     @patch.dict(os.environ, TINY_LIMIT)
