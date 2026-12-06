@@ -30,6 +30,19 @@ Model Streamer supplies the checkpoint-loading part of a PyTorch application.
 continues storage reads. With the default CPU destination, the application
 transfers tensors to the selected CUDA or XPU device, as shown below, and uses them for model execution.
 
+## Benchmarks
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/src/img/throughput-vs-ceiling-dark.png">
+    <img width="900" alt="Model Streamer throughput in vLLM from local NVMe, NFS and S3 compared with the ceiling of each storage type, for four models on one to eight B200 GPUs." src="docs/src/img/throughput-vs-ceiling.png">
+  </picture>
+</div>
+
+<p align="center"><i><b>Figure 1.</b> Model Streamer throughput in vLLM from local NVMe, NFS and S3, with the share of each storage ceiling, on one to eight B200 GPUs.</i></p>
+
+For the load times, the experiment setup and the comparison with other tools, see [Benchmarks](docs/src/benchmarks.md).
+
 ## Features
 
 - Stream one SafeTensors file with `stream_file()` or several files with
@@ -83,7 +96,7 @@ with SafetensorsStreamer() as streamer:
         gpu_tensor = tensor.to(f'{device}:0')
 ```
 
-## Benchmarking
+## Run the Benchmark
 
 [`benchmarks/bench.py`](benchmarks/bench.py) measures how fast the streamer loads
 a model on your machine, as a share of what the hardware can do. It can measure
