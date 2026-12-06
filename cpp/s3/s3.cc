@@ -151,6 +151,12 @@ common::backend_api::ResponseCode_t obj_create_client(common::backend_api::Objec
         *out_client_handle = S3ClientMgr::pop(*client_initial_config);
         g_max_inflight_bytes.store(static_cast<S3Client *>(*out_client_handle)->max_inflight_bytes());
     }
+    catch(const common::Exception & e)
+    {
+        // keep the specific error, e.g. an invalid client parameter
+        LOG(ERROR) << "Failed to create S3 client: " << e.what();
+        ret = e.error();
+    }
     catch(const std::exception & e)
     {
         LOG(ERROR) << "Failed to create S3 client";

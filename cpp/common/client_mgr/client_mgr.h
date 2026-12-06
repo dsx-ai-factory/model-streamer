@@ -121,7 +121,19 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
             unused.erase(unused.begin());
 
             // Reuse client only if credentials have not changed
-            if (ptr->verify_credentials(config))
+            bool verified = false;
+            try
+            {
+                verified = ptr->verify_credentials(config);
+            }
+            catch (...)
+            {
+                // an invalid configuration says nothing about this client: keep it idle
+                unused.insert(ptr);
+                throw;
+            }
+
+            if (verified)
             {
                 LOG(DEBUG) << "Reusing " << ClientType << " client";
                 return ptr;
