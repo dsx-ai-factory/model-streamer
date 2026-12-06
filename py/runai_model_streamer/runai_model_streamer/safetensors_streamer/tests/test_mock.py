@@ -18,6 +18,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 )
 
 from runai_model_streamer.safetensors_streamer.streamer_mock import StreamerPatcher
+from runai_model_streamer.file_streamer.requests_iterator import RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME
 
 class TestSafetensorsStreamerMock(unittest.TestCase):
 
@@ -97,22 +98,30 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
 
         self.assertEqual(set(our.keys()), {one_name})
 
+    @patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "16"})
     @patch(__name__ + '.SafetensorsStreamer')
     def test_safetensors_streamer_S3_MOCK_with_memory_limit(self, mock_streamer_class):
-        """The mock shim must forward memory_limit to the real streamer, not reject it."""
+        """The mock shim must forward memory_limit to the real streamer, not reject or drop it.
+
+        The variable alone is too small for the header, so each load succeeds only if the limit arrives."""
         fake_s3_path = f"s3://my-fake-bucket/{self.file_dir}/{self.file_name}"
 
         patcher = StreamerPatcher(local_bucket_path=self.local_dir)
         mock_streamer_class.side_effect = patcher.create_mock_streamer
 
-        our = {}
-        with SafetensorsStreamer() as run_sf:
-            run_sf.stream_file(fake_s3_path, None, "cpu", memory_limit=1 << 30)
-            for name, tensor in run_sf.get_tensors():
-                our[name] = tensor.clone()
-
         with safe_open(self.local_file_path, framework="pt", device="cpu") as f:
-            self.assertEqual(set(our.keys()), set(f.keys()))
+            expected = set(f.keys())
+
+        for stream in (
+            lambda run_sf: run_sf.stream_file(fake_s3_path, None, "cpu", memory_limit=1 << 30),
+            lambda run_sf: run_sf.stream_files([fake_s3_path], None, "cpu", memory_limit=1 << 30),
+        ):
+            our = {}
+            with SafetensorsStreamer() as run_sf:
+                stream(run_sf)
+                for name, tensor in run_sf.get_tensors():
+                    our[name] = tensor.clone()
+            self.assertEqual(set(our.keys()), expected)
 
     @patch(__name__ + '.SafetensorsStreamer')
     def test_safetensors_streamer_GS_MOCK(self, mock_streamer_class):
