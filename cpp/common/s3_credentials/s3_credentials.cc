@@ -17,6 +17,7 @@ const char * const Credentials::SECRET_ACCESS_KEY_KEY = "secret_access_key";
 const char * const Credentials::SESSION_TOKEN_KEY = "session_token";
 const char * const Credentials::REGION_KEY = "region";
 const char * const Credentials::ENDPOINT_KEY = "endpoint";
+const char * const Credentials::USE_VIRTUAL_ADDRESSING_KEY = "use_virtual_addressing";
 
 Credentials::Credentials(const char ** keys, const char ** values, unsigned num_params)
 {
