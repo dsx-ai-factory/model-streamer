@@ -408,8 +408,6 @@ Controls parsing the url endpoint for reading from object store
 > Optional - No need to set this variable for reading from S3
 > 
 > Should be `0` for reading from compatible object store
->
-> A streamer that sets `use_virtual_addressing` in its S3 credentials uses that value instead, so streamers in one process can read from stores that need different styles
 
 #### Values accepted
 

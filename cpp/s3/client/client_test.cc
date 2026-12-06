@@ -259,21 +259,21 @@ TEST(UseVirtualAddressing, ClientParameterOverridesEnvironment)
 {
     // creating a client is slow, so only the two cases that differ are created
     utils::temp::Env imds_env("AWS_EC2_METADATA_DISABLED", "true");
-    utils::temp::Env env("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", "1");
+    utils::temp::Env env("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", "0");
 
     S3Init init;
 
     {
         std::vector<common::backend_api::ObjectConfigParam_t> params;
         const auto config = make_config(params);
-        EXPECT_TRUE(S3Client(config).use_virtual_addressing());
+        EXPECT_FALSE(S3Client(config).use_virtual_addressing());
     }
 
     {
         std::vector<common::backend_api::ObjectConfigParam_t> params;
-        params.push_back({common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY, "0"});
+        params.push_back({common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY, "1"});
         const auto config = make_config(params);
-        EXPECT_FALSE(S3Client(config).use_virtual_addressing());
+        EXPECT_TRUE(S3Client(config).use_virtual_addressing());
     }
 }
 
