@@ -122,5 +122,20 @@ class ObjectStorage(unittest.TestCase):
         self.assertEqual(tensor_crc32(arrived["only"]), described["only"][2])
 
 
+class ObjectStorageZeroCopy(ObjectStorage):
+    """Same suite, with RUNAI_STREAMER_S3_ZERO_COPY=1: the recv_buffer download path (#352) must
+    produce the same data as the default copy path."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ["RUNAI_STREAMER_S3_ZERO_COPY"] = "1"
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        os.environ.pop("RUNAI_STREAMER_S3_ZERO_COPY", None)
+
+
 if __name__ == "__main__":
     unittest.main()
