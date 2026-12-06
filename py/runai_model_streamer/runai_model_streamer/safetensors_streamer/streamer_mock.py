@@ -201,7 +201,8 @@ class StreamerPatcher:
         def stream_file(self, path: str, s3_credentials: Optional[S3Credentials] = None,
                           device: Optional[str] = "cpu", is_distributed: bool = False,
                           tensor_names: Optional[Collection[str]] = None,
-                          owned: bool = True) -> None:
+                          owned: bool = True,
+                          memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
             self.files_to_tensors_metadata = {}
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
@@ -212,6 +213,7 @@ class StreamerPatcher:
                 is_distributed=is_distributed,
                 tensor_names=tensor_names,
                 owned=owned,
+                memory_limit=memory_limit,
             )
             self.files_to_tensors_metadata = self.original_streamer.files_to_tensors_metadata
             return res
@@ -219,7 +221,8 @@ class StreamerPatcher:
         def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,
                            device: Optional[str] = "cpu", is_distributed: bool = False,
                            tensor_names: Optional[Collection[str]] = None,
-                           owned: bool = True) -> None:
+                           owned: bool = True,
+                           memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
@@ -229,6 +232,7 @@ class StreamerPatcher:
                 is_distributed=is_distributed,
                 tensor_names=tensor_names,
                 owned=owned,
+                memory_limit=memory_limit,
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:
