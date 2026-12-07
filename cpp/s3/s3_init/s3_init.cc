@@ -6,11 +6,7 @@
 #include <aws/core/auth/AWSCredentialsProvider.h>
 #include <aws/core/client/ClientConfiguration.h>
 #include <aws/core/config/ConfigAndCredentialsCacheManager.h>
-#include <aws/core/http/HttpClient.h>
 #include <aws/core/http/HttpClientFactory.h>
-#include <aws/core/http/HttpRequest.h>
-#include <aws/core/http/HttpResponse.h>
-#include <aws/core/http/Scheme.h>
 #include <aws/core/http/curl/CurlHttpClient.h>
 #include <aws/core/http/standard/StandardHttpRequest.h>
 
@@ -18,6 +14,7 @@
 #include <memory>
 
 #include "s3/s3_init/s3_init.h"
+#include "s3/fallback_http_client/fallback_http_client.h"
 
 #include "utils/logging/logging.h"
 #include "utils/env/env.h"
@@ -35,46 +32,6 @@ constexpr char AllocationTag[] = "RunaiS3Init";
 void swallow_signal(int /* signal */)
 {
 }
-
-// Sends a request with the CA file, and sends an https request again as a client without a CA file
-// does when that fails to connect. So a request that works without the CA file still works, whatever
-// certificates the file holds.
-struct CaFallbackHttpClient : Aws::Http::HttpClient
-{
-    CaFallbackHttpClient(const Aws::Client::ClientConfiguration & config, const Aws::String & ca_file) :
-        _default(Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, config)),
-        _with_ca(Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, with_ca_file(config, ca_file)))
-    {}
-
-    std::shared_ptr<Aws::Http::HttpResponse> MakeRequest(
-        const std::shared_ptr<Aws::Http::HttpRequest> & request,
-        Aws::Utils::RateLimits::RateLimiterInterface * read_limiter,
-        Aws::Utils::RateLimits::RateLimiterInterface * write_limiter) const override
-    {
-        auto response = _with_ca->MakeRequest(request, read_limiter, write_limiter);
-        if (response && response->HasClientError() && request->GetUri().GetScheme() == Aws::Http::Scheme::HTTPS)
-        {
-            if (const auto & body = request->GetContentBody())
-            {
-                body->clear();
-                body->seekg(0);
-            }
-            response = _default->MakeRequest(request, read_limiter, write_limiter);
-        }
-        return response;
-    }
-
- private:
-    static Aws::Client::ClientConfiguration with_ca_file(const Aws::Client::ClientConfiguration & config, const Aws::String & ca_file)
-    {
-        auto result = config;
-        result.caFile = ca_file;
-        return result;
-    }
-
-    const std::shared_ptr<Aws::Http::HttpClient> _default;
-    const std::shared_ptr<Aws::Http::HttpClient> _with_ca;
-};
 
 // The SDK's default HTTP client factory, except that a client created without a CA file or path first
 // tries the configured one (AWS_CA_BUNDLE, then ca_bundle of the profile). The SDK builds the clients
@@ -100,7 +57,14 @@ struct CaHttpClientFactory : Aws::Http::HttpClientFactory
             }
             if (!ca_file.empty() && utils::Fd::exists(ca_file))
             {
-                return Aws::MakeShared<CaFallbackHttpClient>(AllocationTag, config, ca_file);
+                // With the CA file first, then as without it: a request that works without the CA file
+                // still works, whatever certificates the file holds.
+                auto with_ca = config;
+                with_ca.caFile = ca_file;
+                return Aws::MakeShared<FallbackHttpClient>(
+                    AllocationTag,
+                    Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, with_ca),
+                    Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, config));
             }
         }
         return Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, config);

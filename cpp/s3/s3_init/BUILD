@@ -9,6 +9,7 @@ runai_cc_auto_library(
         "@aws",
         "//utils/env",
         "//utils/fd",
+        "//s3/fallback_http_client",
         "//utils/logging",
     ],
 )
