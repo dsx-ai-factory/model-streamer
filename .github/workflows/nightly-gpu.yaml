@@ -156,6 +156,12 @@ jobs:
       # The object_storage suite reads object storage through a plugin of the streamer, a package of its own (COMPONENT=s3).
       # Built whenever the run's suites include it - the scheduled run does by default (see SUITES below), same as a
       # manual run that does not override the suites input.
+      #
+      # Unlike on-pr.yaml, this workflow always uses the published devcontainer:latest (CI_IMAGE above), not one built
+      # from this ref's own Dockerfile: a manual run from a branch whose .devcontainer differs from master's published
+      # image (an unmerged AWS SDK bump, say) can fail here with the branch's own code compiling against the published
+      # image's older toolchain. The scheduled run is unaffected: it always runs master's own workflow against master's
+      # own published image, and a merge that changes .devcontainer republishes that image right away.
       - name: Build the S3 plugin
         if: contains(inputs.suites || 'streaming,object_storage', 'object_storage')
         run: |
