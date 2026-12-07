@@ -41,7 +41,8 @@ struct CaTrust
     CaTrust(const CaTrust &)             = delete;
     CaTrust & operator=(const CaTrust &) = delete;
 
-    // The system certificates followed by the configured CA file, both as they were at creation.
+    // The system certificates (SSL_CERT_FILE, then the first of the system bundles that exists)
+    // followed by the configured CA file, all as they were at creation.
     // Empty when no CA file is configured, the configured file does not exist, or the
     // certificates could not be merged.
     const Aws::String & ca_file() const;

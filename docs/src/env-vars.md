@@ -396,7 +396,7 @@ If defined, this environment variable overrides the value for the profile settin
 
 The S3 requests trust only the certificates in the file. The requests that get credentials (an `https` credential endpoint set with `AWS_CONTAINER_CREDENTIALS_FULL_URI`, STS for a web identity token, and SSO) trust the certificates in the file and the system certificates, so that a file with only a private CA, for example for a private S3 store, does not break a credential endpoint with a public certificate, such as STS.
 
-The system certificates are the first file that exists of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` and `/etc/ssl/cert.pem`. When none exists, the requests that get credentials trust only the certificates in the file, and a warning is logged.
+The system certificates are the file that `SSL_CERT_FILE` names, when it is set, and the first file that exists of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` and `/etc/ssl/cert.pem`. When none exists, the requests that get credentials trust only the certificates in the file, and a warning is logged.
 
 For the requests that get credentials the file and the system certificates are read once, when the S3 plugin is first used in the process, so restart the process after rotating a CA. A change of the file or of its path after that reaches only S3 clients that are created later.
 

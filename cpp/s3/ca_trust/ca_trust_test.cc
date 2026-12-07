@@ -47,6 +47,7 @@ struct Environment
         ca_bundle("AWS_CA_BUNDLE"),
         profile("AWS_PROFILE"),
         default_profile("AWS_DEFAULT_PROFILE"),
+        ssl_cert_file("SSL_CERT_FILE"),
         config_file("AWS_CONFIG_FILE", (dir.path + "/aws_config").c_str()),
         metadata("AWS_EC2_METADATA_DISABLED", "true")
     {}
@@ -63,6 +64,7 @@ struct Environment
     utils::temp::UnsetEnv ca_bundle;
     utils::temp::UnsetEnv profile;
     utils::temp::UnsetEnv default_profile;
+    utils::temp::UnsetEnv ssl_cert_file;
     utils::temp::Env config_file;
     utils::temp::Env metadata;
 };
@@ -112,6 +114,30 @@ TEST(CaTrust, SystemCertificatesThenConfiguredFile)
 
     // without a system bundle, the configured file alone
     EXPECT_EQ(read(CaTrust(NoSystemBundles).ca_file()), "CONFIGURED\n");
+}
+
+// In addition to the system bundle, not in its place: the AWS CRT trusts both by default.
+TEST(CaTrust, SslCertFileThenSystemBundle)
+{
+    Environment environment;
+    S3Init init;
+
+    utils::temp::File ssl_cert_file(environment.dir.path, "ssl_cert_file.pem", bytes("SSL_CERT_FILE\n"));
+    utils::temp::File system_bundle(environment.dir.path, "system.pem", bytes("SYSTEM\n"));
+    utils::temp::File configured(environment.dir.path, "configured.pem", bytes("CONFIGURED\n"));
+    utils::temp::Env ca_bundle("AWS_CA_BUNDLE", configured.path.c_str());
+
+    {
+        utils::temp::Env env("SSL_CERT_FILE", ssl_cert_file.path.c_str());
+        EXPECT_EQ(read(CaTrust({system_bundle.path}).ca_file()), "SSL_CERT_FILE\nSYSTEM\nCONFIGURED\n");
+        EXPECT_EQ(read(CaTrust(NoSystemBundles).ca_file()), "SSL_CERT_FILE\nCONFIGURED\n");
+
+        // the same file is not merged twice
+        EXPECT_EQ(read(CaTrust({ssl_cert_file.path}).ca_file()), "SSL_CERT_FILE\nCONFIGURED\n");
+    }
+
+    utils::temp::Env missing("SSL_CERT_FILE", (environment.dir.path + "/missing.pem").c_str());
+    EXPECT_EQ(read(CaTrust({system_bundle.path}).ca_file()), "SYSTEM\nCONFIGURED\n");
 }
 
 TEST(CaTrust, ConfiguredFileFromProfile)

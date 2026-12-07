@@ -91,31 +91,47 @@ CaTrust::CaTrust(const std::vector<std::string> & system_bundles, bool in_memory
         return;
     }
 
-    std::string system_bundle;
+    // SSL_CERT_FILE and the first system bundle, as the AWS CRT trusts both by default.
+    std::vector<std::string> system_files;
+    std::string ssl_cert_file;
+    if (utils::try_getenv("SSL_CERT_FILE", ssl_cert_file) && !ssl_cert_file.empty())
+    {
+        if (utils::Fd::exists(ssl_cert_file))
+        {
+            system_files.push_back(ssl_cert_file);
+        }
+        else
+        {
+            LOG(WARNING) << "SSL_CERT_FILE not found: " << ssl_cert_file;
+        }
+    }
     for (const auto & bundle : system_bundles)
     {
         if (utils::Fd::exists(bundle))
         {
-            system_bundle = bundle;
+            if (bundle != ssl_cert_file)
+            {
+                system_files.push_back(bundle);
+            }
             break;
         }
     }
 
-    LOG_IF(WARNING, system_bundle.empty()) << "No system CA bundle found; credential requests trust only " << configured;
+    LOG_IF(WARNING, system_files.empty()) << "No system CA bundle found; credential requests trust only " << configured;
 
     std::vector<uint8_t> certificates;
     try
     {
-        if (!system_bundle.empty())
+        system_files.push_back(configured);
+        for (const auto & file : system_files)
         {
-            certificates = utils::Fd::read(system_bundle);
+            if (!certificates.empty() && certificates.back() != '\n')
+            {
+                certificates.push_back('\n');
+            }
+            const auto file_certificates = utils::Fd::read(file);
+            certificates.insert(certificates.end(), file_certificates.begin(), file_certificates.end());
         }
-        if (!certificates.empty() && certificates.back() != '\n')
-        {
-            certificates.push_back('\n');
-        }
-        const auto configured_certificates = utils::Fd::read(configured);
-        certificates.insert(certificates.end(), configured_certificates.begin(), configured_certificates.end());
     }
     catch (const std::exception & e)
     {
@@ -131,7 +147,10 @@ CaTrust::CaTrust(const std::vector<std::string> & system_bundles, bool in_memory
         return;
     }
 
-    LOG(DEBUG) << "Credential requests trust " << (system_bundle.empty() ? "no system bundle" : system_bundle) << " and " << configured;
+    for (const auto & file : system_files)
+    {
+        LOG(DEBUG) << "Credential requests trust " << file;
+    }
 }
 
 CaTrust::~CaTrust()
