@@ -71,7 +71,9 @@ to the synchronous reader. Files on memory-backed mounts (`tmpfs`, `ramfs`) alwa
 synchronous reader.
 
 A C or C++ program can set the list for one streamer with `runai_file_streamer_set_fs_strategy()`,
-which takes precedence over this variable.
+which takes precedence over this variable when it is called before the streamer's first file system
+read. The list is set once per streamer: after a call, or after that first read, a different list
+returns `FsStrategyConflict` and changes nothing, so use a new streamer for a different list.
 
 #### Values accepted
 
@@ -230,10 +232,11 @@ Positive integer value
 
 Since version 0.17.0
 
-The size of each read issued by the asynchronous file system readers (`io_uring_direct`,
-`io_uring_buffered`, `libaio_direct`). Together with `RUNAI_STREAMER_FS_QUEUE_DEPTH` it bounds the
-bytes a mount has in flight: up to about the depth times this size. When the destination is GPU
-memory, it also sizes each pinned staging buffer the reads land in.
+The size of the chunks the asynchronous file system readers (`io_uring_direct`,
+`io_uring_buffered`, `libaio_direct`) read. A direct read is rounded out to the mount's block
+boundaries, so it can be slightly larger than its chunk. `RUNAI_STREAMER_FS_QUEUE_DEPTH` counts
+reads, not bytes, so a larger chunk puts more bytes in flight at the same depth. When the
+destination is GPU memory, this also sizes each pinned staging buffer the reads land in.
 
 The synchronous reader's read size is `RUNAI_STREAMER_CHUNK_BYTESIZE`.
 
@@ -284,7 +287,8 @@ every file system type.
 
 #### Values accepted
 
-Comma separated file system types, for example `nfs,virtiofs`, or an empty string
+Comma separated file system types with no spaces, for example `nfs,virtiofs`, or an empty string. A
+space is kept as part of the name, so `nfs, virtiofs` does not match `virtiofs`.
 
 #### Default value
 
