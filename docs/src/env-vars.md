@@ -42,6 +42,17 @@ Since version 0.17.0
 
 Controls how many file system reads are in flight at once.
 
+For the asynchronous readers the value is for the NODE, not for one process. Each streamer process
+divides it by `RUNAI_STREAMER_PROCESS_GROUP_SIZE`, the number of streamer processes on the node, and
+drops any remainder. The storage then sees about the value you set at any process count: a depth of
+64 is 64 reads in flight with one process, and 8 in each of eight.
+
+The Python SDK writes `RUNAI_STREAMER_PROCESS_GROUP_SIZE` when a load is distributed
+(`is_distributed=True`), as the number of processes it finds on the node, unless the variable is
+already set. It stays set for the rest of the process. When nothing has set it, it reads as 1, and
+each process uses the whole value. If several processes on a node stream without `is_distributed`,
+set it to their number to divide the depth between them.
+
 #### Values accepted
 
 A positive integer, optionally followed by per-filesystem-type overrides:
@@ -55,9 +66,14 @@ RUNAI_STREAMER_FS_QUEUE_DEPTH="64,nfs=32,virtiofs=128"     # and 128 on virtiofs
 The leading value is the default and is mandatory.
 A type key matches as a prefix, so `nfs` covers both `nfs` and `nfs4`. Where two keys both match, the first one written wins.
 
-The leading value is also the thread count for `sync_buffered`, and there it is capped at 1024. The
-depth for the asynchronous readers is not capped, because a read in flight costs a queue slot rather
-than a thread.
+Each process runs the asynchronous readers at its share of the value, never below 3 and never above
+1024. A smaller share is raised to 3 and a larger one is cut to 1024, each with a warning. A value
+below 3 is raised even with one process, and a depth of 8 over 64 processes runs at 3 in each, which
+is 192 reads in flight on the node rather than 8. Because the cap applies to the share, 8192 over
+eight processes still runs at 1024 in each.
+
+The leading value is also the thread count for `sync_buffered`. There it is not divided between the
+processes: each process runs that many threads, capped at 1024 with a warning.
 
 The type is the filesystem name reported by `/proc/self/mountinfo` for that mount - for example `ext4`,
 `xfs`, `nfs`, `nfs4`, `virtiofs`, `overlay`. You can read the names on your own machine with:
@@ -68,9 +84,9 @@ findmnt -no FSTYPE /path/to/model
 
 #### Default value
 
-64 for the asynchronous readers
+64 for the asynchronous readers, for the whole node
 
-16 for `sync_buffered`
+16 for `sync_buffered`, for each process
 
 ### RUNAI_STREAMER_FS_MAX_ENGINES
 
@@ -610,7 +626,7 @@ Enables distributed streaming for multiple devices
 A group initialized with a device-prefixed backend such as `cuda:nccl,cpu:gloo` or `xpu:xccl,cpu:gloo` qualifies for its CUDA or XPU devices.
 For a CPU device that group uses `gloo`, so distributed streaming then needs `RUNAI_STREAMER_DIST=1`.
 
-### Values accepted
+#### Values accepted
 
 String `0` or `1` or `auto`
 
@@ -624,7 +640,7 @@ Enables global distributed streaming for multiple devices, dividing the workload
 
 If not defined (default) distributed streaming is local - dividing the workload between processes of the same node 
 
-### Values accepted
+#### Values accepted
 
 String `0` or `1`
 
