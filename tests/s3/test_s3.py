@@ -347,7 +347,8 @@ sys.exit(0 if equal else message)
         environment = {
             name: value for name, value in os.environ.items()
             if name not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CA_BUNDLE",
-                            "AWS_PROFILE", "AWS_DEFAULT_PROFILE")
+                            "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
+                            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN")
         }
         environment.update({
             "AWS_CONTAINER_CREDENTIALS_FULL_URI": self.endpoint.url,
