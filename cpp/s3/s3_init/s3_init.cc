@@ -35,6 +35,9 @@ void swallow_signal(int /* signal */)
 // The SDK's default HTTP client factory, except that a client created without a CA file or path gets
 // the configured one (AWS_CA_BUNDLE, then ca_bundle of the profile). The SDK builds the clients of its
 // credential providers itself and gives them no CA file.
+// TODO: remove once the pinned SDK applies AWS_CA_BUNDLE and ca_bundle to the clients it builds
+// itself (https://github.com/aws/aws-sdk-cpp/issues/2920). Until then, compare with the SDK's
+// DefaultHttpClientFactory when the SDK is upgraded.
 struct CaHttpClientFactory : Aws::Http::HttpClientFactory
 {
     CaHttpClientFactory(bool init_curl, bool install_sigpipe_handler) :
