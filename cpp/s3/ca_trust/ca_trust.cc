@@ -14,9 +14,12 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <string>
 #include <utility>
 
 #include "utils/env/env.h"
@@ -43,6 +46,11 @@ Aws::Crt::Io::TlsContext tls_context(const char * ca_file)
         return Aws::Crt::Io::TlsContext();
     }
     return Aws::Crt::Io::TlsContext(options, Aws::Crt::Io::TlsMode::CLIENT);
+}
+
+std::string cause(const std::exception & e, int error)
+{
+    return std::string(e.what()) + " (errno " + std::to_string(error) + ": " + ::strerror(error) + ")";
 }
 
 } // namespace
@@ -109,10 +117,11 @@ CaTrust::CaTrust(const std::vector<std::string> & system_bundles, bool in_memory
         const auto configured_certificates = utils::Fd::read(configured);
         certificates.insert(certificates.end(), configured_certificates.begin(), configured_certificates.end());
     }
-    catch (const std::exception &)
+    catch (const std::exception & e)
     {
+        const int error = errno;
         // Not the configured file alone: credential requests to public endpoints would lose the system certificates.
-        LOG(ERROR) << "Failed to read the system certificates and " << configured << "; credential requests do not trust that file";
+        LOG(ERROR) << "Failed to read the system certificates and " << configured << ": " << cause(e, error) << "; credential requests do not trust that file";
         return;
     }
 
@@ -140,19 +149,20 @@ bool CaTrust::write_to_memory(const std::vector<uint8_t> & certificates)
         // In memory, so nothing is left on disk when the process is killed, and no writable directory is needed.
         // The system call, because the glibc wrapper would raise the minimal glibc version of the library.
         utils::Fd merged(static_cast<int>(::syscall(SYS_memfd_create, "runai-streamer-ca", MFD_CLOEXEC)));
-        ASSERT(merged.fd() != -1) << "memfd_create failed";
+        PASSERT(merged.fd() != -1) << "memfd_create failed";
         merged.write(certificates);
 
         const std::string path = "/proc/self/fd/" + std::to_string(merged.fd());
-        ASSERT(::access(path.c_str(), R_OK) == 0) << path << " is not readable";
+        PASSERT(::access(path.c_str(), R_OK) == 0) << path << " is not readable";
 
         _merged = std::move(merged);
         _ca_file = path;
         return true;
     }
-    catch (const std::exception &)
+    catch (const std::exception & e)
     {
-        LOG(WARNING) << "Failed to keep the CA certificates in memory; using a temporary file";
+        const int error = errno;
+        LOG(WARNING) << "Failed to keep the CA certificates in memory: " << cause(e, error) << "; using a temporary file";
         return false;
     }
 }
@@ -166,9 +176,11 @@ bool CaTrust::write_to_temporary_file(const std::vector<uint8_t> & certificates)
     }
     std::string path = directory + "/runai-streamer-ca-XXXXXX";
 
+    // The file stays behind when the process is killed, and credential requests fail if it is removed while the process runs.
     utils::Fd merged(::mkstemp(&path[0]));
     if (merged.fd() == -1)
     {
+        LOG(ERROR) << "Failed to create the temporary file " << path << ": " << ::strerror(errno) << " [" << errno << "]";
         return false;
     }
     _temporary_file = path;
@@ -177,8 +189,10 @@ bool CaTrust::write_to_temporary_file(const std::vector<uint8_t> & certificates)
     {
         merged.write(certificates);
     }
-    catch (const std::exception &)
+    catch (const std::exception & e)
     {
+        const int error = errno;
+        LOG(ERROR) << "Failed to write the temporary file " << _temporary_file << ": " << cause(e, error);
         ::unlink(_temporary_file.c_str());
         _temporary_file.clear();
         return false;
