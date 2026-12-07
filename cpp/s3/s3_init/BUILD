@@ -8,6 +8,7 @@ runai_cc_auto_library(
     deps = [
         "@aws",
         "//utils/env",
+        "//utils/fd",
         "//utils/logging",
     ],
 )

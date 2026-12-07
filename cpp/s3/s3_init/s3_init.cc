@@ -3,15 +3,103 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <aws/core/auth/AWSCredentialsProvider.h>
+#include <aws/core/client/ClientConfiguration.h>
+#include <aws/core/config/ConfigAndCredentialsCacheManager.h>
+#include <aws/core/http/HttpClientFactory.h>
+#include <aws/core/http/curl/CurlHttpClient.h>
+#include <aws/core/http/standard/StandardHttpRequest.h>
+
+#include <csignal>
 #include <memory>
 
 #include "s3/s3_init/s3_init.h"
 
 #include "utils/logging/logging.h"
 #include "utils/env/env.h"
+#include "utils/fd/fd.h"
 
 namespace runai::llm::streamer::impl::s3
 {
+
+namespace
+{
+
+constexpr char AllocationTag[] = "RunaiS3Init";
+
+// As the SDK's default factory does: a handler, because an ignored SIGPIPE is inherited across exec.
+void swallow_signal(int /* signal */)
+{
+}
+
+// The SDK's default HTTP client factory, except that a client created without a CA file or path gets
+// the configured one (AWS_CA_BUNDLE, then ca_bundle of the profile). The SDK builds the clients of its
+// credential providers itself and gives them no CA file.
+struct CaHttpClientFactory : Aws::Http::HttpClientFactory
+{
+    CaHttpClientFactory(bool init_curl, bool install_sigpipe_handler) :
+        _init_curl(init_curl),
+        _install_sigpipe_handler(install_sigpipe_handler)
+    {}
+
+    std::shared_ptr<Aws::Http::HttpClient> CreateHttpClient(const Aws::Client::ClientConfiguration & config) const override
+    {
+        auto with_ca = config;
+        if (with_ca.caFile.empty() && with_ca.caPath.empty())
+        {
+            Aws::String ca_file;
+            if (!utils::try_getenv("AWS_CA_BUNDLE", ca_file))
+            {
+                ca_file = Aws::Config::GetCachedConfigValue(Aws::Auth::GetConfigProfileName(), "ca_bundle");
+            }
+            if (!ca_file.empty() && utils::Fd::exists(ca_file))
+            {
+                with_ca.caFile = ca_file;
+            }
+        }
+        return Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, with_ca);
+    }
+
+    std::shared_ptr<Aws::Http::HttpRequest> CreateHttpRequest(
+        const Aws::String & uri, Aws::Http::HttpMethod method, const Aws::IOStreamFactory & stream_factory) const override
+    {
+        return CreateHttpRequest(Aws::Http::URI(uri), method, stream_factory);
+    }
+
+    std::shared_ptr<Aws::Http::HttpRequest> CreateHttpRequest(
+        const Aws::Http::URI & uri, Aws::Http::HttpMethod method, const Aws::IOStreamFactory & stream_factory) const override
+    {
+        auto request = Aws::MakeShared<Aws::Http::Standard::StandardHttpRequest>(AllocationTag, uri, method);
+        request->SetResponseStreamFactory(stream_factory);
+        return request;
+    }
+
+    void InitStaticState() override
+    {
+        if (_init_curl)
+        {
+            Aws::Http::CurlHttpClient::InitGlobalState();
+        }
+        if (_install_sigpipe_handler)
+        {
+            ::signal(SIGPIPE, swallow_signal);
+        }
+    }
+
+    void CleanupStaticState() override
+    {
+        if (_init_curl)
+        {
+            Aws::Http::CurlHttpClient::CleanupGlobalState();
+        }
+    }
+
+ private:
+    const bool _init_curl;
+    const bool _install_sigpipe_handler;
+};
+
+} // namespace
 
 S3Init::S3Init()
 {
@@ -22,6 +110,13 @@ S3Init::S3Init()
         // aws trace logs are written to a file
         options.loggingOptions.logLevel = Aws::Utils::Logging::LogLevel::Trace;
     }
+
+    const bool init_curl = options.httpOptions.initAndCleanupCurl;
+    const bool install_sigpipe_handler = options.httpOptions.installSigPipeHandler;
+    options.httpOptions.httpClientFactory_create_fn = [init_curl, install_sigpipe_handler]()
+    {
+        return Aws::MakeShared<CaHttpClientFactory>(AllocationTag, init_curl, install_sigpipe_handler);
+    };
 
     Aws::InitAPI(options);
 }
