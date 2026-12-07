@@ -44,18 +44,34 @@ Controls how many file system reads are in flight at once.
 
 For the asynchronous readers the value is for the NODE, not for one process. Each streamer process
 divides it by `RUNAI_STREAMER_PROCESS_GROUP_SIZE`, the number of streamer processes on the node, and
-drops any remainder. For a mount read by one reader, the storage then sees about the value you set at
-any process count: a depth of 64 is 64 reads in flight with one process, and 8 in each of eight.
+drops any remainder. For a mount read by one reader, the storage then sees about the value you set,
+as long as each process's share stays between 3 and 1024 (see the bounds below): a depth of 64 is 64
+reads in flight with one process, and 8 in each of eight.
 
 The value is the budget of one engine. Mounts that share an engine share it, and each further engine
-that `RUNAI_STREAMER_FS_MAX_ENGINES` builds for the same depth has a budget of its own. Several
-readers per mount split the budget between them, as `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` describes.
+has a budget of its own. Mounts that differ in whether they register buffers or issue direct reads
+asynchronously never share an engine. By default NFS mounts do not register buffers, so an NFS mount
+and a local one at the same depth get an engine each, even with `RUNAI_STREAMER_FS_MAX_ENGINES` at 1.
+That variable sets how many engines serve the mounts that agree on the depth, on buffer registration
+and on direct reads. Several readers per mount split the budget between them, as
+`RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` describes.
 
-The Python SDK writes `RUNAI_STREAMER_PROCESS_GROUP_SIZE` when a load is distributed
-(`is_distributed=True`), as the number of processes it finds on the node, unless the variable is
-already set. It stays set for the rest of the process. When nothing has set it, it reads as 1, and
-each process uses the whole value. If several processes on a node stream without `is_distributed`,
-set it to their number to divide the depth between them.
+The Python SDK writes `RUNAI_STREAMER_PROCESS_GROUP_SIZE` unless the variable is already set.
+`SafetensorsStreamer` does it when a load is distributed (`is_distributed=True`).
+`DistributedStreamer.stream_files` does it by default, and skips it only for `discover_ranks=False`
+on a load that is not distributed. The value is the number of ranks of the current PyTorch process
+group that report the same host name, not every streamer process on the node, so two independent jobs
+on one node each divide the depth by their own count and the node sees the sum of their budgets. It
+stays set for the rest of the process. When nothing has set it, it reads as 1, and each process uses
+the whole value. To share one budget between processes the SDK does not count together, such as
+processes that stream without `is_distributed` or jobs that do not share a process group, set it to
+their number. The same variable also divides `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` and the Azure Blob
+Storage concurrency per client.
+
+Set it before the first load. A reader takes its share when it gets its first workload, and a mount
+keeps its engine for the life of the streamer, so a value that is set or changed later does not resize
+the readers that exist. That includes a distributed load that follows a plain one on the same
+streamer. Start a new streamer to apply it.
 
 #### Values accepted
 
