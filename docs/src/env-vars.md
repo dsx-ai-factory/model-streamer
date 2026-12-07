@@ -44,8 +44,12 @@ Controls how many file system reads are in flight at once.
 
 For the asynchronous readers the value is for the NODE, not for one process. Each streamer process
 divides it by `RUNAI_STREAMER_PROCESS_GROUP_SIZE`, the number of streamer processes on the node, and
-drops any remainder. The storage then sees about the value you set at any process count: a depth of
-64 is 64 reads in flight with one process, and 8 in each of eight.
+drops any remainder. For a mount read by one reader, the storage then sees about the value you set at
+any process count: a depth of 64 is 64 reads in flight with one process, and 8 in each of eight.
+
+The value is the budget of one engine. Mounts that share an engine share it, and each further engine
+that `RUNAI_STREAMER_FS_MAX_ENGINES` builds for the same depth has a budget of its own. Several
+readers per mount split the budget between them, as `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` describes.
 
 The Python SDK writes `RUNAI_STREAMER_PROCESS_GROUP_SIZE` when a load is distributed
 (`is_distributed=True`), as the number of processes it finds on the node, unless the variable is
@@ -66,11 +70,12 @@ RUNAI_STREAMER_FS_QUEUE_DEPTH="64,nfs=32,virtiofs=128"     # and 128 on virtiofs
 The leading value is the default and is mandatory.
 A type key matches as a prefix, so `nfs` covers both `nfs` and `nfs4`. Where two keys both match, the first one written wins.
 
-Each process runs the asynchronous readers at its share of the value, never below 3 and never above
-1024. A smaller share is raised to 3 and a larger one is cut to 1024, each with a warning. A value
-below 3 is raised even with one process, and a depth of 8 over 64 processes runs at 3 in each, which
-is 192 reads in flight on the node rather than 8. Because the cap applies to the share, 8192 over
-eight processes still runs at 1024 in each.
+Each asynchronous reader runs at its share of the value, never below 3 and never above 1024. A smaller
+share is raised to 3 and a larger one is cut to 1024, each with a warning. A value below 3 is raised
+even with one process, and a depth of 8 over 64 processes runs at 3 in each, which is 192 reads in
+flight on the node rather than 8. The bounds apply to each reader after the division between the
+readers of a mount and between the processes, so 8192 over eight processes still runs at 1024 in
+each, and a mount with several readers can run above 1024 in all.
 
 The leading value is also the thread count for `sync_buffered`. There it is not divided between the
 processes: each process runs that many threads, capped at 1024 with a warning.
@@ -84,7 +89,7 @@ findmnt -no FSTYPE /path/to/model
 
 #### Default value
 
-64 for the asynchronous readers, for the whole node
+64 for the asynchronous readers, shared by the processes on the node
 
 16 for `sync_buffered`, for each process
 
