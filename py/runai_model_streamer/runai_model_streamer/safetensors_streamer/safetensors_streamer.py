@@ -395,19 +395,20 @@ class SafetensorsStreamer:
             # caller sees are interleaved by rank whatever this list's order is.
             paths = sorted(paths)
 
-        self.files_to_tensors_metadata = {}
-        self.total_size = 0
-        self.device_str = device
-        self.unaligned_copies = 0
-        self._direct_dsts = {}
-        self.excluded_tensor_names = set()
+        # Stage per-load state locally and publish it onto self only after
+        # validation and submission succeed, so a rejected second call never
+        # clobbers an active (or previously completed) load.
+        files_to_tensors_metadata: Dict[int, List[safetensors_pytorch.SafetensorMetadata]] = {}
+        total_size = 0
+        direct_dsts: Dict[Tuple[int, int], torch.Tensor] = {}
+        excluded_tensor_names: set[str] = set()
 
         file_stream_requests: List[FileChunks] = []
         file_dst_tensors: List[List[torch.Tensor]] = []
 
         # Start the throughput clock here, right before the first submission: prepare_request issues the
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
-        self.start_time = timer()
+        start_time = timer()
 
         # metadata is created on cpu and each process reads it individually
         prepare_kwargs: Dict[str, Any] = {"discover_ranks": is_distributed}
@@ -436,8 +437,8 @@ class SafetensorsStreamer:
             path = paths[i]
 
             if not needs_custom_offsets:
-                self.files_to_tensors_metadata[i] = tensors_metadata
-                self.total_size += sum(tensor_sizes)
+                files_to_tensors_metadata[i] = tensors_metadata
+                total_size += sum(tensor_sizes)
                 file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
                 continue
 
@@ -447,7 +448,7 @@ class SafetensorsStreamer:
                 selected = []
                 for tm in tensors_metadata:
                     if tm.name in exclude_tensor_names:
-                        self.excluded_tensor_names.add(tm.name)
+                        excluded_tensor_names.add(tm.name)
                     else:
                         selected.append(tm)
             else:
@@ -481,7 +482,7 @@ class SafetensorsStreamer:
                     if byte_size > 0:
                         ptr = dst.data_ptr()
                         dst_byte_ranges.append((ptr, ptr + byte_size, tm.name))
-                    self._direct_dsts[(i, len(kept_metadata))] = dst
+                    direct_dsts[(i, len(kept_metadata))] = dst
                     kept_dsts.append(dst)
 
                 kept_metadata.append(out_tm)
@@ -491,8 +492,8 @@ class SafetensorsStreamer:
             if all_kept_names is not None:
                 all_kept_names.extend(tm.name for tm in kept_metadata)
 
-            self.files_to_tensors_metadata[i] = kept_metadata
-            self.total_size += sum(kept_sizes)
+            files_to_tensors_metadata[i] = kept_metadata
+            total_size += sum(kept_sizes)
             file_stream_requests.append(FileChunks(i, path, kept_offsets, kept_sizes))
             if tensor_dsts is not None:
                 file_dst_tensors.append(kept_dsts)
@@ -538,18 +539,27 @@ class SafetensorsStreamer:
                 file_dst_tensors,
                 credentials=s3_credentials,
             )
-            return
+        else:
+            self.file_streamer.stream_files(
+                file_stream_requests,
+                credentials=s3_credentials,
+                device=device,
+                is_distributed=is_distributed,
+                owned=owned,
+                discover_ranks=is_distributed,
+                memory_limit=memory_limit,
+            )
 
-        self.file_streamer.stream_files(
-            file_stream_requests,
-            credentials=s3_credentials,
-            device=device,
-            is_distributed=is_distributed,
-            owned=owned,
-            discover_ranks=is_distributed,
-            memory_limit=memory_limit,
-        )
-        self._log_ring()
+        self.files_to_tensors_metadata = files_to_tensors_metadata
+        self.total_size = total_size
+        self.device_str = device
+        self.unaligned_copies = 0
+        self._direct_dsts = direct_dsts
+        self.excluded_tensor_names = excluded_tensor_names
+        self.start_time = start_time
+
+        if tensor_dsts is None:
+            self._log_ring()
 
     def _log_ring(self) -> None:
         """Report the ring once per load, at the session boundary.
