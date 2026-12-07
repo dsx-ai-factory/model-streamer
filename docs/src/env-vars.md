@@ -72,8 +72,10 @@ synchronous reader.
 
 A C or C++ program can set the list for one streamer with `runai_file_streamer_set_fs_strategy()`,
 which takes precedence over this variable when it is called before the streamer's first file system
-read. The list is set once per streamer: after a call, or after that first read, a different list
-returns `FsStrategyConflict` and changes nothing, so use a new streamer for a different list.
+read. The list is set once per streamer: after a call, or after that first read, a call with a
+different string returns `RUNAI_FILE_STREAMER_RESPONSE_FS_STRATEGY_CONFLICT` and changes nothing.
+The strings are compared as written, so the same list with different spacing is a different string.
+Use a new streamer for a different list.
 
 #### Values accepted
 
