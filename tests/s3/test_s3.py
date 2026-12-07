@@ -342,13 +342,13 @@ sys.exit(0 if equal else message)
         shutil.rmtree(cls.temp_dir)
 
     def _read(self, **extra):
-        # Without the static keys of the test environment, which come first in the credential chain,
-        # the endpoint is the only source of credentials
+        # Without the AWS settings of the caller, such as static keys, a profile, a web identity or an
+        # ECS credential URI, which all come before the endpoint in the credential chain, the endpoint
+        # is the only source of credentials
+        kept = ("AWS_ENDPOINT_URL", "AWS_EC2_METADATA_DISABLED", "AWS_REGION", "AWS_DEFAULT_REGION")
         environment = {
             name: value for name, value in os.environ.items()
-            if name not in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CA_BUNDLE",
-                            "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
-                            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN")
+            if not name.startswith("AWS_") or name in kept
         }
         environment.update({
             "AWS_CONTAINER_CREDENTIALS_FULL_URI": self.endpoint.url,
