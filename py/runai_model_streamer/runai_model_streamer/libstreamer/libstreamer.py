@@ -20,8 +20,9 @@ from runai_model_streamer.s3_utils.s3_utils import (
 
 SUCCESS_ERROR_CODE = 0
 FINISHED_ERROR_CODE = 1
-# common::ResponseCode::FileAccessError / TimedOut (see cpp/common/response_code/response_code.h)
+# common::ResponseCode::FileAccessError / UnknownError / TimedOut (see cpp/common/response_code/response_code.h)
 FILE_ACCESS_ERROR_CODE = 2
+UNKNOWN_ERROR_CODE = 11
 TIMED_OUT_ERROR_CODE = 16
 
 # Widths of the C types the range arrays are converted to (unsigned num_ranges, size_t offsets/sizes,
