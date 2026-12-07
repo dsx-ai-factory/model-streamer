@@ -513,15 +513,14 @@ Non-negative integer, in seconds
 
 ### RUNAI_STREAMER_S3_ZERO_COPY
 
+Since version 0.19.0
+
 Downloads each S3 chunk straight into the destination buffer, skipping the extra copy out of the
 AWS CRT's own response buffer. Lowers CPU use; most useful when the host is CPU-bound rather than
 network-bound (for example, few cores relative to link speed, or several NICs in use per #327).
 
 On by default. Set to `0` to fall back to the previous response-stream copy path, for example if
 zero-copy downloads are suspected of causing a regression.
-
-Requires the bundled AWS SDK for C++ (`AWS_SDK_CPP_VERSION`) to be 1.11.945 or later, the first
-release with `GetObjectRequest::SetRecvBuffer`.
 
 #### Values accepted
 

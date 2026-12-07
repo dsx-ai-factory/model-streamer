@@ -18,6 +18,7 @@ By hand, with the service running (tests/gpu/run.sh --suites object_storage does
 """
 
 import os
+import sys
 import tempfile
 import unittest
 
