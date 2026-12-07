@@ -10,6 +10,7 @@ from runai_model_streamer.libstreamer.libstreamer import (
     runai_probe_direct_block_size,
     runai_fs_readers_per_mount,
     SUCCESS_ERROR_CODE,
+    UNKNOWN_ERROR_CODE,
     runai_start,
     runai_end,
     runai_set_credentials,
@@ -227,7 +228,11 @@ class FileStreamer:
         # Caller-owned CPU destination tensors kept alive until runai_end() returns (see
         # libstreamer.runai_request lifetime contract).
         self._direct_dst_refs: List[Any] = []
-        self._zero_sentinel = torch.empty(1, dtype=torch.uint8)
+        self._zero_sentinel = torch.empty(1, dtype=torch.uint8, device="cpu")
+        # Set when any response reports UnknownError: an async backend read may still
+        # be writing into a previously submitted destination until runai_end() joins
+        # the workers, so direct destinations stay unavailable until __exit__ returns.
+        self._unknown_error = False
 
     def __enter__(self) -> "FileStreamer":
         self.streamer = runai_start()
@@ -258,8 +263,10 @@ class FileStreamer:
         # than kept because a device ring holds up to its whole budget in device memory, and would
         # hold it for the life of this object, competing with the model it has just loaded.
         self.requests_iterator = None
-        # Safe to drop caller destination refs only after runai_end() has joined workers.
+        # Safe to drop caller destination refs and allow destination reuse only
+        # after runai_end() has joined workers.
         self._direct_dst_refs.clear()
+        self._unknown_error = False
         # And whatever is parked, which points INTO those slots and would keep them alive after the
         # ring is dropped. The drain does this too, but it runs when the generator is resumed - a
         # generator still held and still paused here has not reached it.
@@ -683,6 +690,11 @@ class FileStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT. Destination tensor references are kept alive
         until __exit__ (runai_end()) returns.
         """
+        if self._unknown_error:
+            raise ValueError(
+                "cannot start a new stream after UnknownError - exit the FileStreamer "
+                "context (runai_end()) before reusing destination buffers"
+            )
         if self.live_requests or self.outstanding > 0:
             raise ValueError(
                 f"cannot start a new stream while {len(self.live_requests)} submission(s) and "
@@ -704,6 +716,7 @@ class FileStreamer:
         yield_order = yield_order_for(file_stream_requests)
         direct_dst_refs: List[Any] = []
         dst_views: Dict[Tuple[int, int], torch.Tensor] = {}
+        dst_byte_ranges: List[Tuple[int, int, str, int]] = []
         flat_dsts: List[int] = []
         non_empty_files: List[FileChunks] = []
         sentinel_ptr = self._zero_sentinel.data_ptr()
@@ -750,6 +763,11 @@ class FileStreamer:
                         f"destination tensor for {file_chunks.path!r} range {range_idx} "
                         f"must be contiguous"
                     )
+                if dst.is_conj() or dst.is_neg():
+                    raise ValueError(
+                        f"destination tensor for {file_chunks.path!r} range {range_idx} "
+                        f"must not be a conjugate or negative view"
+                    )
                 if dst.nbytes != size:
                     raise ValueError(
                         f"destination tensor byte size ({dst.nbytes}) does not match "
@@ -757,7 +775,9 @@ class FileStreamer:
                     )
                 direct_dst_refs.append(dst)
                 if size == 0:
-                    dst_views[(file_chunks.id, range_idx)] = torch.empty(0, dtype=torch.uint8)
+                    dst_views[(file_chunks.id, range_idx)] = torch.empty(
+                        0, dtype=torch.uint8, device="cpu"
+                    )
                     flat_dsts.append(dst.data_ptr() or sentinel_ptr)
                 else:
                     # Contiguous singletons (e.g. torch.empty(2)[::2], stride (2,)) keep
@@ -770,7 +790,21 @@ class FileStreamer:
                         dst.storage_offset(),
                     )
                     dst_views[(file_chunks.id, range_idx)] = unit_stride_view.view(torch.uint8)
-                    flat_dsts.append(dst.data_ptr())
+                    ptr = dst.data_ptr()
+                    dst_byte_ranges.append((ptr, ptr + size, file_chunks.path, range_idx))
+                    flat_dsts.append(ptr)
+
+        if len(dst_byte_ranges) > 1:
+            dst_byte_ranges.sort()
+            for (
+                (_, prev_end, prev_path, prev_idx),
+                (cur_start, _, cur_path, cur_idx),
+            ) in zip(dst_byte_ranges, dst_byte_ranges[1:]):
+                if cur_start < prev_end:
+                    raise ValueError(
+                        f"destination buffers for {prev_path!r} range {prev_idx} and "
+                        f"{cur_path!r} range {cur_idx} overlap in memory"
+                    )
 
         resolved_paths = [
             self.handle_object_store(req.path, self.streamer, credentials)
@@ -800,15 +834,20 @@ class FileStreamer:
             return
 
         request.range_dsts = flat_dsts
-        submission_id = runai_request(
-            self.streamer,
-            [file_request.path for file_request in request.files],
-            [len(file_request.sizes) for file_request in request.files],
-            [offset for file_request in request.files for offset in file_request.offsets],
-            [size for file_request in request.files for size in file_request.sizes],
-            request.range_dsts,
-            *self._device,
-        )
+        try:
+            submission_id = runai_request(
+                self.streamer,
+                [file_request.path for file_request in request.files],
+                [len(file_request.sizes) for file_request in request.files],
+                [offset for file_request in request.files for offset in file_request.offsets],
+                [size for file_request in request.files for size in file_request.sizes],
+                request.range_dsts,
+                *self._device,
+            )
+        except ValueError as exc:
+            if runai_response_str(UNKNOWN_ERROR_CODE) in str(exc):
+                self._unknown_error = True
+            raise
         self.live_requests[submission_id] = request
         self.ranges_not_yielded[submission_id] = request.num_ranges
         self.outstanding = request.num_ranges
@@ -919,6 +958,8 @@ class FileStreamer:
                 # any per-sub-range error fails the whole stream (fail-fast); the finally below then
                 # drains every live submission, not just this one
                 if ret != SUCCESS_ERROR_CODE:
+                    if ret == UNKNOWN_ERROR_CODE:
+                        self._unknown_error = True
                     raise ValueError(
                         f"Could not receive response from libstreamer due to: {runai_response_str(ret)}"
                     )
@@ -1075,6 +1116,8 @@ class FileStreamer:
                     self.reported_done.add(submission_id)
 
                 if ret != SUCCESS_ERROR_CODE:
+                    if ret == UNKNOWN_ERROR_CODE:
+                        self._unknown_error = True
                     raise ValueError(
                         f"Could not receive response from libstreamer due to: {runai_response_str(ret)}"
                     )
@@ -1135,8 +1178,11 @@ class FileStreamer:
         # the workers by then, so there is nothing left to wait for and the handle must not be touched.
         if self.streamer:
             while self.outstanding > 0:
-                if runai_response(self.streamer) is None:
+                response = runai_response(self.streamer)
+                if response is None:
                     break   # teardown: no further responses are coming
+                if response[0] == UNKNOWN_ERROR_CODE:
+                    self._unknown_error = True
                 self.outstanding -= 1
         # Zero it even when the loop above could not run. Safe, and that needs saying, because this is
         # the counter stream_files' use-after-free guard reads: both paths that skip the loop mean the

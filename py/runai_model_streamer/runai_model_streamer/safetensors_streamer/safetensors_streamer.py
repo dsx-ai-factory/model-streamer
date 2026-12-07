@@ -17,7 +17,7 @@ from timeit import default_timer as timer
 from typing import List
 
 from runai_model_streamer.file_streamer import FileChunks
-from runai_model_streamer.file_streamer.file_streamer import host_or_device
+from runai_model_streamer.file_streamer.file_streamer import FileStreamer, host_or_device
 
 from runai_model_streamer.distributed_streamer import DistributedStreamer
 
@@ -225,7 +225,12 @@ class SafetensorsStreamer:
         return self
 
     def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
-        return self.file_streamer.__exit__(exc_type, exc_value, traceback)
+        try:
+            return self.file_streamer.__exit__(exc_type, exc_value, traceback)
+        finally:
+            # Release caller destination references only after runai_end() in
+            # file_streamer.__exit__ has joined all worker threads.
+            self._direct_dsts.clear()
 
     def _log_throughput(self) -> None:
         # The session-level throughput: one SafetensorsStreamer session may drive several FileStreamer
@@ -291,6 +296,10 @@ class SafetensorsStreamer:
             raise ValueError(f"tensor_dsts['{name}'] must be a CPU torch.Tensor")
         if not dst.is_contiguous():
             raise ValueError(f"tensor_dsts['{name}'] must be contiguous")
+        if dst.is_conj() or dst.is_neg():
+            raise ValueError(
+                f"tensor_dsts['{name}'] must not be a conjugate or negative view"
+            )
         # Bytes land verbatim, with no conversion, so a dtype that only
         # matches in size would be reinterpreted rather than converted.
         expected_dtype = out_tm.get_torch_dtype()
@@ -394,6 +403,16 @@ class SafetensorsStreamer:
             # Not a yield order either. Ranks broadcast one batch each per round, so the tensors a
             # caller sees are interleaved by rank whatever this list's order is.
             paths = sorted(paths)
+
+        inner_fs = getattr(self.file_streamer, "file_streamer", None)
+        if isinstance(inner_fs, FileStreamer) and (
+            inner_fs.live_requests or inner_fs.outstanding > 0
+        ):
+            raise ValueError(
+                f"cannot start a new stream while {len(inner_fs.live_requests)} submission(s) and "
+                f"{inner_fs.outstanding} response(s) are still live from the previous one - consume or "
+                f"close get_tensors() before calling stream_files again"
+            )
 
         # Stage per-load state locally and publish it onto self only after
         # validation and submission succeed, so a rejected second call never

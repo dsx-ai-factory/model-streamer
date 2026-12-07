@@ -329,19 +329,31 @@ class SafetensorMetadata:
                 f"with shape {self.shape}"
             )
         total_bytes = self.get_bytesize()
-        if num_rows == 0:
-            row_bytes = 0
-        else:
-            if total_bytes % num_rows != 0:
-                raise ValueError(
-                    f"Tensor '{self.name}' ({self.shape} x {self.dtype}, {total_bytes} bytes) "
-                    f"does not have an integer byte stride along dim 0"
-                )
-            row_bytes = total_bytes // num_rows
-
         sliced_rows = end_row - start_row
-        sliced_bytes = sliced_rows * row_bytes
-        rel_offset = self.offsets.start + start_row * row_bytes
+        values = self._values_per_element()
+        if len(self.shape) == 1 and values > 1:
+            if start_row % values != 0 or end_row % values != 0:
+                raise ValueError(
+                    f"Invalid dim-0 slice [{start_row}, {end_row}) for packed {self.dtype} "
+                    f"tensor '{self.name}' with shape {self.shape}: endpoints must be "
+                    f"multiples of {values}"
+                )
+            elem_bytes = self.get_element_size()
+            rel_offset = self.offsets.start + (start_row // values) * elem_bytes
+            sliced_bytes = (sliced_rows // values) * elem_bytes
+        else:
+            if num_rows == 0:
+                row_bytes = 0
+            else:
+                if total_bytes % num_rows != 0:
+                    raise ValueError(
+                        f"Tensor '{self.name}' ({self.shape} x {self.dtype}, {total_bytes} bytes) "
+                        f"does not have an integer byte stride along dim 0"
+                    )
+                row_bytes = total_bytes // num_rows
+            rel_offset = self.offsets.start + start_row * row_bytes
+            sliced_bytes = sliced_rows * row_bytes
+
         sliced_meta = SafetensorMetadata(
             self.name,
             {
