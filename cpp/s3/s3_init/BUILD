@@ -9,6 +9,7 @@ runai_cc_auto_library(
         "@aws",
         "//utils/env",
         "//utils/fd",
+        "//s3/merged_ca_file",
         "//utils/logging",
     ],
 )

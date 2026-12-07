@@ -401,7 +401,9 @@ Specifies the path to a certificate bundle to use for HTTPS certificate validati
 
 If defined, this environment variable overrides the value for the profile setting ca_bundle.
 
-The S3 requests trust only the certificates in the file. The HTTPS requests that get credentials from a credential endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI`) or from SSO trust the certificates in the file in addition to the system certificates in the directory `/etc/ssl/certs`, so the file does not restrict which certificate authorities those requests trust.
+The S3 requests trust only the certificates in the file. The HTTPS requests that get credentials from a credential endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI`) or from SSO trust the certificates in the file in addition to the system certificates, so the file does not restrict which certificate authorities those requests trust.
+
+The system certificates are the first file that exists of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem` and `/etc/ssl/cert.pem`. A change of that file or of the CA file reaches the clients that are created after it.
 
 #### Values accepted
 

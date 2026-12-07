@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "s3/s3_init/s3_init.h"
+#include "s3/merged_ca_file/merged_ca_file.h"
 
 #include "utils/logging/logging.h"
 #include "utils/env/env.h"
@@ -33,8 +34,8 @@ void swallow_signal(int /* signal */)
 }
 
 // The SDK's default HTTP client factory, except that a client created without a CA file or path gets
-// the configured one (AWS_CA_BUNDLE, then ca_bundle of the profile). The SDK builds the clients of its
-// credential providers itself and gives them no CA file.
+// the configured one (AWS_CA_BUNDLE, then ca_bundle of the profile), merged with the system
+// certificates. The SDK builds the clients of its credential providers itself and gives them no CA file.
 // TODO: remove once the pinned SDK applies AWS_CA_BUNDLE and ca_bundle to the clients it builds
 // itself (https://github.com/aws/aws-sdk-cpp/issues/2920). Until then, compare with the SDK's
 // DefaultHttpClientFactory when the SDK is upgraded.
@@ -57,7 +58,7 @@ struct CaHttpClientFactory : Aws::Http::HttpClientFactory
             }
             if (!ca_file.empty() && utils::Fd::exists(ca_file))
             {
-                with_ca.caFile = ca_file;
+                with_ca.caFile = _merged.path(ca_file);
             }
         }
         return Aws::MakeShared<Aws::Http::CurlHttpClient>(AllocationTag, with_ca);
@@ -100,6 +101,7 @@ struct CaHttpClientFactory : Aws::Http::HttpClientFactory
  private:
     const bool _init_curl;
     const bool _install_sigpipe_handler;
+    mutable MergedCaFile _merged;
 };
 
 } // namespace
