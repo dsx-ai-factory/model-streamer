@@ -411,6 +411,41 @@ class TestExcludeSliceAndDirectDst(unittest.TestCase):
         self.assertEqual(raw_dst.item(), 42.5)
         self.assertEqual(raw_backing[1].item(), 0.0)
 
+    def test_rejected_second_stream_files_preserves_active_load(self):
+        keep = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+        skip = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+        other = torch.arange(4, dtype=torch.float32)
+        p1 = self._save_shard("active1.safetensors", {"keep": keep, "skip": skip})
+        p2 = self._save_shard("active2.safetensors", {"other": other})
+
+        dst_keep = torch.zeros_like(keep)
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files(
+                [p1],
+                exclude_tensor_names={"skip"},
+                tensor_dsts={"keep": dst_keep},
+            )
+            self.assertEqual(streamer.excluded_tensor_names, {"skip"})
+
+            # Active load has not been consumed yet; a second call must fail
+            # without clobbering metadata, _direct_dsts, or excluded_tensor_names.
+            with self.assertRaisesRegex(ValueError, "still live"):
+                streamer.stream_files([p2], device="cpu")
+
+            self.assertEqual(streamer.excluded_tensor_names, {"skip"})
+            self.assertIs(streamer._direct_dsts[(0, 0)], dst_keep)
+
+            loaded = dict(streamer.get_tensors())
+            self.assertEqual(set(loaded.keys()), {"keep"})
+            self.assertIs(loaded["keep"], dst_keep)
+            self.assertTrue(torch.equal(dst_keep, keep))
+
+            # A post-header validation failure must also leave prior state intact.
+            with self.assertRaisesRegex(ValueError, "tensor_slices keys not found"):
+                streamer.stream_files([p2], tensor_slices={"missing": (0, 1)})
+            self.assertEqual(streamer.excluded_tensor_names, {"skip"})
+            self.assertIs(streamer._direct_dsts[(0, 0)], dst_keep)
+
 
 if __name__ == "__main__":
     unittest.main()
