@@ -40,9 +40,11 @@ Positive integer value, at most 1024. A larger value is capped, with a warning.
 
 Since version 0.17.0
 
-Chooses how files are read from a file system: an ordered list of readers, best first. The streamer
-uses the first one this host can serve. It decides once, on its first file system read, and logs the
-choice along with the reason each earlier entry was passed over. Object storage reads do not use it.
+Chooses how files are read from a file system: an ordered list of readers, best first. Object
+storage reads do not use it. The streamer uses the first reader this host can serve. It decides once,
+on its first file system read, and logs the choice at `INFO` along with the reason each earlier entry
+was passed over (set `RUNAI_STREAMER_LOG_TO_STDERR=1` and `RUNAI_STREAMER_LOG_LEVEL=INFO` to see
+it).
 
 | Name | How it reads |
 |---|---|
@@ -72,10 +74,12 @@ synchronous reader.
 
 A C or C++ program can set the list for one streamer with `runai_file_streamer_set_fs_strategy()`,
 which takes precedence over this variable when it is called before the streamer's first file system
-read. The list is set once per streamer: after a call, or after that first read, a call with a
-different string returns `RUNAI_FILE_STREAMER_RESPONSE_FS_STRATEGY_CONFLICT` and changes nothing.
-The strings are compared as written, so the same list with different spacing is a different string.
-Use a new streamer for a different list.
+read. The list is set once per streamer: after a successful call, or after a first read that parsed
+its list, a call with a valid list that differs returns
+`RUNAI_FILE_STREAMER_RESPONSE_FS_STRATEGY_CONFLICT` and changes nothing. A string that does not parse
+returns `RUNAI_FILE_STREAMER_RESPONSE_INVALID_PARAMETER_ERROR`. The strings are compared as written,
+so the same list with different spacing is a different string. Use a new streamer for a different
+list.
 
 #### Values accepted
 
