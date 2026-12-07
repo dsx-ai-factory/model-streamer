@@ -66,6 +66,9 @@ Aws::Client::ClientConfiguration with_ca_file(const Aws::Client::ClientConfigura
 
 // The SDK's default HTTP client factory, except that a client created without a CA file or path
 // gets ca_file.
+// TODO: remove once the pinned SDK gives the CA file to the clients it builds itself
+// (https://github.com/aws/aws-sdk-cpp/issues/2920). Until then, compare with the SDK's
+// DefaultHttpClientFactory when the SDK is upgraded.
 class CaHttpClientFactory : public Aws::Http::HttpClientFactory
 {
  public:
