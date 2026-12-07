@@ -42,6 +42,10 @@ EndpointParseResult parse_endpoint_scheme(const Aws::String & endpoint);
 // permanent client-side failures. Feature enablement is applied separately at the response call site.
 bool application_retryable_error(bool aws_should_retry, int http_status, int error_type);
 
+// Parse the "use_virtual_addressing" client parameter: "1" is virtual-hosted, "0" is path-style.
+// Any other value throws InvalidParameterError.
+bool parse_use_virtual_addressing(const char * value);
+
 struct S3ClientBase : common::IClient
 {
     S3ClientBase(const common::backend_api::ObjectClientConfig_t & config);
@@ -55,6 +59,8 @@ struct S3ClientBase : common::IClient
     std::optional<Aws::String> _token;
     std::optional<Aws::String> _region;
     const std::optional<Aws::String> _endpoint;
+    // Addressing style of this client; unset means the environment variable or the SDK default decides
+    std::optional<bool> _use_virtual_addressing;
     std::unique_ptr<Aws::Auth::AWSCredentials> _client_credentials;
     const size_t _chunk_bytesize;
 
@@ -88,6 +94,9 @@ struct S3Client : S3ClientBase
     // target throughput (throughputTargetGbps). Surfaced to the generic layer via the
     // backend config query.
     size_t max_inflight_bytes() const { return _max_inflight_bytes; }
+
+    // True when this client sends virtual-hosted requests, false for path-style requests
+    bool use_virtual_addressing() const { return _client_config.config.useVirtualAddressing; }
 
     using S3ClientBase::verify_credentials;
 

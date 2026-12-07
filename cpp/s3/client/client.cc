@@ -99,6 +99,22 @@ std::optional<Aws::String> convert(const char * input)
     return result;
 }
 
+bool parse_use_virtual_addressing(const char * value)
+{
+    if (value != nullptr && strcmp(value, "1") == 0)
+    {
+        return true;
+    }
+    if (value != nullptr && strcmp(value, "0") == 0)
+    {
+        return false;
+    }
+
+    LOG(ERROR) << "Invalid " << common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY << " value '"
+               << (value != nullptr ? value : "") << "'; expected 0 or 1";
+    throw common::Exception(common::ResponseCode::InvalidParameterError);
+}
+
 S3ClientBase::S3ClientBase(const common::backend_api::ObjectClientConfig_t & config) :
     _endpoint(convert(config.endpoint_url)),
     _chunk_bytesize(config.default_storage_chunk_size)
@@ -125,6 +141,10 @@ S3ClientBase::S3ClientBase(const common::backend_api::ObjectClientConfig_t & con
             else if (strcmp(key, common::s3::Credentials::REGION_KEY) == 0)
             {
                 _region = convert(value);
+            }
+            else if (strcmp(key, common::s3::Credentials::USE_VIRTUAL_ADDRESSING_KEY) == 0)
+            {
+                _use_virtual_addressing = parse_use_virtual_addressing(value);
             }
             else
             {
@@ -176,7 +196,9 @@ bool S3ClientBase::verify_credentials(const common::backend_api::ObjectClientCon
             verify_credentials_member(_secret, other._secret, "secret") &&
             verify_credentials_member(_token, other._token, "session token") &&
             verify_credentials_member(_region, other._region, "region") &&
-            verify_credentials_member(_endpoint, other._endpoint, "endpoint"));
+            verify_credentials_member(_endpoint, other._endpoint, "endpoint") &&
+            // a client keeps the addressing style it was created with
+            _use_virtual_addressing == other._use_virtual_addressing);
 }
 
 S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
@@ -216,7 +238,12 @@ S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
         }
     }
 
-    if (utils::try_getenv("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", _client_config.config.useVirtualAddressing))
+    if (_use_virtual_addressing.has_value()) // passed by the user application (in credentials)
+    {
+        _client_config.config.useVirtualAddressing = _use_virtual_addressing.value();
+        LOG(DEBUG) << "Setting s3 configuration useVirtualAddressing to " << _client_config.config.useVirtualAddressing << " for this client";
+    }
+    else if (utils::try_getenv("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", _client_config.config.useVirtualAddressing))
     {
         LOG(DEBUG) << "Setting s3 configuration useVirtualAddressing to " << _client_config.config.useVirtualAddressing;
     }
