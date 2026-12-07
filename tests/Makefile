@@ -71,7 +71,13 @@ s3:
 	weed mini -dir=$$S3_TEST_DATA_DIR -bucket=${S3_TEST_BUCKET} -s3.port=${S3_TEST_API_PORT} -s3.config=$$S3_CONFIG & \
 	WEED_PID=$$!; \
 	echo "weed PID is $$WEED_PID"; \
-	RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0 AWS_BUCKET=${S3_TEST_BUCKET} AWS_ENDPOINT_URL=http://127.0.0.2:${S3_TEST_API_PORT} AWS_ACCESS_KEY_ID=${S3_TEST_ACCESS_KEY} AWS_SECRET_ACCESS_KEY=${S3_TEST_SECRET_KEY} WEED_PID=$$WEED_PID pytest s3/ & \
+	S3_ENV="RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0 AWS_BUCKET=${S3_TEST_BUCKET} AWS_ENDPOINT_URL=http://127.0.0.2:${S3_TEST_API_PORT} AWS_ACCESS_KEY_ID=${S3_TEST_ACCESS_KEY} AWS_SECRET_ACCESS_KEY=${S3_TEST_SECRET_KEY} WEED_PID=$$WEED_PID"; \
+	echo "Running s3/ against SeaweedFS with RUNAI_STREAMER_S3_ZERO_COPY left at its default (recv_buffer on, #352)"; \
+	( eval "$$S3_ENV pytest s3/" ) & \
+	PYTEST_PID=$$!; \
+	wait $$PYTEST_PID; \
+	echo "Running s3/ against SeaweedFS with RUNAI_STREAMER_S3_ZERO_COPY=0 (legacy copy path, #352)"; \
+	( eval "$$S3_ENV RUNAI_STREAMER_S3_ZERO_COPY=0 pytest s3/" ) & \
 	PYTEST_PID=$$!; \
 	wait $$PYTEST_PID
 

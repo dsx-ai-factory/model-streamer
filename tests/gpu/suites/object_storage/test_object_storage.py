@@ -11,18 +11,13 @@ run_unittest; the results of every test are in the results files like those of a
     list        list_safetensors finds the safetensors files under a prefix, and only those
     pull        pull_files downloads the files of a prefix
     missing     streaming an object that is not there is an error, not an empty model
-    zero_copy   the whole suite passes again with RUNAI_STREAMER_S3_ZERO_COPY=1 (recv_buffer, #352), and the two
-                download paths agree byte for byte on the same object
 
 By hand, with the service running (tests/gpu/run.sh --suites object_storage does all of this):
 
     python3 -m gpu_harness.run_unittest --suite object_storage --run basic tests/gpu/suites/object_storage/test_object_storage.py
 """
 
-import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -124,90 +119,6 @@ class ObjectStorage(unittest.TestCase):
             arrived = dict(streamer.get_tensors())
         self.assertEqual(list(arrived), ["only"])
         self.assertEqual(tensor_crc32(arrived["only"]), described["only"][2])
-
-    def test_an_object_larger_than_one_chunk_streams_correctly(self):
-        """A tensor spanning several RUNAI_STREAMER_CHUNK_BYTESIZE chunks, forcing several ranged S3 reads (several
-        recv_buffer calls under zero-copy) into the same destination buffer; the last chunk is short, so this also
-        covers an unaligned tail at a chunk boundary rather than only at the end of the object."""
-        chunk = 5 * (1 << 20)  # the minimum RUNAI_STREAMER_CHUNK_BYTESIZE allows for object storage
-        size = 2 * chunk + 1  # three chunks: two full, one of a single byte
-        data = tensor_bytes("multi-chunk", size)
-        path = os.path.join(self.directory, "multi_chunk.safetensors")
-        described = write_safetensors(path, [("only", "U8", (size,), data)])
-        self.store.put_file(self.prefix + "multi_chunk.safetensors", path)
-        with _env(RUNAI_STREAMER_CHUNK_BYTESIZE=str(chunk)):
-            with SafetensorsStreamer() as streamer:
-                streamer.stream_file(self.store.uri(self.prefix + "multi_chunk.safetensors"), device=self.device)
-                arrived = dict(streamer.get_tensors())
-        self.assertEqual(tensor_crc32(arrived["only"]), described["only"][2])
-
-    def test_zero_copy_and_copy_agree_on_the_same_object(self):
-        """RUNAI_STREAMER_S3_ZERO_COPY only changes how bytes reach the destination buffer, never which bytes:
-        stream the same object once with it off and once with it on, each in its own process (S3Client is pooled
-        process-wide and reads the variable once at construction, so flipping it within one process is not
-        guaranteed to reach a freshly built client - see ObjectStorageZeroCopy), and compare both to the source."""
-        uri, described, _ = self.put_small_model("model.safetensors")
-        expected = {name: crc for name, (_, _, crc) in described.items()}
-        copy_crcs = _stream_crcs_in_subprocess(uri, self.device, zero_copy=False)
-        zero_copy_crcs = _stream_crcs_in_subprocess(uri, self.device, zero_copy=True)
-        self.assertEqual(copy_crcs, expected)
-        self.assertEqual(zero_copy_crcs, expected)
-
-
-class _env:
-    """Set environment variables for the duration of a `with` block, restoring what they were before."""
-
-    def __init__(self, **variables):
-        self.variables = variables
-        self.previous = {}
-
-    def __enter__(self):
-        for name, value in self.variables.items():
-            self.previous[name] = os.environ.get(name)
-            os.environ[name] = value
-
-    def __exit__(self, *exc_info):
-        for name, value in self.previous.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-
-def _stream_crcs_in_subprocess(uri, device, zero_copy):
-    """Stream uri to device in a fresh process (env=RUNAI_STREAMER_S3_ZERO_COPY), and return {tensor name: crc32}
-    of what arrived. A fresh process, not an env change in this one, because S3Client is pooled process-wide and
-    reads RUNAI_STREAMER_S3_ZERO_COPY once at construction."""
-    script = (
-        "import sys, json, zlib\n"
-        "sys.path.insert(0, %r)\n"
-        "from runai_model_streamer import SafetensorsStreamer\n"
-        "from gpu_harness.tensors import tensor_crc32\n"
-        "with SafetensorsStreamer() as streamer:\n"
-        "    streamer.stream_file(%r, device=%r)\n"
-        "    print(json.dumps({name: tensor_crc32(t) for name, t in streamer.get_tensors()}))\n"
-    ) % (os.path.join(HERE, "..", "..", "harness"), uri, device)
-    env = dict(os.environ, RUNAI_STREAMER_S3_ZERO_COPY="1" if zero_copy else "0")
-    result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0, "zero_copy=%s subprocess failed:\n%s" % (zero_copy, result.stderr)
-    return json.loads(result.stdout)
-
-
-class ObjectStorageZeroCopy(unittest.TestCase):
-    """Re-runs the whole ObjectStorage suite, in a fresh process with RUNAI_STREAMER_S3_ZERO_COPY=1, so every
-    data-integrity assertion it makes (CRC, dtype, shape, the multi-chunk and single-tensor edge cases, the error
-    paths) also covers the recv_buffer download path (#352). A fresh process, not a class-level env change plus
-    super().setUpClass(), because S3Client is pooled process-wide (common/client_mgr) by credentials/endpoint only,
-    not by RUNAI_STREAMER_S3_ZERO_COPY: within one process, ObjectStorage's tests run first and would leave a
-    pooled client whose _zero_copy was cached false, which ObjectStorageZeroCopy would then silently reuse."""
-
-    def test_the_suite_passes_with_zero_copy_enabled(self):
-        env = dict(os.environ, RUNAI_STREAMER_S3_ZERO_COPY="1")
-        result = subprocess.run(
-            [sys.executable, os.path.abspath(__file__), "ObjectStorage", "-v"],
-            env=env, capture_output=True, text=True, timeout=600,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

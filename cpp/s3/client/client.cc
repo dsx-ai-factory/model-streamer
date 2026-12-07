@@ -183,12 +183,12 @@ S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
     S3ClientBase(config),
     _stop(false),
     _application_retries_enabled(utils::getenv<unsigned long>("RUNAI_STREAMER_S3_TIMEOUT", 0UL) > 0),
-    _zero_copy(utils::getenv<bool>("RUNAI_STREAMER_S3_ZERO_COPY", false)),
+    _zero_copy(utils::getenv<bool>("RUNAI_STREAMER_S3_ZERO_COPY", true)),
     _responder(nullptr)
 {
-    if (_zero_copy)
+    if (!_zero_copy)
     {
-        LOG(INFO) << "S3 zero-copy downloads enabled (RUNAI_STREAMER_S3_ZERO_COPY)";
+        LOG(INFO) << "S3 zero-copy downloads disabled (RUNAI_STREAMER_S3_ZERO_COPY=0)";
     }
 
     if (_endpoint.has_value()) // endpoint passed as parameter by user application (in credentials)
