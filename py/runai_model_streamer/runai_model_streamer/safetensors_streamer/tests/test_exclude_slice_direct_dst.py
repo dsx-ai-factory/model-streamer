@@ -727,6 +727,72 @@ class TestExcludeSliceAndDirectDst(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "UnknownError"):
                 fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
 
+    def test_stream_files_into_submission_errors_preserve_value_error_and_unknown_guard(self):
+        import runai_model_streamer.file_streamer.file_streamer as fs_mod
+        import runai_model_streamer.libstreamer.libstreamer as lib_mod
+        from runai_model_streamer.file_streamer.file_streamer import FileStreamer
+        from runai_model_streamer.file_streamer.requests_iterator import FileChunks
+        from runai_model_streamer.libstreamer.libstreamer import (
+            FILE_ACCESS_ERROR_CODE,
+            UNKNOWN_ERROR_CODE,
+            runai_response_str,
+        )
+
+        raw_path = os.path.join(self.test_dir, "submit_err.bin")
+        with open(raw_path, "wb") as f:
+            f.write(b"\x01\x02\x03\x04")
+
+        dst = torch.zeros(4, dtype=torch.uint8)
+
+        # 1. Real runai_request returning FileAccessError must re-raise ValueError
+        #    (not TypeError from bytes-in-str) and keep destination reusable.
+        with FileStreamer() as fs:
+            with patch.object(lib_mod.dll, "fn_runai_request", return_value=FILE_ACCESS_ERROR_CODE):
+                with self.assertRaises(ValueError) as ctx:
+                    fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+            self.assertEqual(getattr(ctx.exception, "error_code", None), FILE_ACCESS_ERROR_CODE)
+            self.assertFalse(fs._unknown_error)
+
+            # Subsequent direct call in the same context still succeeds.
+            fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+            list(fs.get_chunks())
+            self.assertEqual(dst.tolist(), [1, 2, 3, 4])
+
+        # 2. Real runai_request returning UnknownError must re-raise ValueError
+        #    and trip the reuse guard until __exit__ returns.
+        fs = FileStreamer()
+        with fs:
+            with patch.object(lib_mod.dll, "fn_runai_request", return_value=UNKNOWN_ERROR_CODE):
+                with self.assertRaises(ValueError) as ctx:
+                    fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+            self.assertEqual(getattr(ctx.exception, "error_code", None), UNKNOWN_ERROR_CODE)
+            self.assertTrue(fs._unknown_error)
+            with self.assertRaisesRegex(ValueError, "UnknownError"):
+                fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+
+        # After __exit__, reuse is allowed again.
+        with fs:
+            dst.zero_()
+            fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+            list(fs.get_chunks())
+            self.assertEqual(dst.tolist(), [1, 2, 3, 4])
+
+        # 3. Fallback when a mocked runai_request raises ValueError without error_code
+        #    must decode runai_response_str bytes without raising TypeError.
+        with FileStreamer() as fs:
+            with patch.object(fs_mod, "runai_request", side_effect=ValueError("bad parameter")):
+                with self.assertRaisesRegex(ValueError, "bad parameter"):
+                    fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+            self.assertFalse(fs._unknown_error)
+
+            msg = f"Could not send runai_request to libstreamer due to: {runai_response_str(UNKNOWN_ERROR_CODE)}"
+            with patch.object(fs_mod, "runai_request", side_effect=ValueError(msg)):
+                with self.assertRaises(ValueError):
+                    fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+            self.assertTrue(fs._unknown_error)
+            with self.assertRaisesRegex(ValueError, "UnknownError"):
+                fs.stream_files_into([FileChunks(0, raw_path, [0], [4])], [[dst]])
+
     def test_slice_dim0_packed_1d_and_2d_f4(self):
         if not hasattr(torch, "float4_e2m1fn_x2"):
             self.skipTest("PyTorch build does not support float4_e2m1fn_x2")
