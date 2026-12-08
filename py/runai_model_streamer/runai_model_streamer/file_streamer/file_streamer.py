@@ -845,8 +845,18 @@ class FileStreamer:
                 *self._device,
             )
         except ValueError as exc:
-            if runai_response_str(UNKNOWN_ERROR_CODE) in str(exc):
+            error_code = getattr(exc, "error_code", None)
+            if error_code == UNKNOWN_ERROR_CODE:
                 self._unknown_error = True
+            elif error_code is None:
+                unknown_msg = runai_response_str(UNKNOWN_ERROR_CODE)
+                unknown_text = (
+                    unknown_msg.decode("utf-8", errors="replace")
+                    if isinstance(unknown_msg, (bytes, bytearray))
+                    else str(unknown_msg)
+                )
+                if unknown_text in str(exc):
+                    self._unknown_error = True
             raise
         self.live_requests[submission_id] = request
         self.ranges_not_yielded[submission_id] = request.num_ranges

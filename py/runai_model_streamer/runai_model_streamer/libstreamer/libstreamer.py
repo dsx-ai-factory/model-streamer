@@ -212,9 +212,11 @@ def runai_request(
         RunaiFileStreamerDevice(device_type, device_id),
     )
     if error_code != SUCCESS_ERROR_CODE:
-        raise ValueError(
+        exc = ValueError(
             f"Could not send runai_request to libstreamer due to: {runai_response_str(error_code)}"
         )
+        exc.error_code = error_code
+        raise exc
     return submission_id.value
 
 
