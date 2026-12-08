@@ -13,6 +13,7 @@ import fcntl
 import shutil
 import logging
 import humanize
+import numpy as np
 from timeit import default_timer as timer
 from typing import List
 
@@ -38,6 +39,29 @@ from runai_model_streamer.s3_utils.s3_utils import (
 logger = logging.getLogger(__name__)
 
 SAFETENSORS_PATTERN = "*.safetensors"
+
+# [S3-GIANT-SPLIT] giant-tensor segmented streaming: RUNAI_STREAMER_TENSOR_SEGMENT_ENABLED=1
+# enables; tensors whose byte size is >= the threshold are split into element-aligned segments
+# landing directly in a pre-allocated final buffer (no ring, no reassembly copy).
+# Default OFF = byte-original paths.
+RUNAI_STREAMER_TENSOR_SEGMENT_ENABLED_ENV_VAR_NAME = "RUNAI_STREAMER_TENSOR_SEGMENT_ENABLED"
+RUNAI_STREAMER_TENSOR_SEGMENT_BYTES_ENV_VAR_NAME = "RUNAI_STREAMER_TENSOR_SEGMENT_BYTES"
+
+
+def _split_giant_enabled() -> bool:
+    enabled = os.environ.get(RUNAI_STREAMER_TENSOR_SEGMENT_ENABLED_ENV_VAR_NAME, "0") == "1"
+    if enabled and os.environ.get("RUNAI_STREAMER_PARTITION_POLICY", "spans") == "chunks":
+        logger.warning(
+            "[S3-GIANT-SPLIT] partition policy 'chunks' scatters ranges across ranks; "
+            "splitting disabled for this load"
+        )
+        return False
+    return enabled
+
+
+def _split_giant_bytes() -> int:
+    return int(os.environ.get(RUNAI_STREAMER_TENSOR_SEGMENT_BYTES_ENV_VAR_NAME, str(2 * 2**30)))
+
 
 def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None) -> List[str]:
     """
@@ -214,6 +238,13 @@ class SafetensorsStreamer:
         # session, not per module: a process can load two models, and a threaded consumer would lose
         # increments to a shared counter.
         self.unaligned_copies = 0
+        # [S3-GIANT-SPLIT] session state, rebuilt by every stream_files():
+        #   _split_active    - splitting was applied to THIS session's requests
+        #   _range_kind      - (file_id, global range index) -> ("small"|"giant", tensor idx)
+        #   _giants          - (file_id, tensor idx) -> assembly state
+        self._split_active = False
+        self._range_kind = {}
+        self._giants = {}
 
     def __enter__(self) -> SafetensorsStreamer:
         self.file_streamer.__enter__()
@@ -324,6 +355,22 @@ class SafetensorsStreamer:
         self.device_str = device
         self.unaligned_copies = 0
 
+        # [S3-GIANT-SPLIT] per-session state; stays inactive when the gate is off.
+        #   _split_active    - splitting was applied to THIS session's requests
+        #   _range_kind      - (file_id, global range index) -> ("small"|"giant", tensor idx)
+        #   _giants          - (file_id, tensor idx) -> assembly state
+        # Distributed loads repartition ranges across ranks, but an override
+        # address is a pointer into THIS process's final buffer: a range handed
+        # to a peer would leave the owner's buffer uninitialized. The final
+        # buffer also has no device identity to broadcast, so giant tensors
+        # keep their pre-split behavior under distributed streaming.
+        self._split_active = (
+            not is_distributed
+        ) and (tensor_names is None) and _split_giant_enabled()
+        self._range_kind = {}
+        self._giants = {}
+        split_bytes = _split_giant_bytes()
+
         file_stream_requests: List[FileChunks] = []
 
         # Start the throughput clock here, right before the first submission: prepare_request issues the
@@ -347,7 +394,40 @@ class SafetensorsStreamer:
             if tensor_names is None:
                 self.files_to_tensors_metadata[i] = tensors_metadata
                 self.total_size += sum(tensor_sizes)
-                file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
+                if self._split_active:
+                    offsets_l: List[int] = []
+                    sizes_l: List[int] = []
+                    overrides_l: List[Optional[int]] = []
+                    for t_idx, (tensor_metadata, tsize) in enumerate(zip(tensors_metadata, tensor_sizes)):
+                        if tsize < split_bytes:
+                            offsets_l.append(file_offset + tensor_metadata.offsets.start)
+                            sizes_l.append(tsize)
+                            overrides_l.append(None)
+                            self._range_kind[(i, len(sizes_l) - 1)] = ("small", t_idx)
+                            continue
+                        elem = tensor_metadata.get_element_size()
+                        seg = max(elem, (split_bytes // elem) * elem)
+                        k = (tsize + seg - 1) // seg
+                        final_buf = np.empty(tsize, dtype=np.uint8)
+                        base = final_buf.ctypes.data
+                        self._giants[(i, t_idx)] = {
+                            "buf": final_buf,
+                            "pending": k,
+                            "meta": tensor_metadata,
+                        }
+                        for seg_idx in range(k):
+                            seg_size = min(seg, tsize - seg_idx * seg)
+                            offsets_l.append(file_offset + tensor_metadata.offsets.start + seg_idx * seg)
+                            sizes_l.append(seg_size)
+                            overrides_l.append(base + seg_idx * seg)
+                            self._range_kind[(i, len(sizes_l) - 1)] = ("giant", t_idx)
+                        logger.info(
+                            "[S3-GIANT-SPLIT] tensor=%s size=%s KiB -> K=%d seg=%s KiB direct-dst",
+                            tensor_metadata.name, tsize // 1024, k, seg // 1024,
+                        )
+                    file_stream_requests.append(FileChunks(i, path, offsets_l, sizes_l, overrides_l))
+                else:
+                    file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
                 continue
 
             # Filtered tensors may have gaps between them, so compute each one's absolute file
@@ -417,7 +497,28 @@ class SafetensorsStreamer:
 
     def get_tensors(self) -> Iterator[torch.tensor]:
         for file_index, ready_chunk_index, buffer in self.file_streamer.get_chunks():
-            tensor_metadata = self.files_to_tensors_metadata[file_index][ready_chunk_index]
+            if self._split_active:
+                kind, t_idx = self._range_kind[(file_index, ready_chunk_index)]
+                if kind == "giant":
+                    state = self._giants[(file_index, t_idx)]
+                    state["pending"] -= 1
+                    if state["pending"] > 0:
+                        continue
+                    # All segments landed directly in the final buffer (direct-dst): the
+                    # assembled tensor IS that buffer. Enter the SAME tail as every other
+                    # tensor: alignment predicate, dtype view, shape, the authoritative
+                    # data_ptr check - one correctness pipeline, no special cases.
+                    tensor_metadata = state["meta"]
+                    buffer = torch.from_numpy(state["buf"])
+                    if self.device_str != "cpu":
+                        buffer = buffer.to(self.device_str)
+                    buffer = buffer.view(1, -1)
+                    # The final buffer is assembled: nothing rewrites it again.
+                    del self._giants[(file_index, t_idx)]
+                else:
+                    tensor_metadata = self.files_to_tensors_metadata[file_index][t_idx]
+            else:
+                tensor_metadata = self.files_to_tensors_metadata[file_index][ready_chunk_index]
 
             # Copied BEFORE the dtype view, and on the uint8 buffer: a copy afterwards would already
             # have had to interpret the address this is here to avoid. Only what has to be copied is,

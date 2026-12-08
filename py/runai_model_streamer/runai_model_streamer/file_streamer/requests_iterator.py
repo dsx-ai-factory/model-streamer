@@ -8,6 +8,7 @@ from typing import Any, Callable, List, NamedTuple, Tuple, Optional
 from collections import deque
 from functools import partial
 import bisect
+import ctypes
 import enum
 import numpy as np
 import os
@@ -99,7 +100,8 @@ class FileChunks:
     exactly the C layer's range_offsets / range_sizes arrays - they pass through with no per-range
     object, which matters at a few hundred thousand tensors per model."""
 
-    def __init__(self, id: int, path: str, offsets: List[int], sizes: List[int]) -> None:
+    def __init__(self, id: int, path: str, offsets: List[int], sizes: List[int],
+                 dst_overrides: Optional[List[Optional[int]]] = None) -> None:
         if len(offsets) != len(sizes):
             raise ValueError(
                 f"offsets ({len(offsets)}) and sizes ({len(sizes)}) must be parallel"
@@ -108,6 +110,12 @@ class FileChunks:
         self.path = path
         self.offsets = offsets
         self.sizes = sizes
+
+        # [S3-GIANT-SPLIT] Optional per-range absolute destinations. None = land in a ring
+        # slot as before; an integer = that exact host address (a pre-allocated final
+        # buffer segment), bypassing the ring entirely. The C layer takes absolute
+        # addresses per range, so an override only swaps the landing zone.
+        self.dst_overrides = dst_overrides if dst_overrides is not None else [None] * len(sizes)
 
     @staticmethod
     def contiguous(id: int, path: str, offset: int, sizes: List[int]) -> "FileChunks":
@@ -121,6 +129,10 @@ class FileChunks:
 
     def total_size(self) -> int:
         return sum(self.sizes)
+
+    def ring_binary_size(self) -> int:
+        """Bytes this FileChunks occupies in the ring: overridden ranges land elsewhere."""
+        return sum(s for s, o in zip(self.sizes, self.dst_overrides) if o is None)
 
     def max_chunk_size(self) -> int:
         return max(self.sizes)
@@ -355,7 +367,12 @@ class FilesRequestsIteratorWithBuffer:
         limit = base + self._slot_size
 
         for file_chunks in request.files:
-            for offset, size in zip(file_chunks.offsets, file_chunks.sizes):
+            for offset, size, override in zip(file_chunks.offsets, file_chunks.sizes, file_chunks.dst_overrides):
+                # [S3-GIANT-SPLIT] an overridden range already has its absolute destination;
+                # it consumes no slot space and needs no alignment (object storage, not O_DIRECT).
+                if override is not None:
+                    dsts.append(override)
+                    continue
                 if aligned:
                     # 0 when they already line up, which is the usual case after the first range of a
                     # file.
@@ -488,10 +505,15 @@ class FilesRequestsIteratorWithBuffer:
         file_id, global_range_index = self.files_requests_iterator.get_global_file_and_range(
             request, local_file_index, local_range_index
         )
+        size = request.files[local_file_index].sizes[local_range_index]
+        # [S3-GIANT-SPLIT] overridden ranges are served from their external buffer directly.
+        override = request.files[local_file_index].dst_overrides[local_range_index]
+        if override is not None:
+            arr = (ctypes.c_uint8 * size).from_address(override)
+            return file_id, global_range_index, np.ctypeslib.as_array(arr)
         slot = self._pool.slot(request.buffer_index)
         start = (request.range_dsts[request.flat_index(local_file_index, local_range_index)]
                  - slot.address)
-        size = request.files[local_file_index].sizes[local_range_index]
         return file_id, global_range_index, slot.memory[start: start + size]
 
     def next_request(self) -> Optional[FilesRequest]:
@@ -659,7 +681,8 @@ class FilesRequestsIterator:
             self.file_to_assigned_ranges[file_chunks.id] += len(file_chunks.sizes)
             # WHAT THE PACKER ALREADY DECIDED, not a second walk of the same ranges. The two are
             # one layout, and recomputing it here made them two things that had to agree.
-            current_request_memory_size = file_chunks_iterator.cursor_after
+            # [S3-GIANT-SPLIT] budget only what lands in the ring.
+            current_request_memory_size += file_chunks.ring_binary_size()
 
         if len(files_request.files) == 0:
             files_request = None
@@ -676,6 +699,7 @@ class FileChunksIterator:
         self.path = file_chunks.path
         self.offsets = file_chunks.offsets
         self.sizes = file_chunks.sizes
+        self.dst_overrides = file_chunks.dst_overrides
         self.next_index = 0
         # Nothing has been handed out yet, so no request has a cursor from this file.
         self.cursor_after = 0
@@ -703,6 +727,10 @@ class FileChunksIterator:
         limit = cursor + size
         stop_at = len(self.sizes) if max_ranges is None else min(len(self.sizes), start + max_ranges)
         while end < stop_at:
+            # [S3-GIANT-SPLIT] overridden ranges cost no ring budget: they do not land in a slot.
+            if self.dst_overrides[end] is not None:
+                end += 1
+                continue
             at, after = advance(cursor, self.sizes[end], alignment)
             if at + self.sizes[end] > limit:
                 break
@@ -711,7 +739,8 @@ class FileChunksIterator:
         self.next_index = end
         # VALID UNTIL THE NEXT CALL, like next_index: both describe the hand-out just made.
         self.cursor_after = cursor
-        return FileChunks(self.id, self.path, self.offsets[start:end], self.sizes[start:end])
+        return FileChunks(self.id, self.path, self.offsets[start:end], self.sizes[start:end],
+                          self.dst_overrides[start:end])
 
 def _largest_range(files_chunks: List[FileChunks]) -> int:
     """The largest single range across all the files, or 0 when there is none.
@@ -720,7 +749,15 @@ def _largest_range(files_chunks: List[FileChunks]) -> int:
     and the file list itself may be empty (stream_files([])). This is the buffer's lower bound - a
     request must be able to hold at least one range, or next_request would return an empty request,
     which the caller reads as end of stream."""
-    return max((max(file_chunks.sizes, default=0) for file_chunks in files_chunks), default=0)
+    # [S3-GIANT-SPLIT] overridden ranges never occupy a ring buffer, so they cannot raise
+    # the floor either: the ring only has to hold what actually lands in it.
+    return max(
+        (
+            max((s for s, o in zip(fc.sizes, fc.dst_overrides) if o is None), default=0)
+            for fc in files_chunks
+        ),
+        default=0,
+    )
 
 
 def _ring_sizing(
