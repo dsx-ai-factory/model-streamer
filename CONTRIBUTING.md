@@ -316,7 +316,7 @@ own matrix. Each invocation runs
 `make ci-build-cpp` and `make ci-build-python` inside the selected devcontainer, using the same
 native build command and packaging target as the existing full build. Both
 commands take `COMPONENT` and `ARCH`; `make ci-build` runs them in order locally.
-Each native job then runs
+Each Linux job then runs
 `make ci-test-cpp COMPONENT=... ARCH=<architecture>` before uploading its wheel. The test
 command uses the same architecture and backend defines as the preceding build,
 allowing Bazel to reuse compatible compiled outputs on that runner.
@@ -326,6 +326,20 @@ outside those three trees, including common, POSIX I/O, and utility tests.
 The core job on each architecture also runs `make ci-test-python`, installing only
 its core wheel and Python test dependencies before running unit and distributed
 tests. Python feedback therefore does not wait for the cloud backend builds.
+
+PRs and release tags also call `build-windows.yml`. Native Windows x64 and
+ARM64 runners build the core DLL with MSVC, install the resulting
+`py3-none-win_amd64` or `py3-none-win_arm64` wheel, and stream a local
+SafeTensors file before uploading it. These jobs do not use the devcontainer.
+To reproduce a Windows wheel build, use CMake, Visual Studio's C++ tools, and
+a matching Python interpreter (`-A ARM64` for ARM64):
+
+```powershell
+cmake -S cpp/windows -B build -A x64
+cmake --build build --config Release
+cmake --install build --config Release --prefix "$PWD/build/package"
+python -m pip wheel --no-deps .\build\package -w .\dist
+```
 
 After both component build matrices succeed, two integration jobs download their
 matching wheels and run `make ci-test-integration` on native AMD64 and ARM64
@@ -339,13 +353,13 @@ The same tests still run for all four strategies. Each integration job still bui
 the two C++ strategy test targets and the Azure testing variant. `make test` remains
 the full sequential local entry point and builds from source as before.
 
-The build jobs upload eight intermediate `ci-packages-<component>-<arch>`
+The build jobs upload ten intermediate `ci-packages-<component>-<platform or arch>`
 artifacts, retained for seven days for use by later CI jobs. The **Assemble packages**
-job runs alongside integration tests after both architectures finish building.
+job runs alongside Linux integration tests after all wheel jobs succeed.
 It calls the reusable `assemble-bundle.yml` workflow to create one final download,
 `release-bundle-pr-<run>-<attempt>`, with the same layout as the release bundle:
-eight wheels under `wheels/`, two complete C++ SDK
-archives under `cpp/`, and `SHA256SUMS`. SDK archives contain the libraries,
+ten wheels under `wheels/`, two Linux C++ SDK archives under `cpp/`,
+the corresponding-source archive under `sources/`, and `SHA256SUMS`. SDK archives contain the libraries,
 public headers, license, and third-party notices. The bundler checks completeness,
 ELF architectures, matching headers/licenses, and checksums before upload.
 PR versions use `0.0.0+dev.<commit>`; release publication still requires `X.Y.Z`.
@@ -363,14 +377,14 @@ then passes its bundle artifact ID to the approval-gated publication job.
 The shared workflow downloads components, tests the packaging code, assembles
 and verifies the bundle, and uploads it. Callers select the version, artifact
 name, final-bundle retention, and development-version opt-in.
-Each build job also uploads an intermediate `ci-cpp-<component>-<arch>`
+Each Linux build job also uploads an intermediate `ci-cpp-<component>-<arch>`
 artifact containing its shared library under `lib/` and the repository license.
 All C++ artifacts include public C/C++ headers under
 `include/streamer/`. Backend artifacts contain their plugin library; use them
 alongside the core library for the same architecture. Libraries are copied out
 of the container before it stops so the downloads contain real files rather
 than Bazel symlinks. The `Test, Build & Push` required check succeeds
-only when all eight builds (including their C++ and Python tests), integration
+only when all ten builds (including their platform tests), Linux integration
 tests on both architectures, package assembly, and any triggered image builds
 succeed. Each architecture's component jobs can start as soon as its own image is
 ready, without waiting for the other image builder.

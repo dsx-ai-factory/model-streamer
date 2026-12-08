@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 chinazhangchao
 # SPDX-License-Identifier: Apache-2.0
 
 """Build the corresponding-source archive that accompanies a release.
@@ -176,8 +177,8 @@ def check_registry(entries, module_file):
                                       f"{module_file.name} does not depend on that version")
         require(entry["files"], f"{module}: the registry entry lists no file")
         for item in entry["files"]:
-            parts = Path(item["path"]).parts
-            require(parts and ".." not in parts and not Path(item["path"]).is_absolute(),
+            path = Path(item["path"])
+            require(path.parts and ".." not in path.parts and not path.anchor,
                     f"Invalid registry file path: {item['path']}")
     return entries
 

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 chinazhangchao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -9,7 +10,8 @@ from collections import Counter
 import torch
 import glob
 import os
-import fcntl
+if os.name != "nt":
+    import fcntl
 import shutil
 import logging
 import humanize
@@ -112,6 +114,8 @@ class ObjectStorageModel:
         dst: str,
         s3_credentials: Optional[S3Credentials] = None,
     ) -> None:
+        if os.name == "nt":
+            raise NotImplementedError("ObjectStorageModel is not supported on Windows; use a local model")
         if not (is_s3_path(model_path) or is_gs_path(model_path) or is_azure_path(model_path)):
             raise ValueError(
                 f"model_path {model_path!r} is not a supported object storage path "

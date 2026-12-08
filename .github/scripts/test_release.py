@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 chinazhangchao
 # SPDX-License-Identifier: Apache-2.0
 
 """Exercise release asset packaging, verification, and tag validation locally."""
@@ -59,8 +60,11 @@ class ReleaseBundleTests(unittest.TestCase):
                         "runai_model_streamer_gcs", "runai_model_streamer_azure"):
             directory = self.root / "packages" / package / "dist"
             directory.mkdir(parents=True)
-            for arch in ("x86_64", "aarch64"):
-                path = directory / f"{package}-{VERSION}-py3-none-manylinux_2_28_{arch}.whl"
+            platforms = ["manylinux_2_28_x86_64", "manylinux_2_28_aarch64"]
+            if package == "runai_model_streamer":
+                platforms.extend(["win_amd64", "win_arm64"])
+            for platform in platforms:
+                path = directory / f"{package}-{VERSION}-py3-none-{platform}.whl"
                 path.write_bytes(b"fixture wheel content")
                 self.paths.append(path)
         self.notices = self.root / "cpp" / "NOTICE"
@@ -109,10 +113,10 @@ class ReleaseBundleTests(unittest.TestCase):
 
     def test_complete_bundle_and_checksums(self):
         self.collect_ok()
-        self.assertEqual(len(list((self.bundle / "wheels").glob("*.whl"))), 8)
+        self.assertEqual(len(list((self.bundle / "wheels").glob("*.whl"))), 10)
         self.assertEqual(len(list((self.bundle / "cpp").glob("*.tar.gz"))), 2)
         self.assertEqual(len(list((self.bundle / "sources").glob("*.tar.gz"))), 1)
-        self.assertEqual(len((self.bundle / "SHA256SUMS").read_text().splitlines()), 11)
+        self.assertEqual(len((self.bundle / "SHA256SUMS").read_text().splitlines()), 13)
         verified = self.verify()
         self.assertEqual(verified.returncode, 0, verified.stderr)
         for path in self.paths:
@@ -227,6 +231,17 @@ class ReleaseBundleTests(unittest.TestCase):
         path = self.paths[0]
         path.rename(path.with_name(path.name.replace(VERSION, "0.17.1")))
         self.assertNotEqual(self.collect().returncode, 0)
+
+    def test_windows_core_wheels_are_required(self):
+        for platform in ("win_amd64", "win_arm64"):
+            with self.subTest(platform=platform):
+                path = next(p for p in self.paths if p.name.endswith(f"-{platform}.whl"))
+                wrong = path.with_name(path.name.replace("streamer-", "streamer_s3-"))
+                path.rename(wrong)
+                result = self.collect()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"Expected one runai_model_streamer wheel for {platform}", result.stderr)
+                wrong.rename(path)
 
     def test_duplicate_platform_wheel_rejected(self):
         path = self.paths[0]

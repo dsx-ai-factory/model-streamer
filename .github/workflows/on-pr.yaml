@@ -162,6 +162,12 @@ jobs:
       devcontainer_image: ${{ needs.devcontainer_arm64.outputs.image || needs.setup.outputs.baseline_image }}
       devcontainer_artifact: ${{ needs.devcontainer_arm64.outputs.artifact }}
 
+  build_windows:
+    needs: setup
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      package_version: ${{ needs.setup.outputs.package_version }}
+
   lint:
     name: Python parses
     runs-on: ubuntu-24.04
@@ -243,8 +249,8 @@ jobs:
 
   packages:
     name: Assemble packages
-    needs: [setup, build_x86, build_arm]
-    if: ${{ !cancelled() && needs.build_x86.result == 'success' && needs.build_arm.result == 'success' }}
+    needs: [setup, build_x86, build_arm, build_windows]
+    if: ${{ !cancelled() && needs.build_x86.result == 'success' && needs.build_arm.result == 'success' && needs.build_windows.result == 'success' }}
     uses: ./.github/workflows/assemble-bundle.yml
     with:
       package_version: ${{ needs.setup.outputs.package_version }}
@@ -255,7 +261,7 @@ jobs:
   lifecycle-install-tests:
     name: Test, Build & Push
     if: always()
-    needs: [setup, devcontainer_amd64, devcontainer_arm64, build_x86, build_arm, lint, tests, packages]
+    needs: [setup, devcontainer_amd64, devcontainer_arm64, build_x86, build_arm, build_windows, lint, tests, packages]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -263,6 +269,7 @@ jobs:
       env:
         X86_RESULT: ${{ needs.build_x86.result }}
         ARM_RESULT: ${{ needs.build_arm.result }}
+        WINDOWS_RESULT: ${{ needs.build_windows.result }}
         LINT_RESULT: ${{ needs.lint.result }}
         TEST_RESULT: ${{ needs.tests.result }}
         PACKAGES_RESULT: ${{ needs.packages.result }}
@@ -272,6 +279,7 @@ jobs:
       run: |
         test "$X86_RESULT" = success
         test "$ARM_RESULT" = success
+        test "$WINDOWS_RESULT" = success
         test "$LINT_RESULT" = success
         test "$TEST_RESULT" = success
         test "$PACKAGES_RESULT" = success

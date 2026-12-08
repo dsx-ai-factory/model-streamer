@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 chinazhangchao
 # SPDX-License-Identifier: Apache-2.0
 
 import os
@@ -6,7 +7,7 @@ import ctypes
 import enum
 
 DEFAULT_STREAMER_LIBRARY = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "lib/libstreamer.so"
+    os.path.dirname(os.path.abspath(__file__)), "lib", "streamer.dll" if os.name == "nt" else "libstreamer.so"
 )
 STREAMER_LIBRARY = os.environ.get("STREAMER_LIBRARY", DEFAULT_STREAMER_LIBRARY)
 

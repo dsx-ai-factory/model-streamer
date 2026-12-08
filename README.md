@@ -79,6 +79,16 @@ Install the package
 pip install runai-model-streamer
 ```
 
+The Windows x64 and ARM64 core wheels stream local files into host memory.
+Cloud storage plugins, Linux I/O engines, and direct reads into GPU memory
+are not included. On Windows ARM64, install native CPU PyTorch first, using
+a supported ARM64 Python (CI uses 3.13):
+
+```powershell
+python -m pip install "torch>=2,<3" --index-url https://download.pytorch.org/whl/cpu
+python -m pip install runai-model-streamer
+```
+
 And stream tensors on available GPU device
 ```python
 from runai_model_streamer import SafetensorsStreamer
@@ -216,24 +226,25 @@ git push origin refs/tags/0.17.2
 
 The tag push triggers **RunAI Model Streamer Library - Release**. It validates
 the tag, selects `devcontainer:release-0.17`, and resolves that image to a digest
-shared by all jobs. CI builds all four packages for x86_64 and aarch64 and runs
-the existing x86_64 C++, Python, integration, and filesystem-strategy tests.
+shared by the Linux jobs. CI builds and tests all four packages on Linux x86_64
+and aarch64. Native Windows x64 and ARM64 jobs build the core wheel and test
+local streaming from the installed package.
 There is no fallback to master's devcontainer. Ensure the branch image matches
 the tagged source's build requirements, especially when tagging an older commit.
 
 After every build and test succeeds, CI calls the reusable `assemble-bundle.yml`
-workflow, also used for PR bundles. It collects one wheel for each package and
-architecture at the tagged version, plus the C++ component artifacts from the
-same run. It packages one C++ SDK per architecture, checking the ELF architecture
-and matching public headers and licenses across all components. The eight wheels,
-two SDK archives, and combined `SHA256SUMS` are saved in a workflow artifact
+workflow, also used for PR bundles. It collects the ten wheels at the tagged
+version plus the Linux C++ component artifacts from the same run. It packages
+one C++ SDK per Linux architecture, checking the ELF architecture and matching
+public headers and licenses across all components. The ten wheels, two SDK
+archives, corresponding-source archive, and combined `SHA256SUMS` are saved in a workflow artifact
 retained for 30 days. Review the version, commit, image digest, and checksums in
 the job summaries, then approve the **pypi** deployment in the Actions run.
 Rejection prevents publication.
 
-After approval, CI checks that the saved bundle contains all ten assets and that
+After approval, CI checks that the saved bundle contains all thirteen assets and that
 every checksum matches. It publishes those exact wheels to the existing PyPI
-projects and attaches the same eight wheels, both C++ SDK archives, and
+projects and attaches the same ten wheels, both Linux C++ SDK archives, the source archive, and
 `SHA256SUMS` to the GitHub release. Publication does not rebuild anything.
 The existing publishing actions handle the uploads:
 `pypa/gh-action-pypi-publish` for PyPI and `softprops/action-gh-release` for GitHub.

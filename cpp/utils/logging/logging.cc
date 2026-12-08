@@ -1,16 +1,23 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 chinazhangchao
  * SPDX-License-Identifier: Apache-2.0
  */
 
 #include "utils/logging/logging.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#undef ERROR
+#else
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 #include <chrono>
 #include <iomanip>
 #include <algorithm>
 #include <cstring>
+#include <sstream>
 #include <system_error>
 #include <vector>
 
@@ -52,7 +59,7 @@ static FILE * __init_file()
             if (_f != nullptr)
             {
                 // set file to be line bufferred
-                setlinebuf(_f);
+                setvbuf(_f, nullptr, _IOLBF, BUFSIZ);
             }
         }
 
@@ -115,15 +122,21 @@ Message::Message(
             int line) :
     _level(level),
     _color(color),
-    _errno(errno),
+    _saved_errno(errno),
     _fatal(fatal),
     _log_errno(log_errno),
     _raw(),
     _stream(_raw, sizeof(_raw))
 {
     // Log time
+#ifdef _WIN32
+    const auto pid = GetCurrentProcessId(), tid = GetCurrentThreadId();
+#else
+    const auto pid = ::getpid();
+    const auto tid = ::syscall(SYS_gettid);
+#endif
     _stream << std::left << "[" << current_time() << "] [" << std::setw(7) << level_str << "] " <<
-        "[" << ::getpid() << " " << ::syscall(SYS_gettid) << "] ";
+        "[" << pid << " " << tid << "] ";
 
     static constexpr auto MINIMUM_WIDTH = 100l;
     _stream << "[" << file << ":" << std::right << std::setw(3) << line << " @ " <<
@@ -134,7 +147,7 @@ Message::~Message() noexcept(false)
 {
     if (_log_errno)
     {
-        _stream << ": " << ::strerror(_errno) << " [" << _errno << "]";
+        _stream << ": " << ::strerror(_saved_errno) << " [" << _saved_errno << "]";
     }
 
     _stream << "\n";
@@ -169,13 +182,13 @@ Message::~Message() noexcept(false)
     }
 
     // the above code may change errno so we want to restore it
-    errno = _errno;
+    errno = _saved_errno;
 
     if (_fatal)
     {
         if (_log_errno)
         {
-            throw std::system_error(_errno, std::generic_category());
+            throw std::system_error(_saved_errno, std::generic_category());
         }
         else
         {
@@ -193,14 +206,18 @@ std::string Message::current_time()
     std::tm result{};
 
     // Convert time to local time
-    const auto tm = ::localtime_r(&t, &result);
-    if (tm == nullptr)
+#ifdef _WIN32
+    const bool valid = ::localtime_s(&result, &t) == 0;
+#else
+    const bool valid = ::localtime_r(&t, &result) != nullptr;
+#endif
+    if (!valid)
     {
         s << "[ERROR - Invalid time]";
     }
     else
     {
-        s << std::put_time(tm, "%Y-%m-%d %H:%M:%S");
+        s << std::put_time(&result, "%Y-%m-%d %H:%M:%S");
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
         s << "." << std::setfill('0') << std::setw(3) << ms.count();
     }
