@@ -12,11 +12,13 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cwctype>
 #include <filesystem>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -154,6 +156,44 @@ struct Streamer
     std::unique_ptr<TP_WORK, decltype(&CloseThreadpoolWork)> work{nullptr, CloseThreadpoolWork};
 };
 
+bool matches_bracket(std::wstring_view pattern, size_t & token, wchar_t ch)
+{
+    size_t i = token + 1;
+    const bool negate = i < pattern.size() && (pattern[i] == L'!' || pattern[i] == L'^');
+    i += negate;
+    const size_t first = i; // A leading ']' is a member of the set.
+    bool found = false;
+    while (i < pattern.size() && (i == first || pattern[i] != L']'))
+    {
+        if (pattern.substr(i, 2) == L"[:")
+        {
+            std::string name;
+            size_t end = i + 2;
+            while (end < pattern.size() && pattern[end] >= L'a' && pattern[end] <= L'z')
+                name.push_back(static_cast<char>(pattern[end++]));
+            if (pattern.substr(end, 2) == L":]")
+            {
+                const auto type = std::wctype(name.c_str());
+                if (!type) return false;
+                found |= std::iswctype(ch, type) != 0;
+                i = end + 2;
+                continue;
+            }
+        }
+        const auto low = pattern[i++];
+        auto high = low;
+        if (i + 1 < pattern.size() && pattern[i] == L'-' && pattern[i + 1] != L']')
+        {
+            high = pattern[i + 1];
+            i += 2;
+        }
+        found |= low <= ch && ch <= high;
+    }
+    if (i == pattern.size()) return ch == L'[';
+    token = i;
+    return found != negate;
+}
+
 // Match the entire path, including separators, as fnmatch(..., 0) does for the Linux reader.
 bool matches(std::wstring_view path, std::wstring_view pattern)
 {
@@ -168,29 +208,7 @@ bool matches(std::wstring_view path, std::wstring_view pattern)
         }
         bool match = token < pattern.size() && (pattern[token] == L'?' || pattern[token] == path[pos]);
         if (token < pattern.size() && pattern[token] == L'[')
-        {
-            size_t i = token + 1;
-            const bool negate = i < pattern.size() && (pattern[i] == L'!' || pattern[i] == L'^');
-            i += negate;
-            const size_t end = pattern.find(L']', i + 1);
-            if (end != pattern.npos)
-            {
-                bool found = false;
-                while (i < end)
-                {
-                    const auto first = pattern[i++];
-                    auto last = first;
-                    if (i + 1 < end && pattern[i] == L'-')
-                    {
-                        last = pattern[i + 1];
-                        i += 2;
-                    }
-                    found |= first <= path[pos] && path[pos] <= last;
-                }
-                match = found != negate;
-                token = end;
-            }
-        }
+            match = matches_bracket(pattern, token, path[pos]);
         if (match) { ++token; ++pos; }
         else if (after_star != pattern.npos) { token = after_star; pos = ++retry; }
         else return false;
@@ -204,7 +222,7 @@ std::vector<std::wstring> patterns(const char ** values, unsigned count)
     for (unsigned i = 0; i < count; ++i)
     {
         if (!values || !values[i]) throw common::Exception(Code::InvalidParameterError);
-        result.push_back(fs::u8path(values[i]).native());
+        result.push_back(fs::u8path(values[i]).generic_wstring());
     }
     return result;
 }
@@ -342,9 +360,13 @@ int runai_file_streamer_list_files(void * streamer, const char * prefix, int rec
         const auto allowed = patterns(allow, nallow), ignored = patterns(ignore, nignore);
         auto visit = [&](const fs::directory_entry & entry) {
             if (!entry.is_regular_file()) return;
-            auto match = [&](const auto & p) { return matches(entry.path().native(), p); };
-            if ((!allowed.empty() && std::none_of(allowed.begin(), allowed.end(), match))
-                || std::any_of(ignored.begin(), ignored.end(), match)) return;
+            if (!allowed.empty() || !ignored.empty())
+            {
+                const auto path = entry.path().generic_wstring();
+                auto match = [&](const auto & p) { return matches(path, p); };
+                if ((!allowed.empty() && std::none_of(allowed.begin(), allowed.end(), match))
+                    || std::any_of(ignored.begin(), ignored.end(), match)) return;
+            }
             callback(entry.path().u8string().c_str(), entry.file_size(), data);
         };
         const auto root = fs::u8path(prefix);

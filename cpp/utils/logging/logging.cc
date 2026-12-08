@@ -57,8 +57,12 @@ static FILE * __init_file()
         {
             if (_f != nullptr)
             {
-                // set file to be line bufferred
+#ifdef _WIN32
+                // MSVC treats _IOLBF as full buffering.
+                setvbuf(_f, nullptr, _IONBF, 0);
+#else
                 setvbuf(_f, nullptr, _IOLBF, BUFSIZ);
+#endif
             }
         }
 

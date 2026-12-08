@@ -125,12 +125,11 @@ RUNAI_STREAMER_API int runai_file_streamer_set_fs_strategy(
 //   - FinishedError is teardown, which the lifetime rule above already covers.
 //
 // RESPONSE COUNT - a submission owes exactly sum(num_ranges) responses, one per range:
-//   - a ZERO-SIZED range still gets its own response (it is completed immediately, without reaching
-//     storage), so it must be counted like any other;
+//   - a ZERO-SIZED range reads no bytes but still gets its own response. If a local file cannot be
+//     opened, its zero-sized ranges report FileAccessError just like its nonempty ranges;
 //   - a file with num_ranges[f] == 0 contributes no responses, and is otherwise accepted.
-// Size the response loop by that sum. runai_file_streamer_response blocks indefinitely at timeout_ms = 0, so a
-// caller that skips zero-sized ranges when counting waits for a response that has already been
-// delivered. A submission with sum(num_ranges) == 0 owes nothing and completes immediately.
+// Drain that many responses, including those for zero-sized ranges. A submission with
+// sum(num_ranges) == 0 owes nothing and completes immediately.
 //
 // DEVICE - one per submission, so every destination in it lives on the same device. A load that
 // scatters across several GPUs is sent as several submissions, which run together and are drained by
