@@ -382,22 +382,6 @@ python3 .github/scripts/release_bundle.py verify \
   --version 0.0.0+dev.abc1234 --allow-development-version --bundle release-bundle
 ```
 
-## Release Notes
-
-Write the notes in the GitHub release body. They answer one question for someone who runs Model Streamer: what changed, and what do I have to do? They are not a commit log.
-
-- **Gather from the candidate, not `master`.** List the range with `git log --no-merges <previous>..<candidate>` and map each commit to its PR. Check every variable, default, and API with `git grep -n <name> <candidate>`. Take defaults from the code and `docs/src/env-vars.md`, not from PR text.
-- **Credit backports to the original.** Link the backport PR, add `from #N`, and credit the author of the original change.
-- **Say which API a change reaches:** Python API, C API, or both.
-- **Check the wheel tag.** Read it from `PLATFORM` in the `py/*/Makefile` files. A changed `manylinux` tag is an Upgrade Note.
-- **Order by what matters most:** the headline first, then by effect on the reader. A patch release leads with what stopped working. Upgrade Notes come before the feature lists.
-- **Use these sections, in order, and omit empty ones:** introduction, Summary, Baseline, Upgrade Notes, Features & Improvements, Bug Fixes, Testing & CI, Documentation, Known Issues, Contributors, Full Changelog. Known Issues says none were recorded when that is the case.
-- **Write each Upgrade Note with an action:** state what changes and who is affected, then a `> **Migrate:**` quote. Cover every changed default, environment variable, C API signature, and wheel tag.
-- **Give Known Issues only for defects in a supported setup.** Take them from open issues. Give a workaround only after tracing it through the code at the candidate.
-- **Use the product terms:** write *Model Streamer*, keep `runai-model-streamer`, `runai_model_streamer`, and `RUNAI_STREAMER_*` unchanged, and write in the past tense without marketing words. Give numbers with their unit and what they were measured on, and link the PR that holds the data.
-- **Write links in full.** `#123` and `@name` do not link in every place the text appears: use `[#123](https://github.com/dsx-ai-factory/model-streamer/pull/123)`. Link documents at the tag (`blob/X.Y.Z/...`) when the page must match the release.
-- **After publishing,** compare the wheel filenames of the four packages on PyPI and the release assets with the notes, and fix any mismatch in the release body.
-
 ## Getting Help
 Need support or have a question? We're here to help:
 - Report issues or ask questions by [opening an issue on GitHub](https://github.com/dsx-ai-factory/model-streamer/issues/new/choose) and choosing the matching form.

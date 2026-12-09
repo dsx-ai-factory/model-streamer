@@ -194,6 +194,8 @@ Release tags use `X.Y.Z` without a `v` prefix or prerelease suffix. For example,
 record a source branch, so CI checks ancestry against the matching release
 branch. The tagged commit must already contain the release workflow and scripts.
 
+Write the release notes in the GitHub release body. Follow [Writing release notes](docs/writing-release-notes.md).
+
 Before the first release, configure **Settings → Environments → pypi** with
 required reviewers. Manage the approver list in those settings and disable
 administrator bypass to require approval for every publication. The publishing
