@@ -108,7 +108,7 @@ one target:
 (cd cpp && bazel test "--config=$(uname -m)" //streamer/impl/streamer:streamer_test --test_output=errors)
 ```
 
-Use `bazel query 'tests(//...)'` to list all targets. Every target in the core run should pass.
+Use `(cd cpp && bazel query 'tests(//...)')` to list all targets. Every target in the core run should pass.
 
 ## 4. Stream a real file on CPU
 
@@ -117,7 +117,7 @@ and point the Python package at it:
 
 ```bash
 make -C cpp build_streamer
-pip3 install -e py/runai_model_streamer
+pip3 install -e py/runai_model_streamer safetensors
 export STREAMER_LIBRARY=$PWD/cpp/bazel-bin/streamer/libstreamer.so
 ```
 
@@ -322,7 +322,7 @@ the real device copy but not the packaged test suite.
 - **`absolute path inclusion(s) found` when compiling:** bazel cached a toolchain generated for an older compiler
   in the `ms-bazel-cache` volume. Run `bazel clean --expunge` in `cpp/`, or use a new volume name.
 - **`Prebuilt GCS SDK build input ... changed. Rebuild the devcontainer.`:** the `latest` image was built from a
-  different commit than your checkout. Rebase on `upstream/master`, or use an image tag built from your commit.
+  different commit than your checkout. Rebuild the devcontainer from your checkout with Option B.
 - **Bazel runs out of memory:** raise Docker's memory limit, or add `--jobs=4` to the bazel command.
 - **Edits on the host do not show up in the container:** the repository must be bind-mounted at the workspace
   folder. The devcontainer does this by default.
