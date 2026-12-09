@@ -38,8 +38,13 @@ suite_prepare() {
 
 suite_run() {
     run_unittest basic 15 tests/gpu/suites/object_storage/test_object_storage.py
+    # RUNAI_STREAMER_S3_ZERO_COPY defaults on (recv_buffer, #352): "basic" above already streams into real CUDA
+    # pinned memory through it. Run again forced off, so the legacy response-stream fallback is also proven on
+    # real GPU hardware, not only by the CPU-only tests/s3 suite.
+    RUNAI_STREAMER_S3_ZERO_COPY=0 run_unittest legacy_copy 15 tests/gpu/suites/object_storage/test_object_storage.py
 }
 
 suite_expect() {
     echo "results-basic-rank0.json"
+    echo "results-legacy_copy-rank0.json"
 }
