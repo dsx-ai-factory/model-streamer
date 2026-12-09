@@ -405,6 +405,7 @@ def _stream_to_file_in_subprocess(url, out_path, zero_copy):
     result = subprocess.run([sys.executable, "-c", script], cwd=os.path.dirname(out_path),
                              env=env, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, "zero_copy=%s subprocess failed:\n%s" % (zero_copy, result.stderr)
+    return result.stderr
 
 
 class TestS3ZeroCopy(unittest.TestCase):
@@ -424,10 +425,13 @@ class TestS3ZeroCopy(unittest.TestCase):
         self.server.upload_file(os.getenv("AWS_BUCKET"), "zero-copy", source_path)
         url = f"s3://{os.getenv('AWS_BUCKET')}/zero-copy/model.safetensors"
 
+        disabled_log = "S3 zero-copy downloads disabled (RUNAI_STREAMER_S3_ZERO_COPY=0)"
         copy_path = os.path.join(self.temp_dir, "copy.safetensors")
         zero_copy_path = os.path.join(self.temp_dir, "zero_copy.safetensors")
-        _stream_to_file_in_subprocess(url, copy_path, zero_copy=False)
-        _stream_to_file_in_subprocess(url, zero_copy_path, zero_copy=True)
+        copy_stderr = _stream_to_file_in_subprocess(url, copy_path, zero_copy=False)
+        zero_copy_stderr = _stream_to_file_in_subprocess(url, zero_copy_path, zero_copy=True)
+        self.assertIn(disabled_log, copy_stderr, "legacy-copy subprocess did not log taking that path")
+        self.assertNotIn(disabled_log, zero_copy_stderr, "zero-copy subprocess unexpectedly took the legacy path")
 
         def _load(path):
             tensors = {}

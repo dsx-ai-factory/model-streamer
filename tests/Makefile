@@ -72,14 +72,16 @@ s3:
 	WEED_PID=$$!; \
 	echo "weed PID is $$WEED_PID"; \
 	S3_ENV="RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0 AWS_BUCKET=${S3_TEST_BUCKET} AWS_ENDPOINT_URL=http://127.0.0.2:${S3_TEST_API_PORT} AWS_ACCESS_KEY_ID=${S3_TEST_ACCESS_KEY} AWS_SECRET_ACCESS_KEY=${S3_TEST_SECRET_KEY} WEED_PID=$$WEED_PID"; \
+	set +e; \
 	echo "Running s3/ against SeaweedFS with RUNAI_STREAMER_S3_ZERO_COPY left at its default (recv_buffer on, #352)"; \
 	( eval "$$S3_ENV pytest s3/" ) & \
 	PYTEST_PID=$$!; \
-	wait $$PYTEST_PID; \
+	wait $$PYTEST_PID; RC_DEFAULT=$$?; \
 	echo "Running s3/ against SeaweedFS with RUNAI_STREAMER_S3_ZERO_COPY=0 (legacy copy path, #352)"; \
 	( eval "$$S3_ENV RUNAI_STREAMER_S3_ZERO_COPY=0 pytest s3/" ) & \
 	PYTEST_PID=$$!; \
-	wait $$PYTEST_PID
+	wait $$PYTEST_PID; RC_LEGACY=$$?; \
+	[ $$RC_DEFAULT -eq 0 ] && [ $$RC_LEGACY -eq 0 ]
 
 gcs:
 	@echo "Starting Fake GCS Server on port ${FAKE_GCS_SERVER_API_PORT} with root directory ${FAKE_GCS_SERVER_ROOT}"; \
