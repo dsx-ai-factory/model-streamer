@@ -62,6 +62,10 @@ struct Streamer
     explicit Streamer(Config config, Environment environment = {});
     ~Streamer();
 
+    // Load Config from environment variables under the same lock that guards SI_streamingChunkSize
+    // export, so parallel streamer starts do not race getenv() against setenv().
+    static Config load_config();
+
     // Set the streamer's object-storage credentials 
     // Set-once and thread-safe
     common::ResponseCode set_credentials(const common::s3::Credentials & credentials);
@@ -184,6 +188,18 @@ struct Streamer
 
  private:
     std::shared_ptr<const Config> _config;
+
+    // Tracks active Streamer lifetime for SI_streamingChunkSize export. Declared BEFORE _s3 and
+    // _pools so it is constructed before any worker pool starts and destroyed only after all
+    // workers have joined and object-storage clients have shut down.
+    struct SiChunkEnvGuard
+    {
+        explicit SiChunkEnvGuard(size_t chunk_bytesize);
+        ~SiChunkEnvGuard();
+        SiChunkEnvGuard(const SiChunkEnvGuard &) = delete;
+        SiChunkEnvGuard & operator=(const SiChunkEnvGuard &) = delete;
+    };
+    SiChunkEnvGuard _si_chunk_env_guard;
 
     // Streamer-scoped object-storage credentials with their own (encapsulated) mutex. Set-once: the first
     // set wins; setting the same value again succeeds; a different value is rejected (CredentialsAlreadySet).

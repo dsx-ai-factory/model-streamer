@@ -13,10 +13,13 @@
 #include <fnmatch.h>
 
 #include <atomic>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
-#include <limits>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -24,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "utils/env/env.h"
 #include "utils/logging/logging.h"
 #include "utils/scope_guard/scope_guard.h"
 
@@ -41,11 +45,111 @@
 namespace runai::llm::streamer::impl
 {
 
-Streamer::Streamer() : Streamer(Config())
+namespace
+{
+
+constexpr const char * kSiStreamingChunkSizeEnv = "SI_streamingChunkSize";
+constexpr const char * kAzureCacheEnabledEnv = "RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED";
+constexpr size_t kSiStreamingChunkAlignment = 512;
+
+std::mutex g_si_chunk_env_mutex;
+size_t g_active_streamers = 0;
+std::string g_last_exported_si_chunk_size;
+
+// Export the streamer's object-storage chunk size as SI_streamingChunkSize for the Azure DACS
+// cache provider (libStorageDirect.so) before any worker pool starts, avoiding setenv/getenv
+// races with active streamer workers. Distinguishes streamer-exported values from user-supplied
+// overrides so sequential streamers (e.g. filesystem followed by Azure) can update the value.
+void export_si_streaming_chunk_size_locked(size_t chunk_bytesize)
+{
+    if (chunk_bytesize == 0)
+    {
+        return;
+    }
+
+    std::string enabled_val;
+    if (utils::try_getenv<std::string>(kAzureCacheEnabledEnv, enabled_val) && enabled_val == "0")
+    {
+        return;
+    }
+
+    if (chunk_bytesize > std::numeric_limits<uint32_t>::max() ||
+        chunk_bytesize % kSiStreamingChunkAlignment != 0)
+    {
+        LOG(WARNING) << "Skipping " << kSiStreamingChunkSizeEnv
+                     << " export for unsupported chunk size " << chunk_bytesize
+                     << " (must be a 512-byte-aligned uint32)";
+        return;
+    }
+
+    const char * existing = std::getenv(kSiStreamingChunkSizeEnv);
+    if (existing != nullptr && existing[0] != '\0' &&
+        (g_last_exported_si_chunk_size.empty() || g_last_exported_si_chunk_size != existing))
+    {
+        LOG(DEBUG) << "Preserving existing " << kSiStreamingChunkSizeEnv << "=" << existing;
+        return;
+    }
+
+    std::string val = std::to_string(chunk_bytesize);
+    if (existing != nullptr && val == existing)
+    {
+        return;
+    }
+
+    if (setenv(kSiStreamingChunkSizeEnv, val.c_str(), 1) == 0)
+    {
+        g_last_exported_si_chunk_size = std::move(val);
+        LOG(INFO) << "Exported " << kSiStreamingChunkSizeEnv << "=" << g_last_exported_si_chunk_size;
+    }
+    else
+    {
+        LOG(WARNING) << "Failed to export " << kSiStreamingChunkSizeEnv;
+    }
+}
+
+void on_streamer_start(size_t chunk_bytesize)
+{
+    const auto guard = std::unique_lock<std::mutex>(g_si_chunk_env_mutex);
+    if (g_active_streamers == 0)
+    {
+        export_si_streaming_chunk_size_locked(chunk_bytesize);
+    }
+    ++g_active_streamers;
+}
+
+void on_streamer_stop()
+{
+    const auto guard = std::unique_lock<std::mutex>(g_si_chunk_env_mutex);
+    if (g_active_streamers > 0)
+    {
+        --g_active_streamers;
+    }
+}
+
+} // namespace
+
+Streamer::SiChunkEnvGuard::SiChunkEnvGuard(size_t chunk_bytesize)
+{
+    on_streamer_start(chunk_bytesize);
+}
+
+Streamer::SiChunkEnvGuard::~SiChunkEnvGuard()
+{
+    on_streamer_stop();
+}
+
+Config Streamer::load_config()
+{
+    const auto guard = std::unique_lock<std::mutex>(g_si_chunk_env_mutex);
+    return Config();
+}
+
+Streamer::Streamer() : Streamer(load_config())
 {}
 
 Streamer::Streamer(Config config, Environment environment) :
     _config(std::make_shared<Config>(config)),
+    _si_chunk_env_guard(_config->s3_block_bytesize),
     _router(config.fs_strategy_candidates, std::move(environment)),
     // The LOOKUP, not a backend and not one type's factory: the device a submission names picks the
     // implementation, and nothing is loaded until a submission names one. CUDA is the only type

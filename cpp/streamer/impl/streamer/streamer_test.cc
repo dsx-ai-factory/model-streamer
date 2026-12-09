@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <map>
@@ -2180,6 +2181,180 @@ TEST(Device, Concurrent_Submissions_To_Different_Devices)
 
     // The host submission is untouched by the failures beside it.
     EXPECT_EQ(std::memcmp(buffers[0].data(), data.data(), data.size()), 0);
+}
+
+TEST(SiStreamingChunkSize, ExportsDefaultBeforeWorkersStart)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::UnsetEnv runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+
+    Streamer streamer;
+
+    const char * val = std::getenv("SI_streamingChunkSize");
+    ASSERT_NE(val, nullptr);
+    EXPECT_STREQ(val, "8388608");
+}
+
+TEST(SiStreamingChunkSize, ExportsConfiguredAndClampedChunkSize)
+{
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+
+    {
+        utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+        utils::temp::Env runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"), std::string("6291456"));
+
+        Streamer streamer;
+
+        const char * val = std::getenv("SI_streamingChunkSize");
+        ASSERT_NE(val, nullptr);
+        EXPECT_STREQ(val, "6291456");
+    }
+
+    {
+        utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+        utils::temp::Env runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"), std::string("1048576"));
+
+        Streamer streamer;
+
+        const char * val = std::getenv("SI_streamingChunkSize");
+        ASSERT_NE(val, nullptr);
+        EXPECT_STREQ(val, "5242880");
+    }
+}
+
+TEST(SiStreamingChunkSize, PreservesExplicitOverride)
+{
+    utils::temp::Env si_chunk(std::string("SI_streamingChunkSize"), std::string("16777216"));
+    utils::temp::UnsetEnv runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+
+    Streamer streamer;
+
+    const char * val = std::getenv("SI_streamingChunkSize");
+    ASSERT_NE(val, nullptr);
+    EXPECT_STREQ(val, "16777216");
+}
+
+TEST(SiStreamingChunkSize, SkipsExportWhenAzureCacheDisabled)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::Env cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"), std::string("0"));
+
+    Streamer streamer;
+
+    EXPECT_EQ(std::getenv("SI_streamingChunkSize"), nullptr);
+}
+
+TEST(SiStreamingChunkSize, SkipsExportForUnalignedChunkSize)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::Env runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"), std::string("10000000"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+
+    Streamer streamer;
+
+    EXPECT_EQ(std::getenv("SI_streamingChunkSize"), nullptr);
+}
+
+TEST(SiStreamingChunkSize, SequentialStreamersUpdatePreviouslyExportedChunkSize)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+
+    {
+        utils::temp::UnsetEnv runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+        Streamer first;
+        const char * val = std::getenv("SI_streamingChunkSize");
+        ASSERT_NE(val, nullptr);
+        EXPECT_STREQ(val, "8388608");
+    }
+
+    {
+        utils::temp::Env runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"), std::string("6291456"));
+        Streamer second;
+        const char * val = std::getenv("SI_streamingChunkSize");
+        ASSERT_NE(val, nullptr);
+        EXPECT_STREQ(val, "6291456");
+    }
+}
+
+TEST(SiStreamingChunkSize, ConcurrentActiveStreamerDoesNotMutateEnv)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+    utils::temp::UnsetEnv runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+
+    Streamer first;
+    ASSERT_STREQ(std::getenv("SI_streamingChunkSize"), "8388608");
+
+    {
+        utils::temp::Env custom_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"), std::string("6291456"));
+        Streamer second;
+        EXPECT_STREQ(std::getenv("SI_streamingChunkSize"), "8388608");
+    }
+}
+
+TEST(SiStreamingChunkSize, ConcurrentStreamerDoesNotMutateEnvEvenWhenFirstSkippedExport)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+
+    {
+        utils::temp::Env unaligned_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"), std::string("10000000"));
+        Streamer first;
+        ASSERT_EQ(std::getenv("SI_streamingChunkSize"), nullptr);
+
+        utils::temp::UnsetEnv default_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+        Streamer second;
+        EXPECT_EQ(std::getenv("SI_streamingChunkSize"), nullptr);
+    }
+
+    // Once all prior streamers and their pools have shut down, the next streamer exports normally.
+    utils::temp::UnsetEnv default_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+    Streamer third;
+    EXPECT_STREQ(std::getenv("SI_streamingChunkSize"), "8388608");
+}
+
+TEST(SiStreamingChunkSize, ParallelStartsSerializeConfigAndExport)
+{
+    utils::temp::UnsetEnv si_chunk(std::string("SI_streamingChunkSize"));
+    utils::temp::UnsetEnv cache_enabled(std::string("RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED"));
+    utils::temp::UnsetEnv runai_chunk(std::string("RUNAI_STREAMER_CHUNK_BYTESIZE"));
+
+    constexpr int kThreads = 4;
+    std::atomic<int> ready{ 0 };
+    std::atomic<bool> go{ false };
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+
+    for (int i = 0; i < kThreads; ++i)
+    {
+        threads.emplace_back([&]()
+        {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!go.load(std::memory_order_acquire))
+            {
+            }
+            const Config cfg = Streamer::load_config();
+            Streamer streamer(cfg);
+            EXPECT_EQ(cfg.s3_block_bytesize, 8388608u);
+        });
+    }
+
+    while (ready.load(std::memory_order_acquire) < kThreads)
+    {
+    }
+    go.store(true, std::memory_order_release);
+
+    for (auto & t : threads)
+    {
+        t.join();
+    }
+
+    const char * val = std::getenv("SI_streamingChunkSize");
+    ASSERT_NE(val, nullptr);
+    EXPECT_STREQ(val, "8388608");
 }
 
 }; // namespace runai::llm::streamer::impl

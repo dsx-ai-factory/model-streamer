@@ -122,7 +122,7 @@ int runai_file_streamer_start(void ** streamer)
     std::unique_ptr<impl::Config> config;
     try
     {
-        config = std::make_unique<impl::Config>();
+        config = std::make_unique<impl::Config>(impl::Streamer::load_config());
     }
     catch(...)
     {

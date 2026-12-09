@@ -26,6 +26,7 @@ runai_cc_auto_library(
         "//streamer/impl/async_io/fs_async_router",
         "//streamer/impl/async_io/async_io_stats",
         "//common/responder",
+        "//utils/env",
         "//utils/threadpool",
         "//utils/fdlimit",
     ],
