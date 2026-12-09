@@ -400,6 +400,7 @@ def _stream_to_file_in_subprocess(url, out_path, zero_copy):
         "    save_file(dict(streamer.get_tensors()), %r)\n"
     ) % (url, out_path)
     env = dict(os.environ, RUNAI_STREAMER_S3_ZERO_COPY="1" if zero_copy else "0",
+               RUNAI_STREAMER_LOG_LEVEL="INFO", RUNAI_STREAMER_LOG_TO_STDERR="1",
                PYTHONPATH=os.pathsep.join(path for path in sys.path if path))
     # Not in the directory of the tests, where the safetensors package of the tests would hide the installed one.
     result = subprocess.run([sys.executable, "-c", script], cwd=os.path.dirname(out_path),
