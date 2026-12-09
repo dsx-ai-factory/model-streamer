@@ -1,15 +1,13 @@
 # Writing release notes
 
-How to write the notes for a Model Streamer release, for people and for AI coding agents. The first notes written to this guide are [0.17.0](release-notes/0.17.0.md) and [0.17.1](release-notes/0.17.1.md). Use them as the model for shape and tone.
+How to write the notes for a Model Streamer release, for people and for AI coding agents.
 
 Release notes answer one question for someone who runs Model Streamer: what changed, and what do I have to do? They are not a commit log. A release's notes are written once, at release time, from the changes in that release.
 
 ## Where they live
 
-- Write the notes in `docs/release-notes/X.Y.Z.md`. Tags have no `v` prefix. Review them in a PR to `master`, then land the same file on `release/X.Y` before tagging, so the tag contains its own notes.
-- After the release workflow has published, use the same text as the GitHub release body: `gh release edit X.Y.Z --notes-file docs/release-notes/X.Y.Z.md`. The workflow keeps any notes that already exist, so the body is set by hand.
-- Add the new file to the release notes line in [docs/README.md](README.md).
-- Markdown files carry no license header. [CONTRIBUTING.md](../CONTRIBUTING.md) exempts them.
+- The notes live in the GitHub release body for the tag, and nowhere else in the repository. Tags have no `v` prefix.
+- Draft the text outside the repository, then set it with `gh release edit X.Y.Z --notes-file <file>` after the release workflow has published. The workflow keeps any notes that already exist, so the body is set by hand.
 
 ## Gather the facts
 
@@ -73,7 +71,7 @@ Use these sections, in this order. Omit a section that would be empty, except Kn
 
 ## Links
 
-In a Markdown file in the repository, `#123` and `@name` do not turn into links. Write each PR as `[#123](https://github.com/dsx-ai-factory/model-streamer/pull/123)`, each issue with `/issues/123`, and each person as `[@name](https://github.com/name)`. The same text then works in the file and in the GitHub release body. Link documents by their address at the tag (`blob/X.Y.Z/…`) when the page must match the release.
+Write each PR as `[#123](https://github.com/dsx-ai-factory/model-streamer/pull/123)`, each issue with `/issues/123`, and each person as `[@name](https://github.com/name)`. The same text then works wherever it is copied. Link documents by their address at the tag (`blob/X.Y.Z/…`) when the page must match the release.
 
 ## Before you publish
 
@@ -88,5 +86,4 @@ In a Markdown file in the repository, `#123` and `@name` do not turn into links.
 
 ## After the release is published
 
-- Compare the wheel filenames of each of the four packages at `https://pypi.org/pypi/<package>/<version>/json`, and the release assets, with the notes. A mismatch is fixed in the GitHub release body first, then in the file on `master` and `release/X.Y`.
-- Set the release body from the file, as in [Where they live](#where-they-live).
+- Compare the wheel filenames of each of the four packages at `https://pypi.org/pypi/<package>/<version>/json`, and the release assets, with the notes. A mismatch is fixed in the GitHub release body.
