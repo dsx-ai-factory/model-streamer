@@ -386,5 +386,70 @@ sys.exit(0 if equal else message)
         self.assertEqual(self.endpoint.tokens, [])
 
 
+def _stream_to_file_in_subprocess(url, out_path, zero_copy):
+    """Stream url to a safetensors file at out_path, in a fresh process with RUNAI_STREAMER_S3_ZERO_COPY set
+    explicitly. A fresh process, not an env change in this one, because S3Client is pooled process-wide
+    (common/client_mgr) by credentials/endpoint only, and reads RUNAI_STREAMER_S3_ZERO_COPY once at
+    construction - flipping the variable within one process is not guaranteed to reach a freshly built client."""
+    script = (
+        "import sys\n"
+        "from safetensors.torch import save_file\n"
+        "from runai_model_streamer.safetensors_streamer.safetensors_streamer import SafetensorsStreamer\n"
+        "with SafetensorsStreamer() as streamer:\n"
+        "    streamer.stream_file(%r, None, 'cpu')\n"
+        "    save_file(dict(streamer.get_tensors()), %r)\n"
+    ) % (url, out_path)
+    env = dict(os.environ, RUNAI_STREAMER_S3_ZERO_COPY="1" if zero_copy else "0",
+               RUNAI_STREAMER_LOG_LEVEL="INFO", RUNAI_STREAMER_LOG_TO_STDERR="1",
+               PYTHONPATH=os.pathsep.join(path for path in sys.path if path))
+    # Not in the directory of the tests, where the safetensors package of the tests would hide the installed one.
+    result = subprocess.run([sys.executable, "-c", script], cwd=os.path.dirname(out_path),
+                             env=env, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, "zero_copy=%s subprocess failed:\n%s" % (zero_copy, result.stderr)
+    return result.stderr
+
+
+class TestS3ZeroCopy(unittest.TestCase):
+    """RUNAI_STREAMER_S3_ZERO_COPY (#352) only changes how bytes reach the destination buffer (recv_buffer,
+    straight from the AWS CRT, vs the response-stream copy), never which bytes. Stream the same object once
+    with it off and once with it on, each in its own process (see _stream_to_file_in_subprocess), and compare
+    both to the source and to each other."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+        self.server = SeaweedFSServer()
+        self.server.wait_for_startup()
+
+    def test_zero_copy_and_the_legacy_copy_path_agree_on_the_same_object(self):
+        source_path = create_random_safetensors(self.temp_dir)
+        self.server.upload_file(os.getenv("AWS_BUCKET"), "zero-copy", source_path)
+        url = f"s3://{os.getenv('AWS_BUCKET')}/zero-copy/model.safetensors"
+
+        disabled_log = "S3 zero-copy downloads disabled (RUNAI_STREAMER_S3_ZERO_COPY=0)"
+        copy_path = os.path.join(self.temp_dir, "copy.safetensors")
+        zero_copy_path = os.path.join(self.temp_dir, "zero_copy.safetensors")
+        copy_stderr = _stream_to_file_in_subprocess(url, copy_path, zero_copy=False)
+        zero_copy_stderr = _stream_to_file_in_subprocess(url, zero_copy_path, zero_copy=True)
+        self.assertIn(disabled_log, copy_stderr, "legacy-copy subprocess did not log taking that path")
+        self.assertNotIn(disabled_log, zero_copy_stderr, "zero-copy subprocess unexpectedly took the legacy path")
+
+        def _load(path):
+            tensors = {}
+            with safe_open(path, framework="pt", device="cpu") as f:
+                for name in f.keys():
+                    tensors[name] = f.get_tensor(name)
+            return tensors
+
+        source = _load(source_path)
+        copy = _load(copy_path)
+        zero_copy = _load(zero_copy_path)
+
+        for label, got in (("copy", copy), ("zero_copy", zero_copy)):
+            equal, message = tensor_maps_are_equal(got, source)
+            if not equal:
+                self.fail(f"{label}: {message}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -24,7 +24,7 @@ on:
       suites:
         description: The suites to run, comma-separated (tests/gpu/suites/). object_storage also builds the S3 plugin and starts a SeaweedFS service; it runs in the newest-torch leg only (the oldest-torch leg always runs streaming).
         required: false
-        default: streaming
+        default: streaming,object_storage
         type: string
       gpus:
         description: GPUs that the test uses. 2 runs every row (what the nightly runs). 1 runs on one GPU of the runner, and leaves out the distributed rows (they need two ranks), which the log says.
@@ -154,9 +154,10 @@ jobs:
         run: docker exec gpu-wheel-build make ci-build-python
 
       # The object_storage suite reads object storage through a plugin of the streamer, a package of its own (COMPONENT=s3).
-      # Only a manual run that asks for that suite builds it: the nightly runs the streaming suite, which does not need it.
+      # Built whenever the run's suites include it - the scheduled run does by default (see SUITES below), same as a
+      # manual run that does not override the suites input.
       - name: Build the S3 plugin
-        if: contains(inputs.suites, 'object_storage')
+        if: contains(inputs.suites || 'streaming,object_storage', 'object_storage')
         run: |
           docker exec --env COMPONENT=s3 gpu-wheel-build make ci-build-cpp
           docker exec --env COMPONENT=s3 gpu-wheel-build make ci-build-python
@@ -263,8 +264,9 @@ jobs:
         env:
           GPU_SEED: ${{ inputs.seed || github.run_id }}
           # The suites of the run: a manual run may ask for more, and only the newest-torch leg runs them (the oldest-torch
-          # leg is about the torch of the streaming suite).
-          SUITES: ${{ matrix.newest && (inputs.suites || 'streaming') || 'streaming' }}
+          # leg is about the torch of the streaming suite). inputs is empty on the schedule trigger (no manual dispatch),
+          # so the scheduled run falls back to the same default as a plain manual run: streaming and object_storage.
+          SUITES: ${{ matrix.newest && (inputs.suites || 'streaming,object_storage') || 'streaming' }}
           MATRIX: ${{ matrix.newest && (inputs.matrix || matrix.rows) || matrix.rows }}
           ROWS: ${{ inputs.rows }}
           SELF_CHECK: ${{ matrix.newest && needs.changes.outputs.self_check || 'false' }}
