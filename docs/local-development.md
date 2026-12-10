@@ -322,8 +322,9 @@ the real device copy but not the packaged test suite.
 - **`absolute path inclusion(s) found` when compiling:** bazel cached a toolchain generated for an older compiler
   in the `ms-bazel-cache` volume. Run `bazel clean --expunge` in `cpp/`, or use a new volume name.
 - **`Prebuilt GCS SDK build input ... changed. Rebuild the devcontainer.`:** the `latest` image was built from a
-  different commit than your checkout. Rebuild the devcontainer from your checkout with Option B, and remove the existing container: run
-  `devcontainer up --remove-existing-container --workspace-folder .`, or **Dev Containers: Rebuild Container** in VS Code.
+  different commit than your checkout. Exit the container, then rebuild it from your checkout with Option B on the host, removing the existing
+  container: `devcontainer up --remove-existing-container --workspace-folder .`, or **Dev Containers: Rebuild
+  Container** in VS Code. Enter the new container with `devcontainer exec --workspace-folder . bash`.
 - **Bazel runs out of memory:** raise Docker's memory limit, or add `--jobs=4` to the bazel command.
 - **Edits on the host do not show up in the container:** the repository must be bind-mounted at the workspace
   folder. The devcontainer does this by default.
