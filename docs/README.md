@@ -12,5 +12,6 @@ Currently, the Streamer supports PyTorch applications only.
 
 - [Installation](src/installation.md)
 - [Usage](src/usage.md)
+- [Local development](local-development.md)
 - [Environment Variables](src/env-vars.md)
 - [Benchmarks](src/benchmarks.md)
