@@ -71,7 +71,7 @@ struct Message final
  private:
     const Level _level;
     const Color _color; // relevant for stderr only
-    const int _errno;
+    const int _saved_errno;
     bool _fatal;
     bool _log_errno;
 

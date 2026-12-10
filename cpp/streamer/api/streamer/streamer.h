@@ -15,6 +15,12 @@
 #include "streamer/response_code.h"
 #include "streamer/submission_id.h"
 
+#ifdef RUNAI_FILE_STREAMER_BUILD_DLL
+#define RUNAI_STREAMER_API __declspec(dllexport)
+#else
+#define RUNAI_STREAMER_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,11 +40,11 @@ typedef void (*RunaiFileStreamerFileListCallback)(const char* path, size_t file_
 //                                   for object storage. Minimums are enforced - 2 MiB and 5 MiB respectively
 // Worker pools are created lazily, one per backend actually used.
 
-int runai_file_streamer_start(void ** streamer /* return parameter */);
+RUNAI_STREAMER_API int runai_file_streamer_start(void ** streamer /* return parameter */);
 
 // destroys streamer object
 
-void runai_file_streamer_end(void * streamer);
+RUNAI_STREAMER_API void runai_file_streamer_end(void * streamer);
 
 // Set the streamer's object-storage credentials as a general key/value dictionary (param_keys /
 // param_values / num_params). Keys are the plugin's canonical config-parameter names (e.g.
@@ -46,7 +52,7 @@ void runai_file_streamer_end(void * streamer);
 // carried through to the backend. Credentials are streamer-scoped and set once: setting the same
 // credentials again returns Success; a different set after the first returns CredentialsAlreadySet (create
 // a new streamer for a different identity). Call this before submitting object-storage reads / listing.
-int runai_file_streamer_set_credentials(
+RUNAI_STREAMER_API int runai_file_streamer_set_credentials(
     void * streamer,
     const char ** param_keys,
     const char ** param_values,
@@ -72,7 +78,7 @@ int runai_file_streamer_set_credentials(
 // "io_uring_direct,libaio_direct,sync_buffered" - the direct readers first, falling back to the
 // synchronous one on a host that cannot serve them. Object-storage reads are unaffected: the
 // strategy names a filesystem engine, and a submission that reads object storage never consults it.
-int runai_file_streamer_set_fs_strategy(
+RUNAI_STREAMER_API int runai_file_streamer_set_fs_strategy(
     void * streamer,
     const char * candidates
 );
@@ -119,12 +125,11 @@ int runai_file_streamer_set_fs_strategy(
 //   - FinishedError is teardown, which the lifetime rule above already covers.
 //
 // RESPONSE COUNT - a submission owes exactly sum(num_ranges) responses, one per range:
-//   - a ZERO-SIZED range still gets its own response (it is completed immediately, without reaching
-//     storage), so it must be counted like any other;
+//   - a ZERO-SIZED range reads no bytes but still gets its own response. If a local file cannot be
+//     opened, its zero-sized ranges report FileAccessError just like its nonempty ranges;
 //   - a file with num_ranges[f] == 0 contributes no responses, and is otherwise accepted.
-// Size the response loop by that sum. runai_file_streamer_response blocks indefinitely at timeout_ms = 0, so a
-// caller that skips zero-sized ranges when counting waits for a response that has already been
-// delivered. A submission with sum(num_ranges) == 0 owes nothing and completes immediately.
+// Drain that many responses, including those for zero-sized ranges. A submission with
+// sum(num_ranges) == 0 owes nothing and completes immediately.
 //
 // DEVICE - one per submission, so every destination in it lives on the same device. A load that
 // scatters across several GPUs is sent as several submissions, which run together and are drained by
@@ -137,7 +142,7 @@ int runai_file_streamer_set_fs_strategy(
 //                      identifies the submission; use it to demux responses from
 //                      runai_file_streamer_response. If the call fails after the submission was committed,
 //                      its responses are still delivered and can be drained by this id.
-int runai_file_streamer_request(
+RUNAI_STREAMER_API int runai_file_streamer_request(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,
     unsigned num_files,
@@ -156,7 +161,7 @@ int runai_file_streamer_request(
 //  timeout_ms        : max time to wait for a response; 0 blocks indefinitely.
 // ret is the truthful per-range code (Success or a specific error), TimedOut on timeout, or
 // FinishedError on teardown.
-int runai_file_streamer_response(
+RUNAI_STREAMER_API int runai_file_streamer_response(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,
     unsigned * file_index /* return parameter */,
@@ -165,7 +170,7 @@ int runai_file_streamer_response(
     unsigned timeout_ms
 );
 
-const char * runai_file_streamer_response_str(int response_code);
+RUNAI_STREAMER_API const char * runai_file_streamer_response_str(int response_code);
 
 // The block a caller must lay destinations out at for THESE paths, so reads can be served with
 // O_DIRECT.
@@ -192,7 +197,7 @@ const char * runai_file_streamer_response_str(int response_code);
 //             a long-lived streamer would otherwise keep it for the life of the process.
 //
 // ret is Success, or UnknownError when nothing could be measured. It does not fail a submission.
-int runai_file_streamer_probe_direct_block_size(
+RUNAI_STREAMER_API int runai_file_streamer_probe_direct_block_size(
     void *        streamer,
     const char ** paths,
     unsigned      num_paths,
@@ -219,7 +224,7 @@ int runai_file_streamer_probe_direct_block_size(
 //
 // ret is Success, or InvalidParameterError for a null streamer, null paths with num_paths above
 // zero, or a null out_readers.
-int runai_file_streamer_fs_readers_per_mount(
+RUNAI_STREAMER_API int runai_file_streamer_fs_readers_per_mount(
     void *        streamer,
     const char ** paths,
     unsigned      num_paths,
@@ -249,7 +254,7 @@ int runai_file_streamer_fs_readers_per_mount(
 //                                  NULL, 0, NULL, 0, on_file, &count);
 //
 // allow_patterns / ignore_patterns are fnmatch(3) patterns; NULL means no filter.
-int runai_file_streamer_list_files(
+RUNAI_STREAMER_API int runai_file_streamer_list_files(
     void *                   streamer,
     const char *             prefix,
     int                      is_recursive,
@@ -265,4 +270,5 @@ int runai_file_streamer_list_files(
 }   // extern "C"
 #endif
 
+#undef RUNAI_STREAMER_API
 #endif // RUNAI_FILE_STREAMER_STREAMER_H

@@ -57,10 +57,13 @@ def select_wheels(files, version):
     selected = []
     for component in COMPONENTS:
         package = "runai_model_streamer" + ("" if component == "streamer" else "_" + component)
-        for arch in ARCHITECTURES:
-            pattern = f"{package}-{version}-py3-none-*_{arch}.whl"
+        platforms = [f"manylinux*_{arch}" for arch in ARCHITECTURES]
+        if component == "streamer":
+            platforms.extend(("win_amd64", "win_arm64"))
+        for platform in platforms:
+            pattern = f"{package}-{version}-py3-none-{platform}.whl"
             matches = [path for path in files if fnmatch.fnmatchcase(path.name, pattern)]
-            require(len(matches) == 1, f"Expected one {package} wheel for {arch} at version {version}")
+            require(len(matches) == 1, f"Expected one {package} wheel for {platform} at version {version}")
             selected.append(matches[0])
     return selected
 
@@ -117,7 +120,7 @@ def write_sdk(destination, root, files):
     # Fixed timestamps and metadata keep repackaging the same input reproducible.
     directories = {root}
     for name in files:
-        directories.update(str(parent) for parent in (Path(root) / name).parents if str(parent) != ".")
+        directories.update(parent.as_posix() for parent in (Path(root) / name).parents if parent != Path("."))
     with destination.open("xb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as archive:
             for name in sorted(directories | {f"{root}/{name}" for name in files}):
@@ -156,9 +159,9 @@ def create_bundle(wheels, cpp, bundle, version, notices, sources):
         destination = bundle / "cpp" / f"{name}.tar.gz"
         write_sdk(destination, name, files)
         assets.append(destination)
-    (bundle / "SHA256SUMS").write_text("".join(
-        f"{checksum(path)}  {path.name}\n" for path in sorted(assets, key=lambda path: path.name)),
-        encoding="utf-8")
+    with (bundle / "SHA256SUMS").open("w", encoding="utf-8", newline="\n") as manifest:
+        for path in sorted(assets, key=lambda path: path.name):
+            manifest.write(f"{checksum(path)}  {path.name}\n")
     verify_bundle(bundle, version)
 
 
@@ -172,9 +175,9 @@ def verify_bundle(bundle, version):
     assets[source_name] = bundle / "sources" / source_name
     expected = {path.relative_to(bundle).as_posix() for path in assets.values()} | {"SHA256SUMS"}
     require(set(files) == expected,
-            "Release bundle must contain exactly eight wheels, two SDKs, a source archive, and SHA256SUMS")
+            "Release bundle must contain exactly ten wheels, two Linux SDKs, a source archive, and SHA256SUMS")
     lines = files["SHA256SUMS"].read_text(encoding="utf-8").splitlines()
-    require(len(lines) == len(assets), "Checksum manifest must contain all eleven assets exactly once")
+    require(len(lines) == len(assets), f"Checksum manifest must contain all {len(assets)} assets exactly once")
     seen = set()
     for line in lines:
         match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\]+)", line)

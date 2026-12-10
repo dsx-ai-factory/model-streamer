@@ -10,7 +10,7 @@ from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
 
 
 VERSION = os.getenv("PACKAGE_VERSION", "0.0.0")
-LIB = "libstreamer/lib/libstreamer.so"
+LIB = "libstreamer/lib/" + ("streamer.dll" if os.name == "nt" else "libstreamer.so")
 
 
 class bdist_wheel(_bdist_wheel):
@@ -51,7 +51,7 @@ setup(
     packages=find_packages(),
     package_data={"runai_model_streamer": [LIB]},
     install_requires=["torch>=2.0.0, <3.0.0", "humanize", "numpy"],
-    extras_require={
+    extras_require={} if os.name == "nt" else {
         "s3": [f"runai_model_streamer_s3=={VERSION}"],
         "gcs": [f"runai_model_streamer_gcs=={VERSION}"],
         "azure": [f"runai_model_streamer_azure=={VERSION}"],

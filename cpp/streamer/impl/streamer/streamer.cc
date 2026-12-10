@@ -319,8 +319,7 @@ common::ResponseCode Streamer::async_request(
         return ret;
     }
 
-    // One response per range whatever its size, so total_ranges counts every range - a zero-sized one is
-    // completed below without reaching storage. A COUNT, unlike total_bytes beside it.
+    // A zero-sized range contributes a response but no bytes.
     size_t total_ranges = 0;
     size_t total_bytes = 0;
     for (const auto & file : request)
