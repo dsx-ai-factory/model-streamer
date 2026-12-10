@@ -66,6 +66,8 @@ class ReleaseBundleTests(unittest.TestCase):
         self.notices = self.root / "cpp" / "NOTICE"
         self.notices.parent.mkdir()
         self.notices.write_text("fixture third-party notices\n")
+        self.offer = self.root / "SOURCE_OFFER.txt"
+        self.offer.write_text("fixture source offer\n")
         self.cpp = self.root / "cpp-artifacts"
         self.libraries = []
         for arch, machine in (("x86_64", 62), ("aarch64", 183)):
@@ -131,6 +133,7 @@ class ReleaseBundleTests(unittest.TestCase):
                 expected.update({f"{root}/{path.relative_to(directory).as_posix()}": path.read_bytes()
                                  for path in directory.rglob("*") if path.is_file()})
             expected[f"{root}/THIRD_PARTY_NOTICES.txt"] = self.notices.read_bytes()
+            expected[f"{root}/SOURCE_OFFER.txt"] = self.offer.read_bytes()
             with tarfile.open(self.archive_path(arch)) as archive:
                 self.assertEqual({member.name: archive.extractfile(member).read()
                                   for member in archive.getmembers() if member.isfile()}, expected)
@@ -278,6 +281,32 @@ class ReleaseBundleTests(unittest.TestCase):
         result = self.collect()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Missing or empty third-party notices", result.stderr + result.stdout)
+
+    def test_missing_or_empty_source_offer_rejected(self):
+        """Reject packaging when the source offer input is missing or empty."""
+        self.offer.write_text("")
+        result = self.collect()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing or empty source offer", result.stderr + result.stdout)
+        self.offer.unlink()
+        self.assertNotEqual(self.collect(bundle="second-bundle").returncode, 0)
+
+    def test_sdk_without_source_offer_rejected(self):
+        self.collect_ok()
+        path = self.archive_path()
+        with tarfile.open(path) as archive:
+            members = [(member, archive.extractfile(member).read() if member.isfile() else None)
+                       for member in archive.getmembers() if not member.name.endswith("SOURCE_OFFER.txt")]
+        with tarfile.open(path, "w:gz") as archive:
+            for member, data in members:
+                archive.addfile(member, None if data is None else io.BytesIO(data))
+        manifest = self.bundle / "SHA256SUMS"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        manifest.write_text("".join(f"{digest}  {path.name}\n" if path.name in line else line
+                                    for line in manifest.read_text().splitlines(keepends=True)))
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SOURCE_OFFER.txt", result.stderr)
 
     def test_sdk_without_third_party_notices_rejected(self):
         self.collect_ok()

@@ -261,6 +261,7 @@ lib/libstreamergcs.so
 lib/libstreamerazure.so
 LICENSE
 THIRD_PARTY_NOTICES.txt    Licenses of the third-party code linked into the libraries
+SOURCE_OFFER.txt           Where the source of the statically linked LGPL components is
 ```
 
 The archives contain the original build outputs without rebuilding or modifying
@@ -308,6 +309,9 @@ Model Streamer is licensed under the [Apache License 2.0](LICENSE).
 
 - `py/runai_model_streamer*/LICENSE` are symbolic links to the root [LICENSE](LICENSE), so
   that each Python wheel carries the license text. They are the same license, not a separate one.
+- [`SOURCE_OFFER.txt`](SOURCE_OFFER.txt) says where the corresponding source of the statically
+  linked LGPL components is (the `runai-model-streamer-sources-X.Y.Z.tar.gz` asset of the GitHub
+  release). Each wheel and each C/C++ SDK archive carries a copy.
 - The native libraries statically link third-party code. Each deliverable carries a `NOTICE`
   listing what it links, with each component's version, license and full upstream license and
   NOTICE texts:
