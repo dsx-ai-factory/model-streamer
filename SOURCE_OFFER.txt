@@ -2,7 +2,8 @@ Corresponding source of the LGPL-licensed components
 
 Some libraries in this package statically include code under the GNU Lesser General
 Public License, version 2.1 (or later): libaio and the glibc libc_nonshared.a stubs.
-The file NOTICE lists these components with their versions and license texts.
+The file NOTICE (THIRD_PARTY_NOTICES.txt in the C/C++ SDK archives) lists these
+components with their versions and license texts.
 
 The corresponding source of these components, together with the build materials needed
 to modify one of them and relink the libraries, is published as the file
