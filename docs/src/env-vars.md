@@ -42,6 +42,37 @@ Since version 0.17.0
 
 Controls how many file system reads are in flight at once.
 
+For the asynchronous readers the value is for the NODE, not for one process. Each streamer process
+divides it by `RUNAI_STREAMER_PROCESS_GROUP_SIZE`, the number of streamer processes on the node, and
+drops any remainder. For a mount read by one reader, the storage then sees about the value you set,
+as long as each process's share stays between 3 and 1024 (see the bounds below): a depth of 64 is 64
+reads in flight with one process, and 8 in each of eight.
+
+The value is the budget of one engine. Mounts that share an engine share it, and each further engine
+has a budget of its own. Mounts that differ in whether they register buffers or issue direct reads
+asynchronously never share an engine. By default NFS mounts do not register buffers, so an NFS mount
+and a local one at the same depth get an engine each, even with `RUNAI_STREAMER_FS_MAX_ENGINES` at 1.
+That variable sets how many engines serve the mounts that agree on the depth, on buffer registration
+and on direct reads. Several readers per mount split the budget between them, as
+`RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` describes.
+
+The Python SDK writes `RUNAI_STREAMER_PROCESS_GROUP_SIZE` unless the variable is already set.
+`SafetensorsStreamer` does it when a load is distributed (`is_distributed=True`).
+`DistributedStreamer.stream_files` does it by default, and skips it only for `discover_ranks=False`
+on a load that is not distributed. The value is the number of ranks of the current PyTorch process
+group that report the same host name, not every streamer process on the node, so two independent jobs
+on one node each divide the depth by their own count and the node sees the sum of their budgets. It
+stays set for the rest of the process. When nothing has set it, it reads as 1, and each process uses
+the whole value. To share one budget between processes the SDK does not count together, such as
+processes that stream without `is_distributed` or jobs that do not share a process group, set it to
+their number. The same variable also divides `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` and the Azure Blob
+Storage concurrency per client.
+
+Set it before the first load. A reader takes its share when it gets its first workload, and a mount
+keeps its engine for the life of the streamer, so a value that is set or changed later does not resize
+the readers that exist. That includes a distributed load that follows a plain one on the same
+streamer. Start a new streamer to apply it.
+
 #### Values accepted
 
 A positive integer, optionally followed by per-filesystem-type overrides:
@@ -55,9 +86,15 @@ RUNAI_STREAMER_FS_QUEUE_DEPTH="64,nfs=32,virtiofs=128"     # and 128 on virtiofs
 The leading value is the default and is mandatory.
 A type key matches as a prefix, so `nfs` covers both `nfs` and `nfs4`. Where two keys both match, the first one written wins.
 
-The leading value is also the thread count for `sync_buffered`, and there it is capped at 1024. The
-depth for the asynchronous readers is not capped, because a read in flight costs a queue slot rather
-than a thread.
+Each asynchronous reader runs at its share of the value, never below 3 and never above 1024. A smaller
+share is raised to 3 and a larger one is cut to 1024, each with a warning. A value below 3 is raised
+even with one process, and a depth of 8 over 64 processes runs at 3 in each, which is 192 reads in
+flight on the node rather than 8. The bounds apply to each reader after the division between the
+readers of a mount and between the processes, so 8192 over eight processes still runs at 1024 in
+each, and a mount with several readers can run above 1024 in all.
+
+The leading value is also the thread count for `sync_buffered`. There it is not divided between the
+processes: each process runs that many threads, capped at 1024 with a warning.
 
 The type is the filesystem name reported by `/proc/self/mountinfo` for that mount - for example `ext4`,
 `xfs`, `nfs`, `nfs4`, `virtiofs`, `overlay`. You can read the names on your own machine with:
@@ -68,9 +105,9 @@ findmnt -no FSTYPE /path/to/model
 
 #### Default value
 
-64 for the asynchronous readers
+64 for the asynchronous readers, shared by the processes on the node
 
-16 for `sync_buffered`
+16 for `sync_buffered`, for each process
 
 ### RUNAI_STREAMER_FS_MAX_ENGINES
 
@@ -629,7 +666,7 @@ Enables distributed streaming for multiple devices
 A group initialized with a device-prefixed backend such as `cuda:nccl,cpu:gloo` or `xpu:xccl,cpu:gloo` qualifies for its CUDA or XPU devices.
 For a CPU device that group uses `gloo`, so distributed streaming then needs `RUNAI_STREAMER_DIST=1`.
 
-### Values accepted
+#### Values accepted
 
 String `0` or `1` or `auto`
 
@@ -643,7 +680,7 @@ Enables global distributed streaming for multiple devices, dividing the workload
 
 If not defined (default) distributed streaming is local - dividing the workload between processes of the same node 
 
-### Values accepted
+#### Values accepted
 
 String `0` or `1`
 
