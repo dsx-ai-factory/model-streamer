@@ -1,0 +1,16 @@
+Corresponding source of the LGPL-licensed components
+
+Some libraries in this package statically include code under the GNU Lesser General
+Public License, version 2.1 (or later): libaio and the glibc libc_nonshared.a stubs.
+The file NOTICE lists these components with their versions and license texts.
+
+The corresponding source of these components, together with the build materials needed
+to modify one of them and relink the libraries, is published as the file
+
+    runai-model-streamer-sources-<version>.tar.gz
+
+attached to the GitHub release of the same version as this package:
+
+    https://github.com/dsx-ai-factory/model-streamer/releases
+
+The release also lists the SHA-256 checksum of the archive in SHA256SUMS.

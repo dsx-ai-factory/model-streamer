@@ -21,6 +21,11 @@ HEADERS = {"streamer.h", "device.h", "response_code.h", "submission_id.h"}
 # The third-party notice of the four libraries in the SDK: cpp/NOTICE, kept current by the
 # run-ai/repo-housekeeper Renovate pipeline, packed into each SDK archive under this name.
 NOTICE_NAME = "THIRD_PARTY_NOTICES.txt"
+# Where the corresponding source of the statically linked LGPL components is: the repository's
+# SOURCE_OFFER.txt, packed into each SDK archive. The Renovate pipeline owns the NOTICE file and
+# overwrites it, so the offer is a file of its own.
+OFFER_NAME = "SOURCE_OFFER.txt"
+OFFER = Path(OFFER_NAME)  # relative to the repository root, where the workflows run this script
 # Files every corresponding-source archive must contain (built by release_sources.py).
 SOURCES_LISTING = "SOURCES.txt"
 SOURCES_GUIDE = "build-materials/docs/native-library-rebuilding.md"
@@ -84,6 +89,8 @@ def sdk_inputs(artifacts, notices):
     """Validate component artifacts and return SDK files grouped by architecture."""
     require(notices.is_file() and not notices.is_symlink() and notices.stat().st_size > 0,
             f"Missing or empty third-party notices: {notices}")
+    require(OFFER.is_file() and not OFFER.is_symlink() and OFFER.stat().st_size > 0,
+            f"Missing or empty source offer: {OFFER}")
     shared_hashes = None
     sdks = {}
     for arch, machine in ARCHITECTURES.items():
@@ -109,6 +116,7 @@ def sdk_inputs(artifacts, notices):
             sdk.update(shared)
             sdk[name] = files[name]
         sdk[NOTICE_NAME] = notices
+        sdk[OFFER_NAME] = OFFER
         sdks[arch] = sdk
     return sdks
 
@@ -187,7 +195,7 @@ def verify_bundle(bundle, version):
         name = sdk_name(version, arch)
         with tarfile.open(bundle / "cpp" / f"{name}.tar.gz") as archive:
             members = {member.name: member for member in archive.getmembers()}
-        for required in ("LICENSE", NOTICE_NAME):
+        for required in ("LICENSE", NOTICE_NAME, OFFER_NAME):
             member = members.get(f"{name}/{required}")
             require(member is not None and member.isfile() and member.size > 0,
                     f"{name}.tar.gz does not contain a regular, non-empty {required}")
