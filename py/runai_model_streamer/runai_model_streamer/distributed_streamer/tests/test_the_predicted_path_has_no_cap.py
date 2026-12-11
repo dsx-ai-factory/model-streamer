@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """A slot that is never described to anyone is not capped at a row count.
@@ -29,6 +30,7 @@ class ThePredictedPathPassesNoCap(unittest.TestCase):
         streamer.file_streamer = MagicMock()
         streamer.distribution_group = None      # so the agreement check posts nothing
         streamer.group_size = 2
+        streamer.rank = 0
         streamer.original_group_rank = 0
         streamer.local_group_global_ranks = [0, 1]
 
@@ -41,10 +43,6 @@ class ThePredictedPathPassesNoCap(unittest.TestCase):
             predicted_calls.append((args, kwargs))
             return iter(())
 
-        fake_dist = MagicMock()
-        fake_dist.get_world_size.return_value = 2
-        fake_dist.get_rank.return_value = 0
-
         # A share with something in it, so the stream reaches the ring instead of leaving at the
         # empty-share return just after the prediction.
         share = MagicMock()
@@ -55,8 +53,8 @@ class ThePredictedPathPassesNoCap(unittest.TestCase):
              patch.object(module, "predicted_slots", side_effect=record_prediction), \
              patch.object(module, "partition", return_value=[[], []]), \
              patch.object(module, "partition_for_rank", return_value=share), \
-             patch.object(module, "dist", fake_dist), \
-             patch.object(_distributedStreamer, "create_group", lambda self, p: None):
+             patch.object(_distributedStreamer, "create_group", lambda self, p: None), \
+             patch.object(_distributedStreamer, "set_rank", lambda self: None):
             try:
                 streamer.stream_files([], None, "cpu", params, False)
             except Exception:

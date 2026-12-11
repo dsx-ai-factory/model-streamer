@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """The slot size is a contract between ranks, and it is checked rather than assumed.
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 import torch
 
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer import distributed_streamer as module
 from runai_model_streamer.distributed_streamer.distributed_streamer import (
     _distributedStreamer,
@@ -24,7 +26,7 @@ MINE = 1 << 20
 
 def streamer(slot_size=MINE, sends_directly=True, group=GROUP):
     s = _distributedStreamer.__new__(_distributedStreamer)
-    s.distribution_group = group
+    s.distribution_group = None if group is None else ProcessGroupCollectives(group, [0])
     s.device = "cpu"
     s.original_group_rank = 0
     s.slot_shape = (slot_size, 2) if slot_size else None

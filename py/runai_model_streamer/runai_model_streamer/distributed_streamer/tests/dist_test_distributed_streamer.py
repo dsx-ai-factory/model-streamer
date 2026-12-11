@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
@@ -694,7 +695,7 @@ class TestDistributedStreamer(unittest.TestCase):
                 # INSIDE the context. Leaving it ends the streamer, and the streamer destroys the
                 # group it made - so a collective after that point is posted on a communicator that
                 # has been shut down. gloo still answers one; NCCL is not obliged to.
-                group = inner.distribution_group
+                group = inner.distribution_group.process_group
                 group_size = dist.get_world_size(group=group)
                 empties = [torch.zeros(1, dtype=torch.long) for _ in range(group_size)]
                 dist.all_gather(empties,

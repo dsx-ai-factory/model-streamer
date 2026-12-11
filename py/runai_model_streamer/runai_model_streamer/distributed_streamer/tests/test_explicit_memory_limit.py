@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """A memory_limit passed to stream_files is the host ring of THIS process: it overrides
@@ -64,6 +65,7 @@ class DistributedHostPathWithExplicitLimit(unittest.TestCase):
         streamer = _distributedStreamer.__new__(_distributedStreamer)
         streamer.file_streamer = MagicMock()
         streamer.distribution_group = None
+        streamer.group_size = 1
         streamer.rank = 0
         streamer.original_group_rank = 0
 
@@ -78,12 +80,7 @@ class DistributedHostPathWithExplicitLimit(unittest.TestCase):
         span.total_chunks = 1
         span.sizes_by_rank = [8]
 
-        fake_dist = MagicMock()
-        fake_dist.get_world_size.return_value = 1
-        fake_dist.get_rank.return_value = 0
-
-        with patch.object(module, "dist", fake_dist), \
-             patch.object(module, "partition_for_rank", return_value=span), \
+        with patch.object(module, "partition_for_rank", return_value=span), \
              patch.object(module, "agreed_slot_shape", return_value=None), \
              patch.object(module, "device_support", return_value=None), \
              patch.object(module, "log_partition_info", MagicMock()), \

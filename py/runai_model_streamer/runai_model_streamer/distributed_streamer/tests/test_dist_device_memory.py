@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
@@ -9,6 +10,7 @@ from unittest.mock import MagicMock, call, patch
 import torch
 
 from runai_model_streamer.distributed_streamer import distributed_streamer
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer.distributed_streamer import (
     DEFAULT_BUFFER_MIN_BYTESIZE,
     DIST_BUFFER_ALIGNMENT,
@@ -91,7 +93,7 @@ class DistributedJob:
         streamer.params.max_chunk = max_chunk
         streamer.distributed_streamer.create_group = self.events.create_group
         streamer.distributed_streamer.release_group = self.events.release_group
-        self.events.create_group.return_value = self.group
+        self.events.create_group.return_value = ProcessGroupCollectives(self.group, self.group_ranks)
         return streamer
 
     @contextlib.contextmanager
@@ -347,7 +349,7 @@ class TestASecondReadOnTheSameStreamer(unittest.TestCase):
 class TestReleaseGroup(unittest.TestCase):
     def worker(self, group):
         worker = _distributedStreamer(None)
-        worker.distribution_group = group
+        worker.distribution_group = None if group is None else ProcessGroupCollectives(group, [0, 1])
         return worker
 
     def test_it_forgets_the_group_and_keeps_it_for_the_next_stream(self):
@@ -502,7 +504,7 @@ class TestOnlyGlooGroupsAreCached(unittest.TestCase):
         with self.job(cache) as (new_group, _):
             group = worker.create_distribution_group()
         self.assertTrue(worker.group_is_cached)
-        self.assertIn(group, cache.values())
+        self.assertIn(group.process_group, cache.values())
 
     def test_a_device_backed_group_is_not_cached_and_not_voted(self):
         cache = {("discovery",): MagicMock(name="discovery")}
@@ -510,7 +512,7 @@ class TestOnlyGlooGroupsAreCached(unittest.TestCase):
         with self.job(cache) as (new_group, vote):
             group = worker.create_distribution_group()
         self.assertFalse(worker.group_is_cached)
-        self.assertNotIn(group, cache.values())
+        self.assertNotIn(group.process_group, cache.values())
         vote.assert_not_called()
 
     def test_a_partial_creation_failure_retires_what_was_built(self):
@@ -685,7 +687,7 @@ class TestTheCacheIsVoted(unittest.TestCase):
     def test_a_group_held_across_jobs_is_not_returned(self):
         # A worker can hold the dead job's distribution group; the new job must get a fresh one.
         worker = _distributedStreamer(None)
-        worker.distribution_group = MagicMock(name="old_group")
+        worker.distribution_group = ProcessGroupCollectives(MagicMock(name="old_group"), [0, 1])
         old_job, new_job = MagicMock(name="old_job"), MagicMock(name="new_job")
         worker.group_job = old_job
         worker.groups_by_ranks = [[0, 1]]
@@ -700,7 +702,7 @@ class TestTheCacheIsVoted(unittest.TestCase):
                 patch("torch.distributed.get_world_size", return_value=2):
             group_module.WORLD = new_job
             got = worker.create_distribution_group()
-        self.assertIs(got, fresh)
+        self.assertIs(got.process_group, fresh)
         self.assertIs(worker.group_job, new_job)
 
     def test_a_failed_creation_loses_distribution_too(self):
@@ -809,7 +811,8 @@ class TestARankThatCannotMeasure(unittest.TestCase):
         group's MIN comes back as."""
         streamer = DistributedStreamer()
         streamer.params.max_chunk = 4096
-        streamer.distributed_streamer.create_group = MagicMock(return_value=MagicMock())
+        streamer.distributed_streamer.create_group = MagicMock(
+            return_value=ProcessGroupCollectives(MagicMock(), [0, 1]))
         contributed = []
         real_tensor = torch.tensor
 
