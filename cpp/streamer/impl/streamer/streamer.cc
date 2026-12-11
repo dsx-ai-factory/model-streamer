@@ -504,6 +504,7 @@ common::ResponseCode Streamer::async_request(
                         << " but only " << groups.devices.size() << " mounts were probed";
 
                     workloads[next].direct_block = groups.blocks[group];
+                    workloads[next].direct_fds = groups.spreads[group] ? _config->fs_direct_fds : 1;
                     _pools.push_async(groups.devices[group], groups.blocks[group], groups.depths[group],
                                       groups.registers[group], groups.async_direct[group],
                                       std::move(workloads[next]));
