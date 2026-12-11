@@ -97,9 +97,9 @@ class TestDistributedSafetensorsStreamer(unittest.TestCase):
         # Kept for the life of the process: dropping a gloo group can block in its destructor.
         _LENT.append(lent)
 
-        def load(**kwargs):
-            with SafetensorsStreamer() as run_sf:
-                run_sf.stream_file(file_path, None, "cpu", True, **kwargs)
+        def load(distribution_group=None):
+            with SafetensorsStreamer(distribution_group=distribution_group) as run_sf:
+                run_sf.stream_file(file_path, None, "cpu", True)
                 return [(name, tensor.dtype, tensor.shape, tensor.view(-1).view(torch.uint8).clone())
                         for name, tensor in run_sf.get_tensors()]
 

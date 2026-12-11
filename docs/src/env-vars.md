@@ -628,7 +628,7 @@ Enables distributed streaming for multiple devices
 `auto` enables distributed streaming only when the distributed backend that serves the target device is `nccl` (CUDA) or `xccl` (XPU).
 A group initialized with a device-prefixed backend such as `cuda:nccl,cpu:gloo` or `xpu:xccl,cpu:gloo` qualifies for its CUDA or XPU devices.
 For a CPU device that group uses `gloo`, so distributed streaming then needs `RUNAI_STREAMER_DIST=1`.
-With a `distribution_group` passed to `stream_files`, `auto` distributes to any device but the CPU, whatever the
+With a `distribution_group` passed to the streamer constructor, `auto` distributes to any device but the CPU, whatever the
 backend of the default group (see [Distributing over a group you own](usage.md#distributing-over-a-group-you-own)).
 
 ### Values accepted
@@ -645,7 +645,7 @@ Enables global distributed streaming for multiple devices, dividing the workload
 
 If not defined (default) distributed streaming is local - dividing the workload between processes of the same node 
 
-It does not apply to a `distribution_group` passed to `stream_files`: the members of that group share the workload.
+It does not apply to a `distribution_group` passed to the streamer constructor: the members of that group share the workload.
 
 ### Values accepted
 

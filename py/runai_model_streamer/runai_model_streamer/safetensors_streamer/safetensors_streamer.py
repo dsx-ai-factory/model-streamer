@@ -205,8 +205,15 @@ class ObjectStorageModel:
 
 
 class SafetensorsStreamer:
-    def __init__(self) -> None:
-        self.file_streamer = DistributedStreamer()
+    """Stream safetensors, optionally using a caller-owned group for all distributed reads.
+
+    distribution_group accepts a torch.distributed.ProcessGroup or an object implementing
+    distributed_streamer.collectives.Collectives. To use another group, finish this context
+    on every member and open a new streamer. The caller retains ownership of the group.
+    """
+
+    def __init__(self, *, distribution_group: Optional[Any] = None) -> None:
+        self.file_streamer = DistributedStreamer(distribution_group=distribution_group)
         self.files_to_tensors_metadata = {}
         self.total_size = 0
         self.device_str = None
@@ -256,7 +263,6 @@ class SafetensorsStreamer:
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
             memory_limit: Optional[int] = None,
-            distribution_group: Optional[Any] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -268,7 +274,6 @@ class SafetensorsStreamer:
             tensor_names=tensor_names,
             owned=owned,
             memory_limit=memory_limit,
-            distribution_group=distribution_group,
         )
 
 
@@ -281,7 +286,6 @@ class SafetensorsStreamer:
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
             memory_limit: Optional[int] = None,
-            distribution_group: Optional[Any] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
@@ -298,14 +302,8 @@ class SafetensorsStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
 
-        distribution_group is a group the caller owns, for distributed streaming to run its
-        collectives on instead of one the streamer creates: a torch.distributed.ProcessGroup, or any
-        object with the methods of distributed_streamer.collectives.Collectives. Its members are the
-        ranks that share the read, whatever RUNAI_STREAMER_DIST_GLOBAL says; each of them calls this
-        with the same arguments, in the same order, and any other process gets a ValueError. The
-        caller keeps the group: the streamer never destroys, caches or retires it, also when a stream
-        fails, and RUNAI_STREAMER_DIST_TIMEOUT does not apply to it. Nothing else may run collectives
-        on it from this call until the streamer exits. See docs/src/usage.md.
+        When the streamer borrows a group, every member must make the same distributed reads
+        in the same order and reserve the group for the streamer until context exit.
         """
         # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.
@@ -399,7 +397,6 @@ class SafetensorsStreamer:
             owned=owned,
             discover_ranks=is_distributed,
             memory_limit=memory_limit,
-            distribution_group=distribution_group,
         )
         self._log_ring()
 

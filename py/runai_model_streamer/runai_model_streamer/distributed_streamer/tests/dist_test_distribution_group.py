@@ -204,11 +204,11 @@ class TestALentGroup(unittest.TestCase):
         return expected
 
     @staticmethod
-    def stream(requests, device="cpu", **kwargs):
+    def stream(requests, device="cpu", distribution_group=None):
         """Every range in the order it arrived, as (file, index, bytes), and what the inner streamer
         made of the group while it streamed."""
-        with DistributedStreamer() as streamer:
-            streamer.stream_files(requests, None, device, True, **kwargs)
+        with DistributedStreamer(distribution_group=distribution_group) as streamer:
+            streamer.stream_files(requests, None, device, True)
             inner = streamer.distributed_streamer
             seen = {
                 "is_distributed": streamer.is_distributed,
@@ -279,16 +279,33 @@ class TestALentGroup(unittest.TestCase):
         first = self.files([[256] * 6])
         group = lent_group()
         with patch.dict(os.environ, ENV), torch_collectives() as seen:
-            with DistributedStreamer() as streamer:
+            with DistributedStreamer(distribution_group=group) as streamer:
                 for _ in range(2):
-                    streamer.stream_files(first, None, "cpu", True, distribution_group=group)
+                    streamer.stream_files(first, None, "cpu", True)
                     got = {(f, i): t.numpy().tobytes() for f, i, t in streamer.get_chunks()}
                     self.assertEqual(got, self.expected(first))
             again, _ = self.stream(first, distribution_group=group)
 
         self.assertEqual({(f, i): data for f, i, data in again}, self.expected(first))
         self.assertFalse({"new_group", "destroy_process_group"} & {name for name, _ in seen})
+        self.assertEqual([used for name, used in seen if name == "barrier"], [group, group])
         self.assert_still_the_callers(group)
+
+    def test_2_close_the_full_group_before_opening_a_subgroup(self):
+        requests = self.files([[32] * 8])
+        full = lent_group()
+        members = list(range(self.world_size - 1))
+        subgroup = dist.new_group(ranks=members, backend="gloo", timeout=LENT_TIMEOUT)
+        _LENT.append(subgroup)
+        with patch.dict(os.environ, ENV), torch_collectives() as seen:
+            self.stream(requests, distribution_group=full)
+            if self.rank in members:
+                got, _ = self.stream(requests, distribution_group=subgroup)
+                self.assertEqual({(f, i): data for f, i, data in got}, self.expected(requests))
+        barriers = [group for name, group in seen if name == "barrier"]
+        expected = [full, subgroup] if self.rank in members and len(members) > 1 else [full]
+        self.assertEqual(barriers, expected)
+        self.assert_still_the_callers(full)
 
     def test_2_a_process_outside_the_group_is_refused(self):
         requests = self.files([[100, 100]])
@@ -344,16 +361,15 @@ class TestALentGroup(unittest.TestCase):
         with patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "1", "RUNAI_STREAMER_DIST_TIMEOUT": "600"}), \
                 torch_collectives() as seen:
             with self.assertRaises(Exception):
-                with DistributedStreamer() as streamer:
+                with DistributedStreamer(distribution_group=group) as streamer:
                     inner = streamer.distributed_streamer
-                    streamer.stream_files(requests, None, "cpu", True, distribution_group=group)
+                    streamer.stream_files(requests, None, "cpu", True)
                     for _ in streamer.get_chunks():
                         pass
         elapsed = time.monotonic() - started
 
         self.assertLess(elapsed, 120, "the stream waited on RUNAI_STREAMER_DIST_TIMEOUT")
         self.assertIsNone(inner.distribution_group)
-        self.assertFalse(inner.group_is_lent)
         self.assertEqual({name for name, _ in seen} - {"broadcast", "all_reduce"}, set(),
                          "no barrier, and no group created or destroyed")
         self.assertTrue(all(used is group for _, used in seen))

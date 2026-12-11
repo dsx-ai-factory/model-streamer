@@ -424,10 +424,13 @@ def get_backend_for_device(device: str) -> Optional[str]:
     return get_backends().get(str(device).split(":", 1)[0])
 
 class DistributedStreamer:
-    def __init__(self) -> None:
+    """Use one caller-owned distribution group for all distributed reads on this streamer."""
+
+    def __init__(self, *, distribution_group: Optional[Any] = None) -> None:
+        lent_group = None if distribution_group is None else lent_collectives(distribution_group)
         self.file_streamer = FileStreamer()
         self.params = _distributedStreamerParams()
-        self.distributed_streamer = _distributedStreamer(self.file_streamer)
+        self.distributed_streamer = _distributedStreamer(self.file_streamer, lent_group)
         self.is_distributed = False
         self._ring_info: Optional[Tuple[int, int, int, str]] = None
 
@@ -454,7 +457,7 @@ class DistributedStreamer:
 
         Only once distribution is lost for the job, and never with a lent group: a member that fell
         back alone would leave the others waiting in the caller's group, so recovery is the caller's."""
-        return self.params.lent_group is None and _distribution_is_lost()
+        return self.distributed_streamer.lent_group is None and _distribution_is_lost()
 
     def get_device_free_memory(self, device: str) -> int:
         """Free bytes on this rank's device.
@@ -542,7 +545,7 @@ class DistributedStreamer:
         else:
             raise ValueError(f"Invalid value for RUNAI_STREAMER_DIST: {enable_dist}")
 
-        if self.params.lent_group is not None:
+        if self.distributed_streamer.lent_group is not None:
             if self.is_distributed:
                 self.set_is_distributed_on_lent_group(enable_dist, device)
             return
@@ -637,7 +640,7 @@ class DistributedStreamer:
         a lost distribution: that flag is this rank's alone, and converges only through the
         streamer's own group creation, which never runs here - a rank that fell back on it would
         leave the other members waiting in the caller's group."""
-        if len(self.params.lent_group.ranks()) < 2:
+        if len(self.distributed_streamer.lent_group.ranks()) < 2:
             self.is_distributed = False
             return
         if device == "cpu":
@@ -674,18 +677,13 @@ class DistributedStreamer:
             discover_ranks: bool = True,
             ring_buffers: Optional[int] = None,
             memory_limit: Optional[int] = None,
-            distribution_group: Optional[Any] = None,
     ) -> None:
         """discover_ranks=False skips the discovery of the local ranks, a collective over all the ranks of the process
         group, for a read that runs without its peers. Distributed streaming discovers them regardless.
 
         memory_limit is the bytes of host ring for THIS process. It overrides RUNAI_STREAMER_MEMORY_LIMIT, is
         never divided between the ranks on the node, and is floored at the largest range in the request. None
-        keeps the environment variable or the default.
-
-        distribution_group is a group the caller owns, for distributed streaming to run its collectives on
-        instead of creating one: a torch.distributed.ProcessGroup or any object with the methods of Collectives.
-        See SafetensorsStreamer.stream_files for what it takes and what the caller keeps."""
+        keeps the environment variable or the default."""
 
         # Normalised HERE so no spelling of the host reaches a comparison against "cpu": those decide
         # whether a buffer is handed over and whether this host can broadcast, and None or
@@ -695,8 +693,6 @@ class DistributedStreamer:
         # Cleared before dispatch, so a call that builds no ring - or raises before it does - reports
         # nothing rather than whatever the previous call left behind.
         self._ring_info = None
-
-        self.params.lent_group = None if distribution_group is None else lent_collectives(distribution_group)
 
         # A discovery failure must not fail the load. Discovery runs a collective, and its failure
         # - gloo missing, no interface, a peer that never joined - already ended distribution for
@@ -815,8 +811,6 @@ class _distributedStreamerParams:
         # was needed. A ring every rank sends from is sized from THIS, not from what this rank
         # happens to have free.
         self.min_device_free_memory = None
-        # The group the caller lent for this stream, or None for one the streamer creates.
-        self.lent_group: Optional[Collectives] = None
  
     def get_group_size(self) -> int:
         if not dist.is_initialized():
@@ -953,7 +947,7 @@ class _distributedStreamer:
     # sized a ring to send from gets.
     predicted: Optional[List[List[List[SlotRange]]]] = None
 
-    def __init__(self, file_streamer : FileStreamer) -> None:
+    def __init__(self, file_streamer: FileStreamer, lent_group: Optional[Collectives] = None) -> None:
         self.file_streamer = file_streamer
         self.device = None
         self.sends_directly = False
@@ -965,10 +959,9 @@ class _distributedStreamer:
         self.group_size = 1
         self.rank = 0
         self.original_group_rank = 0
-        # The group this streamer distributes over, as Collectives: its own, or one the caller
-        # lent. A lent group belongs to the caller, so it is never destroyed, cached or retired.
+        self.lent_group = lent_group
+        # Only a group actually used for a distributed read needs a barrier at exit.
         self.distribution_group: Optional[Collectives] = None
-        self.group_is_lent = False
         # The job the held group belongs to; a handle held across init_process_group cycles is the
         # dead job's and must not be returned for the new one (see create_distribution_group).
         self.group_job = None
@@ -991,17 +984,12 @@ class _distributedStreamer:
         return self
 
     def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
-        self.close_group(poisoned=exc_type is not None)
-        return
-
-    def close_group(self, poisoned: bool) -> None:
-        """End this streamer's use of its group: a barrier, then the release."""
         if self.distribution_group is not None:
             # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
             # next stream must not inherit it from the cache. The barrier's own failure counts -
             # and so does is_error: a broadcast failure the CALLER caught inside the with block
             # arrives here with exc_type None, yet the group's pairs are just as closed.
-            poisoned = poisoned or self.is_error
+            poisoned = exc_type is not None or self.is_error
             try:
                 # Only attempt a barrier if there was no exception.
                 if not poisoned:
@@ -1171,24 +1159,11 @@ class _distributedStreamer:
         self.groups_by_ranks = params.groups_by_ranks
         self.broadcast_timeout = params.broadcast_timeout
         self.distribution_backend = params.distribution_backend
-        if params.lent_group is not None:
-            self.borrow_group(params.lent_group)
-            return self.distribution_group
-        if self.group_is_lent:
-            self.release_group()
-        self.distribution_group = self.create_distribution_group()
+        if self.lent_group is None:
+            self.distribution_group = self.create_distribution_group()
+        else:
+            self.distribution_group = self.lent_group
         return self.distribution_group
-
-    def borrow_group(self, lent: Collectives) -> None:
-        """Distribute over a group the caller lent. A group of the streamer's own, held from an
-        earlier stream, is closed first as __exit__ would close it; one lent earlier is only let go
-        of."""
-        if self.distribution_group is lent:
-            return
-        if not self.group_is_lent:
-            self.close_group(poisoned=False)
-        self.distribution_group = lent
-        self.group_is_lent = True
 
     def release_group(self, poisoned: bool = False) -> None:
         """Let go of the distribution group, if there is one. Local to this rank: no barrier.
@@ -1211,10 +1186,7 @@ class _distributedStreamer:
         this rank's missing entry makes every rank recreate together."""
         group = self.distribution_group
         self.distribution_group = None
-        if group is None:
-            return
-        if self.group_is_lent:
-            self.group_is_lent = False
+        if group is None or self.lent_group is not None:
             return
         process_group = group.process_group
         if not self.group_is_cached:

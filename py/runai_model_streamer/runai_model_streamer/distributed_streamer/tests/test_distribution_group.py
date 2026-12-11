@@ -145,9 +145,8 @@ class TheDecisionOnALentGroup(unittest.TestCase):
     """set_is_distributed takes nothing from the default group or from this rank's own history."""
 
     def decide(self, lent, device="cuda:0", enable_dist="auto", measurable=True):
-        streamer = DistributedStreamer()
+        streamer = DistributedStreamer(distribution_group=lent)
         streamer.params.max_chunk = MAX_CHUNK
-        streamer.params.lent_group = lent
         real_tensor = torch.tensor
         with patch.dict(os.environ, {"RUNAI_STREAMER_DIST": enable_dist}), \
                 patch.object(module, "get_backend_for_device",
@@ -208,36 +207,23 @@ class TheStreamDoesNotFallBackOnALentGroup(unittest.TestCase):
     in the caller's group, so the fallbacks for a lost distribution do not apply."""
 
     def test_a_discovery_failure_raises(self):
-        streamer = DistributedStreamer()
+        streamer = DistributedStreamer(distribution_group=LentGroup())
         with a_job(), \
                 patch.object(module, "_distribution_is_lost", return_value=True), \
                 patch.object(_distributedStreamerParams, "set_params",
                              side_effect=RuntimeError("discovery failed")):
             with self.assertRaisesRegex(RuntimeError, "discovery failed"):
-                streamer.stream_files([], None, "cuda:0", True, distribution_group=LentGroup())
+                streamer.stream_files([], None, "cuda:0", True)
 
     def test_a_group_that_is_not_one_is_refused_before_anything_runs(self):
-        streamer = DistributedStreamer()
-        with patch.object(_distributedStreamerParams, "set_params",
-                          side_effect=AssertionError("the stream started")):
-            with self.assertRaises(TypeError):
-                streamer.stream_files([], None, "cuda:0", True, distribution_group=object())
+        with self.assertRaisesRegex(TypeError, "distribution_group"):
+            DistributedStreamer(distribution_group=object())
 
 
-def worker(held=None, cached=True, lent=False):
-    """An inner streamer holding `held`: one of its own groups, or a lent one."""
-    streamer = _distributedStreamer(None)
-    streamer.distribution_group = held
-    streamer.group_is_cached = cached
-    streamer.group_is_lent = lent
+def worker_using(lent):
+    streamer = _distributedStreamer(None, lent)
+    streamer.create_group(_distributedStreamerParams())
     return streamer
-
-
-def params_for(lent):
-    params = _distributedStreamerParams()
-    params.lent_group = lent
-    params.groups_by_ranks = [[0, 1]]
-    return params
 
 
 @contextlib.contextmanager
@@ -263,24 +249,22 @@ class TheLentGroupIsNeverTheStreamersOwn(unittest.TestCase):
         self.assertEqual(self.cache, {("global", 2, "test"): self.other})
 
     def test_it_is_used_as_the_distribution_group(self):
-        streamer = worker()
+        streamer = _distributedStreamer(None, self.lent)
         with no_group_of_its_own(self.cache) as (destroy, _):
-            self.assertIs(streamer.create_group(params_for(self.lent)), self.lent)
-        self.assertTrue(streamer.group_is_lent)
+            self.assertIs(streamer.create_group(_distributedStreamerParams()), self.lent)
         self.assert_untouched(destroy)
 
     def test_a_release_only_lets_go_of_it(self):
         for poisoned in (False, True):
             with self.subTest(poisoned=poisoned):
-                streamer = worker(self.lent, lent=True)
+                streamer = worker_using(self.lent)
                 with no_group_of_its_own(self.cache) as (destroy, _):
                     streamer.release_group(poisoned=poisoned)
                 self.assertIsNone(streamer.distribution_group)
-                self.assertFalse(streamer.group_is_lent)
                 self.assert_untouched(destroy)
 
     def test_the_stream_ends_with_a_barrier_on_it(self):
-        streamer = worker(self.lent, lent=True)
+        streamer = worker_using(self.lent)
         with no_group_of_its_own(self.cache) as (destroy, barrier):
             streamer.__exit__(None, None, None)
         self.assertEqual(self.lent.names(), ["barrier"])
@@ -291,7 +275,7 @@ class TheLentGroupIsNeverTheStreamersOwn(unittest.TestCase):
         for raised, caught in ((True, False), (False, True)):
             with self.subTest(raised=raised, caught=caught):
                 lent = LentGroup()
-                streamer = worker(lent, lent=True)
+                streamer = worker_using(lent)
                 streamer.is_error = caught
                 exc = RuntimeError("stream failed") if raised else None
                 with no_group_of_its_own(self.cache) as (destroy, _):
@@ -301,44 +285,10 @@ class TheLentGroupIsNeverTheStreamersOwn(unittest.TestCase):
                 self.assert_untouched(destroy)
                 self.assertNotIn(("retired",), self.cache)
 
-    def test_the_same_group_lent_again_is_kept(self):
-        streamer = worker(self.lent, lent=True)
-        with no_group_of_its_own(self.cache):
-            streamer.create_group(params_for(self.lent))
-        self.assertIs(streamer.distribution_group, self.lent)
+    def test_an_unused_group_has_no_exit_barrier(self):
+        with _distributedStreamer(None, self.lent):
+            pass
         self.assertEqual(self.lent.calls, [])
-
-    def test_a_group_lent_before_is_let_go_of_without_a_barrier(self):
-        earlier = LentGroup()
-        streamer = worker(earlier, lent=True)
-        with no_group_of_its_own(self.cache):
-            streamer.create_group(params_for(self.lent))
-        self.assertIs(streamer.distribution_group, self.lent)
-        self.assertEqual(earlier.calls, [])
-
-    def test_a_group_of_the_streamers_own_is_closed_before_one_is_lent(self):
-        """As __exit__ would close it: a barrier, then the release its backend calls for."""
-        own = MagicMock(name="own_device_group")
-        streamer = worker(ProcessGroupCollectives(own, [0, 1]), cached=False)
-        with no_group_of_its_own(self.cache) as (destroy, barrier):
-            streamer.create_group(params_for(self.lent))
-        barrier.assert_called_once_with(group=own)
-        destroy.assert_called_once_with(group=own)
-        self.assertIs(streamer.distribution_group, self.lent)
-        self.assertTrue(streamer.group_is_lent)
-
-    def test_the_streamer_creates_its_own_once_nothing_is_lent(self):
-        streamer = worker(self.lent, lent=True)
-        created = MagicMock(name="created_group")
-        with patch.object(module, "_group_cache", {}), \
-                patch.dict(os.environ, {"RUNAI_STREAMER_DIST_GLOBAL": "1"}), \
-                patch.object(dist, "is_initialized", return_value=True), \
-                patch.object(dist, "get_world_size", return_value=2), \
-                patch.object(dist, "new_group", return_value=created):
-            group = streamer.create_group(params_for(None))
-        self.assertIs(group.process_group, created)
-        self.assertFalse(streamer.group_is_lent)
-        self.assertEqual(self.lent.calls, [], "a lent group is let go of without a collective")
 
 
 class TheRankComesFromTheLentGroup(unittest.TestCase):
@@ -347,8 +297,8 @@ class TheRankComesFromTheLentGroup(unittest.TestCase):
 
     def test_rank_size_and_global_ranks(self):
         lent = LentGroup(ranks=[2, 0, 3], index=0)
-        streamer = worker()
-        params = params_for(lent)
+        streamer = _distributedStreamer(None, lent)
+        params = _distributedStreamerParams()
         params.groups_by_ranks = [[0, 1], [2, 3]]
         params.my_global_rank = 2
         for global_mode in ("0", "1"):
@@ -365,7 +315,7 @@ class TheRankComesFromTheLentGroup(unittest.TestCase):
     def test_a_broadcast_names_its_source_by_index(self):
         """Global ranks 5 and 7, so an index and a global rank cannot be mistaken for each other."""
         lent = LentGroup(ranks=[5, 7], index=1)
-        streamer = worker(lent, lent=True)
+        streamer = worker_using(lent)
         streamer.set_rank()
         sent = torch.arange(1, 9, dtype=torch.uint8)
         metadata = torch.zeros(4, 4, dtype=torch.int64)
@@ -381,7 +331,7 @@ class TheRankComesFromTheLentGroup(unittest.TestCase):
 
     def test_a_posted_broadcast_names_its_source_by_index(self):
         lent = LentGroup(ranks=[5, 7], index=1)
-        streamer = worker(lent, lent=True)
+        streamer = worker_using(lent)
         streamer.set_rank()
         streamer.device = "cpu"
         streamer.receive_buffers = 1

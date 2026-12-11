@@ -1,14 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
-"""distribution_group reaches the distributed streamer from both stream methods, through the mock
-shim too, and only on the read of the model: the header reads run on every rank alone."""
+"""The group is bound when the streamer is opened, including through the path-rewriting shim."""
 
-import inspect
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from runai_model_streamer.distributed_streamer.collectives import Collectives
 from runai_model_streamer.distributed_streamer.distributed_streamer import DistributedStreamer
 from runai_model_streamer.safetensors_streamer.safetensors_streamer import SafetensorsStreamer
 from runai_model_streamer.safetensors_streamer.streamer_mock import StreamerPatcher
@@ -17,58 +16,31 @@ FILE_DIR = "test_files"
 FILE_NAME = "test.safetensors"
 LOCAL_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCAL_FILE = os.path.join(LOCAL_DIR, FILE_DIR, FILE_NAME)
-GROUP = object()
 
 
-class TheGroupReachesTheDistributedStreamer(unittest.TestCase):
-    def test_both_stream_methods_take_it(self):
-        """What a caller tests for before passing one."""
-        for method in (SafetensorsStreamer.stream_file, SafetensorsStreamer.stream_files,
-                       StreamerPatcher.MockSafetensorsStreamer.stream_file,
-                       StreamerPatcher.MockSafetensorsStreamer.stream_files):
-            with self.subTest(method=method.__qualname__):
-                self.assertIn("distribution_group", inspect.signature(method).parameters)
-
-    def groups_passed(self, open_streamer, stream):
-        """The distribution_group of every DistributedStreamer.stream_files call. The real streamer
-        runs without it, since there is no process group here to distribute over."""
-        passed = []
-        real = DistributedStreamer.stream_files
-
-        def record(streamer, *args, distribution_group=None, **kwargs):
-            passed.append(distribution_group)
-            return real(streamer, *args, **kwargs)
-
-        with patch.object(DistributedStreamer, "stream_files", record):
-            with open_streamer() as streamer:
-                stream(streamer)
-                names = [name for name, _ in streamer.get_tensors()]
-        self.assertTrue(names, "the file was not read")
-        return passed
-
-    def assert_only_the_model_read_has_it(self, passed):
-        self.assertIs(passed[-1], GROUP)
-        self.assertEqual(passed[:-1], [None] * (len(passed) - 1))
-
-    def test_stream_files_passes_it_to_the_model_read(self):
-        self.assert_only_the_model_read_has_it(self.groups_passed(
-            SafetensorsStreamer,
-            lambda streamer: streamer.stream_files([LOCAL_FILE], distribution_group=GROUP)))
-
-    def test_stream_file_passes_it_to_the_model_read(self):
-        self.assert_only_the_model_read_has_it(self.groups_passed(
-            SafetensorsStreamer,
-            lambda streamer: streamer.stream_file(LOCAL_FILE, distribution_group=GROUP)))
-
-    def test_the_mock_shim_passes_it_on(self):
-        fake_path = f"s3://my-fake-bucket/{FILE_DIR}/{FILE_NAME}"
+class ConstructorBoundGroup(unittest.TestCase):
+    def test_safetensors_and_shim_keep_the_group_across_reads(self):
         patcher = StreamerPatcher(local_bucket_path=LOCAL_DIR)
-        for stream in (
-            lambda shim: shim.stream_file(fake_path, None, "cpu", distribution_group=GROUP),
-            lambda shim: shim.stream_files([fake_path], None, "cpu", distribution_group=GROUP),
-        ):
-            self.assert_only_the_model_read_has_it(
-                self.groups_passed(patcher.create_mock_streamer, stream))
+        remote_file = f"s3://my-fake-bucket/{FILE_DIR}/{FILE_NAME}"
+        for factory, path in ((SafetensorsStreamer, LOCAL_FILE), (patcher.create_mock_streamer, remote_file)):
+            group = MagicMock(spec=Collectives)
+            group.ranks.return_value = [0]
+            group.rank.return_value = 0
+            with self.subTest(factory=factory), patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "1"}):
+                with factory(distribution_group=group) as streamer:
+                    for read, paths in ((streamer.stream_file, path), (streamer.stream_files, [path])):
+                        with self.assertRaisesRegex(TypeError, "distribution_group"):
+                            read(paths, distribution_group=object())
+                        group.ranks.reset_mock()
+                        read(paths, is_distributed=True)
+                        self.assertTrue(list(streamer.get_tensors()))
+                        group.ranks.assert_called_once_with()  # model read, never the header reads
+                group.barrier.assert_not_called()  # A singleton reads locally.
+
+    def test_lower_level_read_cannot_replace_the_group_either(self):
+        with DistributedStreamer() as streamer:
+            with self.assertRaisesRegex(TypeError, "distribution_group"):
+                streamer.stream_files([], None, "cpu", True, distribution_group=object())
 
 
 if __name__ == "__main__":

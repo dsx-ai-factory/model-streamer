@@ -165,7 +165,7 @@ To enable global mode, set `RUNAI_STREAMER_DIST_GLOBAL=1`.
 By default the streamer creates the group that distributed streaming broadcasts over, and destroys a device group
 (`nccl`, `xccl`) when the streamer exits, so every streamer pays again for setting up a communicator and for its first
 collective. A caller that already holds a connected group over the ranks that should share the read can lend it
-instead, as `distribution_group`:
+instead, by passing `distribution_group` to the `SafetensorsStreamer` or `DistributedStreamer` constructor:
 
 ```python
 import torch.distributed as dist
@@ -173,9 +173,8 @@ from runai_model_streamer import SafetensorsStreamer
 
 group = dist.new_group(backend="nccl")  # or a group the caller already holds
 
-with SafetensorsStreamer() as streamer:
-    streamer.stream_files(file_paths, device=f"cuda:{local_rank}", is_distributed=True,
-                          distribution_group=group)
+with SafetensorsStreamer(distribution_group=group) as streamer:
+    streamer.stream_files(file_paths, device=f"cuda:{local_rank}", is_distributed=True)
     for name, tensor in streamer.get_tensors():
         tensors[name] = tensor
 ```
@@ -193,14 +192,16 @@ protocol in `runai_model_streamer/distributed_streamer/collectives.py`):
 
 A lent group follows these rules:
 
+- **One group per streamer.** All distributed reads on this streamer use the same group. To use another group,
+  finish the current `with` block on every member and open a new streamer. The next streamer can also borrow the same group.
 - **The caller owns it.** The streamer never creates, caches, destroys or retires it, also when a stream fails. A failed
   collective raises, and recovering the group is up to the caller.
 - **Its members are the ranks that share the read**, whatever `RUNAI_STREAMER_DIST_GLOBAL` says. Every member calls
-  `stream_files` with the same arguments, in the same order. A process that is not a member gets a `ValueError`.
+  `stream_files` with the same arguments, in the same order. Constructing the streamer on a nonmember raises `ValueError`.
 - **Its own timeout applies.** `RUNAI_STREAMER_DIST_TIMEOUT` is not applied to it, and a group without a timeout waits
   for a member that never arrives.
-- **Nothing else may run collectives on it** from the call to `stream_files` until the streamer exits (the end of its
-  `with` block), which ends with a barrier on the group.
+- **Nothing else may run collectives on it** from the first distributed read until the streamer exits. A healthy
+  context that used the group ends with a barrier on that group.
 - **The processes on each host are still counted over the default process group**, because buffer sizes and storage
   concurrency depend on how many processes share a host. The count is made once per job, the first time a rank streams
   with `is_distributed=True`, and every rank of the job takes part in it.

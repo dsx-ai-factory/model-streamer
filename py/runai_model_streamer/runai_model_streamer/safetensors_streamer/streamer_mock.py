@@ -181,13 +181,13 @@ class StreamerPatcher:
 
     # === Shim for SafetensorsStreamer ===
        
-    def create_mock_streamer(self, *args, **kwargs):
-        return self.MockSafetensorsStreamer(self)
+    def create_mock_streamer(self, *, distribution_group: Optional[Any] = None):
+        return self.MockSafetensorsStreamer(self, distribution_group=distribution_group)
 
     class MockSafetensorsStreamer:
-        def __init__(self, patcher: StreamerPatcher):
+        def __init__(self, patcher: StreamerPatcher, *, distribution_group: Optional[Any] = None):
             self.patcher = patcher
-            self.original_streamer = OriginalSafetensorsStreamer()
+            self.original_streamer = OriginalSafetensorsStreamer(distribution_group=distribution_group)
             self.files_to_tensors_metadata = {}
 
         def __enter__(self) -> "MockSafetensorsStreamer":
@@ -203,8 +203,7 @@ class StreamerPatcher:
                           device: Optional[str] = "cpu", is_distributed: bool = False,
                           tensor_names: Optional[Collection[str]] = None,
                           owned: bool = True,
-                          memory_limit: Optional[int] = None,
-                          distribution_group: Optional[Any] = None) -> None:
+                          memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
             self.files_to_tensors_metadata = {}
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
@@ -216,7 +215,6 @@ class StreamerPatcher:
                 tensor_names=tensor_names,
                 owned=owned,
                 memory_limit=memory_limit,
-                distribution_group=distribution_group,
             )
             self.files_to_tensors_metadata = self.original_streamer.files_to_tensors_metadata
             return res
@@ -225,8 +223,7 @@ class StreamerPatcher:
                            device: Optional[str] = "cpu", is_distributed: bool = False,
                            tensor_names: Optional[Collection[str]] = None,
                            owned: bool = True,
-                           memory_limit: Optional[int] = None,
-                           distribution_group: Optional[Any] = None) -> None:
+                           memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
@@ -237,7 +234,6 @@ class StreamerPatcher:
                 tensor_names=tensor_names,
                 owned=owned,
                 memory_limit=memory_limit,
-                distribution_group=distribution_group,
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:
