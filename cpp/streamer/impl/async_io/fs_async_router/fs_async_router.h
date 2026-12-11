@@ -73,9 +73,8 @@ class FsAsyncRouter
         // Whether each group's direct reads go to io-wq. See AsyncIoConfig::async_direct.
         std::vector<bool> async_direct;
 
-        // Whether each group's files are spread over several direct descriptors and capped in reads
-        // per file (Workload::direct_fds, Workload::file_depth). NFS with the switch on - see
-        // spreads_reads().
+        // Whether each group's files are read through several direct descriptors
+        // (Workload::direct_fds). NFS with the switch on - see spreads_reads().
         std::vector<bool> spreads;
     };
 
@@ -101,9 +100,9 @@ class FsAsyncRouter
                   common::Device destination, const RegisterPolicy & registers = nullptr,
                   bool direct_async = true);
 
-    // Whether reads on a mount of this type are spread: several direct descriptors per file and a cap
-    // on the reads of one file in flight. NFS only, matched as a prefix so `nfs4` counts. Its direct
-    // reads go to io-wq as well, which is what makes the descriptors and the cap matter.
+    // Whether reads on a mount of this type are spread over several direct descriptors per file. NFS
+    // only, matched as a prefix so `nfs4` counts. Its direct reads go to io-wq as well, which is what
+    // makes the descriptors matter.
     static bool spreads_reads(const std::string & fs_type);
 
     // Captures the shared state by value and never `this`, so the workers it builds outlive this

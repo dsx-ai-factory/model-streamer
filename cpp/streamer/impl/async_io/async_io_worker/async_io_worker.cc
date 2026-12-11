@@ -415,24 +415,13 @@ void AsyncIoWorker::enqueue(Workload && workload)
         for (const auto & chunk : batch.chunks)
         {
             const auto id = _chunks.add(chunk, workload_id, batch_index);
-            const QueuedChunk queued{ id, chunk.offset, chunk.bytesize, chunk.buffer };
-            if (wl.workload.file_depth > 0)
-            {
-                hold_back(batch.path, wl.workload.file_depth, wl.workload.file_depth_strict, queued);
-            }
-            else
-            {
-                _queue->enqueue(queued, 1);   // cost 1
-            }
+            _queue->enqueue(QueuedChunk{ id, chunk.offset, chunk.bytesize, chunk.buffer }, 1);   // cost 1
             ++queued_chunks;
             ++wl.fds[batch_index].pending_chunks;
         }
     }
 
     wl.remaining_chunks = queued_chunks;
-
-    // Now rather than on the next pump, so the base sees chunks to submit for this workload.
-    fill_from_backlog();
 
     // Nothing to read: every task was zero-sized and has already been answered.
     if (wl.remaining_chunks == 0)
@@ -918,7 +907,7 @@ void AsyncIoWorker::stage_pending(posix_io::RequestId id)
     {
         // Its workload was aborted while this sat in the queue. Nothing left to answer for it; give
         // back the window credit and forget it.
-        free_slot(id);
+        _queue->complete(1);
         _chunks.release(id);
         return;
     }
@@ -1454,106 +1443,7 @@ unsigned AsyncIoWorker::waiting_for_a_buffer() const
 
 bool AsyncIoWorker::has_deferred_work() const
 {
-    return _copies_issued > 0 || !_waiting.empty() || !_backlog.empty();
-}
-
-void AsyncIoWorker::pre_pump()
-{
-    fill_from_backlog();
-}
-
-void AsyncIoWorker::hold_back(const std::string & path, unsigned depth, bool strict, const QueuedChunk & chunk)
-{
-    // Behind the file's earlier chunks, wherever that file sits in the backlog, so one file's chunks
-    // keep their order across workloads.
-    for (auto & file : _backlog)
-    {
-        if (file.path == path)
-        {
-            file.chunks.push_back(chunk);
-            return;
-        }
-    }
-
-    _backlog.push_back(FileBacklog{ path, depth, strict, { chunk } });
-}
-
-void AsyncIoWorker::fill_from_backlog()
-{
-    if (_queue == nullptr)
-    {
-        return;
-    }
-
-    // Room is what the window can still take. Chunks already moved to the queue count against it,
-    // so the backlog never runs ahead of the window and a later file is chosen only when a slot is
-    // actually free.
-    while (!_backlog.empty() && _queue->inflight() + _queue->pending() < _queue->capacity())
-    {
-        // The oldest file still under its cap. Few files are ever queued at once, so a scan is cheap.
-        auto file = _backlog.begin();
-        for (; file != _backlog.end(); ++file)
-        {
-            if (_file_reads[file->path] < file->depth)
-            {
-                break;
-            }
-        }
-
-        if (file == _backlog.end())
-        {
-            // Every queued file is at its cap. Unless the cap is strict it is a preference, not a
-            // limit on the window: the slot goes to the LEAST loaded file, so the overflow is spread
-            // too rather than piled on the oldest file. A window left empty cost up to 27% against a
-            // server bound by latency (24 of 64 slots used on a 17-shard model).
-            auto least = _backlog.end();
-            for (auto other = _backlog.begin(); other != _backlog.end(); ++other)
-            {
-                if (!other->strict && (least == _backlog.end() || _file_reads[other->path] < _file_reads[least->path]))
-                {
-                    least = other;
-                }
-            }
-
-            if (least == _backlog.end())
-            {
-                return;   // every queued file is at a strict cap; a completion will free one
-            }
-            file = least;
-        }
-
-        const auto chunk = file->chunks.front();
-        file->chunks.pop_front();
-
-        ++_file_reads[file->path];
-        _counted_against.emplace(chunk.id, file->path);
-        _queue->enqueue(chunk, 1);   // cost 1
-
-        if (file->chunks.empty())
-        {
-            _backlog.erase(file);
-        }
-    }
-}
-
-void AsyncIoWorker::free_slot(posix_io::RequestId id)
-{
-    _queue->complete(1);
-
-    const auto counted = _counted_against.find(id);
-    if (counted == _counted_against.end())
-    {
-        return;   // not read through the backlog
-    }
-
-    const auto reads = _file_reads.find(counted->second);
-    ASSERT(reads != _file_reads.end() && reads->second > 0)
-        << "freeing a slot of " << counted->second << " that holds none";
-    if (--reads->second == 0)
-    {
-        _file_reads.erase(reads);
-    }
-    _counted_against.erase(counted);
+    return _copies_issued > 0 || !_waiting.empty();
 }
 
 void AsyncIoWorker::complete_chunk(posix_io::RequestId id, common::ResponseCode ret)
@@ -1580,7 +1470,7 @@ void AsyncIoWorker::complete_chunk(posix_io::RequestId id, common::ResponseCode 
                 // The read is done with its slot: the bytes are in pinned host memory and the window
                 // means reads in flight. Holding it until the copy retired cost a read its place,
                 // which is the whole reason the pool is no longer sized by the window.
-                free_slot(id);
+                _queue->complete(1);
                 return;
             }
 
@@ -1611,7 +1501,7 @@ void AsyncIoWorker::account_chunk(posix_io::RequestId id, common::ResponseCode r
     // was issued gave its slot back when the read landed.
     if (free_slot)
     {
-        this->free_slot(id);
+        _queue->complete(1);
     }
 
     const auto wlit = _inflight.find(workload_id);
@@ -1810,12 +1700,6 @@ void AsyncIoWorker::abort_all(common::ResponseCode code)
     {
         _queue->clear();
     }
-
-    // The backlog's chunks belong to the workloads finalized below, and _queue->clear() just released
-    // every slot the window held, so the per-file counts go with them.
-    _backlog.clear();
-    _file_reads.clear();
-    _counted_against.clear();
 
     // Then wait, and only then report. The order is the whole fix: report-then-abandon declares
     // buffers free while the kernel may still write to them.

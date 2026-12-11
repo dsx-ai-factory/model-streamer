@@ -154,24 +154,6 @@ unsigned Config::resolve_fs_direct_fds()
     return static_cast<unsigned>(used);
 }
 
-unsigned Config::resolve_fs_direct_file_depth()
-{
-    const auto value = utils::getenv<unsigned long>("RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH",
-                                                    default_fs_direct_file_depth);
-    const auto used = std::min(value, max_fs_direct_file_depth);
-    if (used != value)
-    {
-        LOG(WARNING) << "RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH=" << value << " is above "
-                     << max_fs_direct_file_depth << "; using " << used;
-    }
-    return static_cast<unsigned>(used);
-}
-
-bool Config::resolve_fs_direct_file_depth_strict()
-{
-    return utils::getenv<bool>("RUNAI_STREAMER_FS_DIRECT_FILE_DEPTH_STRICT", default_fs_direct_file_depth_strict);
-}
-
 unsigned Config::to_concurrency(unsigned long value, const char * source)
 {
     // Caps BEFORE narrowing. The variables are parsed as 64-bit, so a cast alone would wrap:

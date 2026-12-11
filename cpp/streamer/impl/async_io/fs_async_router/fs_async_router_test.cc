@@ -305,8 +305,8 @@ posix_io::MountCapability nfs4(const std::string &)
     return posix_io::MountCapability{ makedev(0, 51), false, "nfs4", false /* block_backed */ };
 }
 
-// NFS is no block device, yet its direct reads go to io-wq, and its files are spread: several
-// descriptors and a cap on the reads of one file. A local mount beside it only gets io-wq.
+// NFS is no block device, yet its direct reads go to io-wq, and its files are read through several
+// descriptors. A local mount beside it only gets io-wq.
 TEST(FsAsyncRouter, Nfs_Reads_Go_To_Io_Wq_And_Are_Spread)
 {
     FsAsyncRouter router(direct_candidates, with_mounts([](const std::string & directory)
@@ -321,13 +321,13 @@ TEST(FsAsyncRouter, Nfs_Reads_Go_To_Io_Wq_And_Are_Spread)
 
     ASSERT_EQ(groups.spreads.size(), 2u) << "one answer per group, like the depth";
     EXPECT_TRUE(groups.async_direct[0]) << "NFS: direct reads go to io-wq";
-    EXPECT_TRUE(groups.spreads[0]) << "NFS: spread over descriptors and files";
+    EXPECT_TRUE(groups.spreads[0]) << "NFS: spread over descriptors";
     EXPECT_TRUE(groups.async_direct[1]) << "ext4 on md RAID: io-wq";
     EXPECT_FALSE(groups.spreads[1]) << "a block device gains nothing from spreading";
 }
 
-// Buffered io_uring reads on NFS are spread too: they always go to io-wq, so without the cap a whole
-// window lands on one file just the same.
+// Buffered io_uring reads on NFS are spread too: they always go to io-wq, whose workers would
+// otherwise share one descriptor just the same.
 TEST(FsAsyncRouter, Buffered_Nfs_Reads_Are_Spread_As_Well)
 {
     FsAsyncRouter router(async_candidates, with_mounts(nfs4));
@@ -353,9 +353,8 @@ TEST(FsAsyncRouter, The_Kill_Switch_Turns_Nfs_Spreading_Off)
     EXPECT_FALSE(groups.spreads[0]);
 }
 
-// libaio issues every read inline and has no io-wq, but several descriptors still spare NFS its
-// per-open lock context, so NFS under libaio is spread too.
-TEST(FsAsyncRouter, Libaio_Spreads_Nfs_Too)
+// libaio issues every read inline and has no io-wq, so NFS under libaio is left as it was.
+TEST(FsAsyncRouter, Libaio_Does_Not_Spread_Nfs)
 {
     FsAsyncRouter router(libaio_candidates, with_direct(nfs4));
     ASSERT_EQ(router.resolve(), common::ResponseCode::Success);
@@ -364,7 +363,7 @@ TEST(FsAsyncRouter, Libaio_Spreads_Nfs_Too)
     const auto groups = router.groups(request_for({ "/nfs/a.st" }), FsQueueDepth(512), common::Device::host());
 
     ASSERT_EQ(groups.spreads.size(), 1u);
-    EXPECT_TRUE(groups.spreads[0]);
+    EXPECT_FALSE(groups.spreads[0]);
 }
 
 // Nor does libaio ask for io-wq on a block device: it has none, and the flag keys the engine, so a
