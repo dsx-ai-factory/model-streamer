@@ -5,11 +5,13 @@
  */
 
 #include "azure/azure.h"
+#include "azure/azcache_provider/azcache_provider_loader.h"
 #include "azure/client/client.h"
 
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "common/backend_api/object_storage/list_files_impl.h"
 #include "common/client_mgr/client_mgr.h"
@@ -138,6 +140,15 @@ common::backend_api::ResponseCode_t obj_create_client(common::backend_api::Objec
     common::ResponseCode ret = common::ResponseCode::Success;
     try
     {
+        // Export SI_streamingChunkSize once before AzureClientMgr::pop() so libStorageDirect.so sees
+        // RunAI's chunk size at dlopen() and concurrent workers cannot race setenv() against getenv()/dlopen().
+        if (client_initial_config)
+        {
+            static std::once_flag export_chunk_once;
+            std::call_once(export_chunk_once, [chunk_size = client_initial_config->default_storage_chunk_size]() {
+                AzCacheProviderLoader::export_si_streaming_chunk_size(chunk_size);
+            });
+        }
         *out_client_handle = AzureClientMgr::pop(*client_initial_config);
         g_max_inflight_bytes.store(static_cast<AzureClient *>(*out_client_handle)->max_inflight_bytes());
     }

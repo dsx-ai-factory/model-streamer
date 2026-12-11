@@ -17,6 +17,7 @@ runai_portable_so(
         "//common/exception",
         "//utils/semver",
         "//azure/client",
+        "//azure/azcache_provider",
     ],
     ldscript = ":azure.ldscript",
 )
