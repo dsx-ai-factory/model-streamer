@@ -5,10 +5,10 @@
 
 #include "azure/azcache_provider/azcache_provider_loader.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <filesystem>
-#include <algorithm>
 
 #include "common/exception/exception.h"
 #include "utils/dylib/dylib.h"
@@ -30,6 +30,7 @@ constexpr const char* CACHE_PROVIDER_PACKAGE = "py_dacs_client";
 constexpr const char* CACHE_PROVIDER_LIB = "libStorageDirect.so";
 constexpr const char* DEFAULT_CACHE_PROVIDER_PATH =
     "/opt/cache-client/usr/local/lib/python3.10/dist-packages/py_dacs_client/libStorageDirect.so";
+constexpr const char* SI_STREAMING_CHUNK_SIZE_ENV = "SI_streamingChunkSize";
 
 /**
  * Use dladdr on a symbol known to live in libstreamerazure.so to locate
@@ -216,7 +217,10 @@ CacheLibHandle::~CacheLibHandle()
 
 // --- AzCacheProviderLoader implementation ---
 
-std::shared_ptr<AzCacheProviderLoader> AzCacheProviderLoader::from_env()
+namespace
+{
+
+CacheProviderConfig resolve_env_config()
 {
     CacheProviderConfig config;
     config.mode = CacheMode::Auto;
@@ -280,7 +284,42 @@ std::shared_ptr<AzCacheProviderLoader> AzCacheProviderLoader::from_env()
         }
     }
 
-    return std::make_shared<AzCacheProviderLoader>(config);
+    return config;
+}
+
+} // anonymous namespace
+
+void AzCacheProviderLoader::export_si_streaming_chunk_size(size_t chunk_bytesize)
+{
+    const CacheProviderConfig config = resolve_env_config();
+    if (config.mode == CacheMode::Disabled ||
+        (config.mode == CacheMode::Auto && config.lib_path.empty()))
+    {
+        return;
+    }
+
+    const char* existing = std::getenv(SI_STREAMING_CHUNK_SIZE_ENV);
+    if (existing != nullptr && existing[0] != '\0')
+    {
+        LOG(DEBUG) << "AzCacheProvider: preserving existing "
+                   << SI_STREAMING_CHUNK_SIZE_ENV << "=" << existing;
+        return;
+    }
+
+    const std::string val = std::to_string(chunk_bytesize);
+    if (setenv(SI_STREAMING_CHUNK_SIZE_ENV, val.c_str(), 1) == 0)
+    {
+        LOG(INFO) << "AzCacheProvider: exported " << SI_STREAMING_CHUNK_SIZE_ENV << "=" << val;
+    }
+    else
+    {
+        LOG(WARNING) << "AzCacheProvider: failed to export " << SI_STREAMING_CHUNK_SIZE_ENV;
+    }
+}
+
+std::shared_ptr<AzCacheProviderLoader> AzCacheProviderLoader::from_env()
+{
+    return std::make_shared<AzCacheProviderLoader>(resolve_env_config());
 }
 
 AzCacheProviderLoader::AzCacheProviderLoader(const CacheProviderConfig& config)

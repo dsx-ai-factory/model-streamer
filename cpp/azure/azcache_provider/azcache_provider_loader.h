@@ -79,6 +79,9 @@ public:
      */
     static std::shared_ptr<AzCacheProviderLoader> from_env();
 
+    // Export chunk_bytesize as SI_streamingChunkSize when Azure cache is enabled (preserves explicit overrides).
+    static void export_si_streaming_chunk_size(size_t chunk_bytesize);
+
     /**
      * Create a loader with explicit configuration (for testing).
      */
