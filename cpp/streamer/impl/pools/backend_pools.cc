@@ -154,14 +154,6 @@ void BackendPools::push_async(dev_t device, size_t block, unsigned depth, bool r
         }
     }
 
-    // DESCRIPTORS ARE SHARED BETWEEN THE READERS, like the depth above: each reader opens its own set
-    // for the files it is given, so a per-file number handed to every reader would multiply by the
-    // reader count. The pool knows its readers whichever branch above found it.
-    if (workload.direct_fds > 1 && pool->threads() > 1)
-    {
-        workload.direct_fds = std::max(1u, workload.direct_fds / pool->threads());
-    }
-
     pool->push(std::move(workload));
 }
 

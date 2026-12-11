@@ -13,7 +13,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <vector>
 
 #include "posix_io/engine_factory/engine_factory.h"
@@ -189,12 +188,8 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
     void drain_batch(std::atomic<bool> & stopped) override;
 
     // A copy still in flight is work this worker owes, even with an empty window and an idle engine.
-    // Without this the pool would park on its queue and the workload would never finalize. So are
-    // chunks still waiting in the per-file backlog.
+    // Without this the pool would park on its queue and the workload would never finalize.
     bool has_deferred_work() const override;
-
-    // Move chunks from the per-file backlog into the window - see fill_from_backlog().
-    void pre_pump() override;
 
     // Buffers beyond the window, by default. RUNAI_STREAMER_INTERNAL_DEVICE_COPY_DEPTH overrides it.
     static constexpr unsigned DefaultCopyDepth = 2;
@@ -261,45 +256,6 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
  private:
     // Closes a batch's optional descriptors. Only once nothing staged can still name them.
     void close_extras(BatchFd & batch_fd);
-
-    // Chunks of a workload that caps its reads per file (Workload::file_depth), held back until their
-    // file has room.
-    //
-    // A file server reading one file cold gets nothing from many concurrent reads of it: on Linux each
-    // extra reader of the same file mostly waits, on a CPU. A deep window spent on one file therefore
-    // costs the server CPU and buys no throughput. The same window spread over several files is
-    // served in parallel. So a capped workload's chunks wait here, one list per file in the order the
-    // files arrived, and fill_from_backlog() lets `depth` of each file into the window before any file
-    // gets more - and, with Workload::file_depth_strict, never more.
-    //
-    // Workloads are still taken whole and in order, and the oldest file with room always goes first,
-    // so the window only spreads to a later file when the earlier ones are at their cap. Nothing here
-    // reorders delivery: every chunk taken from here is already one of an admitted workload's.
-    struct FileBacklog
-    {
-        std::string path;
-        unsigned depth = 0;
-        bool strict = false;   // Workload::file_depth_strict
-        std::deque<QueuedChunk> chunks;
-    };
-    std::deque<FileBacklog> _backlog;
-
-    // Window slots each file holds, for chunks that came through the backlog. Keyed by path because
-    // consecutive workloads usually read the same file.
-    std::map<std::string, unsigned> _file_reads;
-
-    // Which file each such chunk counts against, until its window slot is given back.
-    std::map<posix_io::RequestId, std::string> _counted_against;
-
-    // Queue `chunk` behind the other chunks of its file.
-    void hold_back(const std::string & path, unsigned depth, bool strict, const QueuedChunk & chunk);
-
-    // Move chunks from the backlog into the window, oldest file with room first, while the window has
-    // room. Called whenever a slot may have been freed and when a workload arrives.
-    void fill_from_backlog();
-
-    // Give back a chunk's window slot, and its file's share of it if it came through the backlog.
-    void free_slot(posix_io::RequestId id);
 
     // Every batch of every in-flight workload, each of which holds or will open one descriptor.
     size_t _primaries_reserved = 0;
