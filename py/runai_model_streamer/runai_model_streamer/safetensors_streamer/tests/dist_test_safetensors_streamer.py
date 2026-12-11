@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -89,6 +90,33 @@ class TestDistributedSafetensorsStreamer(unittest.TestCase):
 
             self.assertTrue(res)
 
+    def test_a_lent_group_yields_what_the_streamers_own_group_yields(self):
+        """Names, order and bytes, through every layer down to the distributed streamer."""
+        file_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_files", "test.safetensors")
+        lent = dist.new_group(ranks=list(range(self.world_size)), backend="gloo")
+        # Kept for the life of the process: dropping a gloo group can block in its destructor.
+        _LENT.append(lent)
+
+        def load(**kwargs):
+            with SafetensorsStreamer() as run_sf:
+                run_sf.stream_file(file_path, None, "cpu", True, **kwargs)
+                return [(name, tensor.dtype, tensor.shape, tensor.view(-1).view(torch.uint8).clone())
+                        for name, tensor in run_sf.get_tensors()]
+
+        env_vars = {"RUNAI_STREAMER_DIST": "1", "RUNAI_STREAMER_DIST_BUFFER_MIN_BYTESIZE": "0"}
+        with unittest.mock.patch.dict(os.environ, env_vars):
+            own = load()
+            with unittest.mock.patch.object(dist, "new_group",
+                                            side_effect=AssertionError("a group was created")):
+                lent_load = load(distribution_group=lent)
+
+        self.assertTrue(own)
+        self.assertEqual([entry[:3] for entry in lent_load], [entry[:3] for entry in own])
+        for (name, _, _, ours), (_, _, _, theirs) in zip(lent_load, own):
+            self.assertTrue(torch.equal(ours, theirs), name)
+
+
+_LENT = []
 
 
 class TestTensorNamesDistributedFiltering(unittest.TestCase):

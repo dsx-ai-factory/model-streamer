@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Collection, Iterator, Optional
+from typing import Any, Collection, Iterator, Optional
 from collections import Counter
 import torch
 import glob
@@ -255,6 +256,7 @@ class SafetensorsStreamer:
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
             memory_limit: Optional[int] = None,
+            distribution_group: Optional[Any] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -266,6 +268,7 @@ class SafetensorsStreamer:
             tensor_names=tensor_names,
             owned=owned,
             memory_limit=memory_limit,
+            distribution_group=distribution_group,
         )
 
 
@@ -278,6 +281,7 @@ class SafetensorsStreamer:
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
             memory_limit: Optional[int] = None,
+            distribution_group: Optional[Any] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
@@ -293,6 +297,15 @@ class SafetensorsStreamer:
         memory_limit is the bytes of host ring for this process. It overrides
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
+
+        distribution_group is a group the caller owns, for distributed streaming to run its
+        collectives on instead of one the streamer creates: a torch.distributed.ProcessGroup, or any
+        object with the methods of distributed_streamer.collectives.Collectives. Its members are the
+        ranks that share the read, whatever RUNAI_STREAMER_DIST_GLOBAL says; each of them calls this
+        with the same arguments, in the same order, and any other process gets a ValueError. The
+        caller keeps the group: the streamer never destroys, caches or retires it, also when a stream
+        fails, and RUNAI_STREAMER_DIST_TIMEOUT does not apply to it. Nothing else may run collectives
+        on it from this call until the streamer exits. See docs/src/usage.md.
         """
         # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.
@@ -386,6 +399,7 @@ class SafetensorsStreamer:
             owned=owned,
             discover_ranks=is_distributed,
             memory_limit=memory_limit,
+            distribution_group=distribution_group,
         )
         self._log_ring()
 

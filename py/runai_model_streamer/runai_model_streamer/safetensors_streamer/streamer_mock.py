@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -202,7 +203,8 @@ class StreamerPatcher:
                           device: Optional[str] = "cpu", is_distributed: bool = False,
                           tensor_names: Optional[Collection[str]] = None,
                           owned: bool = True,
-                          memory_limit: Optional[int] = None) -> None:
+                          memory_limit: Optional[int] = None,
+                          distribution_group: Optional[Any] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
             self.files_to_tensors_metadata = {}
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
@@ -214,6 +216,7 @@ class StreamerPatcher:
                 tensor_names=tensor_names,
                 owned=owned,
                 memory_limit=memory_limit,
+                distribution_group=distribution_group,
             )
             self.files_to_tensors_metadata = self.original_streamer.files_to_tensors_metadata
             return res
@@ -222,7 +225,8 @@ class StreamerPatcher:
                            device: Optional[str] = "cpu", is_distributed: bool = False,
                            tensor_names: Optional[Collection[str]] = None,
                            owned: bool = True,
-                           memory_limit: Optional[int] = None) -> None:
+                           memory_limit: Optional[int] = None,
+                           distribution_group: Optional[Any] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
@@ -233,6 +237,7 @@ class StreamerPatcher:
                 tensor_names=tensor_names,
                 owned=owned,
                 memory_limit=memory_limit,
+                distribution_group=distribution_group,
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:

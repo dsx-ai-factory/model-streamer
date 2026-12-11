@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """The predicted path posts one transfer per sender and never waits for metadata.
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import torch
 
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer.distribution_source import (
     Filled,
     SlotRange,
@@ -65,7 +67,7 @@ def streamer(rank, group_size, predicted, receive_buffers=2):
     s.group_size = group_size
     s.original_group_rank = rank
     s.local_group_global_ranks = list(range(group_size))
-    s.distribution_group = GROUP
+    s.distribution_group = ProcessGroupCollectives(GROUP, list(range(group_size)))
     s.rank = rank
     s.predicted = predicted
     s.device = "cpu"

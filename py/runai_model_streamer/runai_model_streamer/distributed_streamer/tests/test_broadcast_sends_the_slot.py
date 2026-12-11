@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """broadcast() sends the slot it was given, and yields views into THAT slot.
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import torch
 
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer.distribution_source import SlotRange
 from runai_model_streamer.distributed_streamer.distributed_streamer import (
     _distributedStreamer,
@@ -26,6 +28,13 @@ from runai_model_streamer.distributed_streamer.distributed_streamer import (
 GROUP = object()
 
 
+class Completed:
+    """A posted broadcast that the fakes below have already carried out."""
+
+    def wait(self):
+        pass
+
+
 class Sender(unittest.TestCase):
     """One rank, which is therefore always the broadcasting rank."""
 
@@ -34,7 +43,7 @@ class Sender(unittest.TestCase):
         self.streamer.group_size = 1
         self.streamer.original_group_rank = 0
         self.streamer.local_group_global_ranks = [0]
-        self.streamer.distribution_group = GROUP
+        self.streamer.distribution_group = ProcessGroupCollectives(GROUP, [0])
         self.streamer.rank = 0
 
         self.sent_tensors = []
@@ -51,8 +60,9 @@ class Sender(unittest.TestCase):
 
         chunks_to_read = [len(ranges)] if chunks_to_read is None else chunks_to_read
 
-        def record(tensor, src=None, group=None):
+        def record(tensor, src=None, group=None, async_op=False):
             self.sent_tensors.append(tensor)
+            return Completed()
 
         with patch(
             "runai_model_streamer.distributed_streamer.distributed_streamer.dist.broadcast",
@@ -143,7 +153,7 @@ class Receiver(unittest.TestCase):
         self.streamer.group_size = 2
         self.streamer.original_group_rank = 1
         self.streamer.local_group_global_ranks = [0, 1]
-        self.streamer.distribution_group = GROUP
+        self.streamer.distribution_group = ProcessGroupCollectives(GROUP, [0, 1])
         self.streamer.rank = 1
 
         self.received_buffer = torch.arange(
@@ -158,12 +168,13 @@ class Receiver(unittest.TestCase):
         production code hands over - which is how the real one learns what is coming."""
         peer_rows = [(7, 3, size, offset)]
 
-        def fake(tensor, src=None, group=None):
+        def fake(tensor, src=None, group=None, async_op=False):
             self.sent_tensors.append((tensor, src))
             if tensor is self.received_metadata:
                 tensor[0, 0] = len(peer_rows)
                 for i, row in enumerate(peer_rows):
                     tensor[i + 1] = torch.tensor(list(row))
+            return Completed()
 
         chunks_to_read = [1]
         with patch(

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Ishan
 # SPDX-FileCopyrightText: Copyright (c) 2026 Polisetty V R K Jyothendra Varma
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -55,6 +56,12 @@ from runai_model_streamer.distributed_streamer.staged_source import (
 
 from runai_model_streamer.distributed_streamer.direct_source import (
     DirectDistributionSource,
+)
+
+from runai_model_streamer.distributed_streamer.collectives import (
+    Collectives,
+    ProcessGroupCollectives,
+    lent_collectives,
 )
 
 from runai_model_streamer.distributed_streamer.partition import (
@@ -442,6 +449,13 @@ class DistributedStreamer:
             return 1
         return dist.get_world_size()
 
+    def may_fall_back(self) -> bool:
+        """Whether a failure before the stream may end in plain streaming instead of a raise.
+
+        Only once distribution is lost for the job, and never with a lent group: a member that fell
+        back alone would leave the others waiting in the caller's group, so recovery is the caller's."""
+        return self.params.lent_group is None and _distribution_is_lost()
+
     def get_device_free_memory(self, device: str) -> int:
         """Free bytes on this rank's device.
 
@@ -457,8 +471,9 @@ class DistributedStreamer:
         return free
 
     def get_min_device_free_memory(self, device: str) -> int:
-        """The smallest free memory among the ranks of the distribution group: every rank under
-        RUNAI_STREAMER_DIST_GLOBAL, otherwise the ranks on this node.
+        """The smallest free memory among the ranks of the distribution group: the members of the
+        group the caller lent, every rank under RUNAI_STREAMER_DIST_GLOBAL, otherwise the ranks on
+        this node.
 
         The group is created here, by every rank, before anyone decides. That is what lets a node fall
         back while another distributes: creating a group is the only collective that needs every rank
@@ -489,7 +504,7 @@ class DistributedStreamer:
         # of slack against those megabytes. A warmup collective here would make the reading exact
         # and buy nothing either reader needs, while adding one more place for a group to stall.
         free_memory = torch.tensor([mine], dtype=torch.int64, device=device)
-        dist.all_reduce(free_memory, op=dist.ReduceOp.MIN, group=group)
+        group.all_reduce(free_memory, dist.ReduceOp.MIN)
         smallest = int(free_memory.item())
 
         # TOGETHER, and not as a fallback. A device torch cannot read is a device the caller cannot
@@ -526,6 +541,11 @@ class DistributedStreamer:
             self.is_distributed = True
         else:
             raise ValueError(f"Invalid value for RUNAI_STREAMER_DIST: {enable_dist}")
+
+        if self.params.lent_group is not None:
+            if self.is_distributed:
+                self.set_is_distributed_on_lent_group(enable_dist, device)
+            return
 
         # check if torch distributed is initialized and there are more than one process
         if self.is_distributed:
@@ -608,17 +628,41 @@ class DistributedStreamer:
                 self.distributed_streamer.release_group(poisoned=True)
                 self.is_distributed = False
                 return
-            # KEPT, not only compared. It is the one free-memory figure the group agrees on, and a
-            # ring they all send from has to be sized from it rather than from each rank's own.
-            self.params.min_device_free_memory = free_memory
-            required = dist_device_bytes_required(self.params.max_chunk, self.params.metadata_rows)
-            if free_memory < required:
-                logger.warning(f"[RunAI Streamer][Distributed] Warning: Not enough memory on the device for distributed streaming - fallback to non distributed streaming, free memory: {free_memory} bytes, required minimun: {required} bytes")
-                self.is_distributed = False
-                # THE GROUP IS KEPT, although this rank will not stream through it. Creating one needs
-                # every rank of the JOB, while this decision is taken per node - so a node that
-                # released would ask for a new group alone on the next read, and block there until the
-                # timeout. __exit__ releases it, where every rank does so together.
+            self.apply_group_free_memory(free_memory)
+
+    def set_is_distributed_on_lent_group(self, enable_dist: str, device: str) -> None:
+        """set_is_distributed for a group the caller lent, from what every member of it shares.
+
+        Not from the default group's backend, which says nothing about the lent group. And not from
+        a lost distribution: that flag is this rank's alone, and converges only through the
+        streamer's own group creation, which never runs here - a rank that fell back on it would
+        leave the other members waiting in the caller's group."""
+        if len(self.params.lent_group.ranks()) < 2:
+            self.is_distributed = False
+            return
+        if device == "cpu":
+            # As on the streamer's own gloo group: host tensors are distributed on request only, and only a
+            # group whose collectives take host tensors can carry them.
+            self.is_distributed = enable_dist == "1"
+            if not self.is_distributed:
+                logger.info("[RunAI Streamer][Distributed] Note: a distribution_group distributes a CPU device only when RUNAI_STREAMER_DIST is `1` - fallback to non distributed streaming")
+            return
+        if can_measure_device_memory(device):
+            self.apply_group_free_memory(self.get_min_device_free_memory(device))
+
+    def apply_group_free_memory(self, free_memory: int) -> None:
+        """Keep the free memory the group agreed, and fall back when it cannot hold the staging buffers."""
+        # KEPT, not only compared. It is the one free-memory figure the group agrees on, and a
+        # ring they all send from has to be sized from it rather than from each rank's own.
+        self.params.min_device_free_memory = free_memory
+        required = dist_device_bytes_required(self.params.max_chunk, self.params.metadata_rows)
+        if free_memory < required:
+            logger.warning(f"[RunAI Streamer][Distributed] Warning: Not enough memory on the device for distributed streaming - fallback to non distributed streaming, free memory: {free_memory} bytes, required minimun: {required} bytes")
+            self.is_distributed = False
+            # THE GROUP IS KEPT, although this rank will not stream through it. Creating one needs
+            # every rank of the JOB, while this decision is taken per node - so a node that
+            # released would ask for a new group alone on the next read, and block there until the
+            # timeout. __exit__ releases it, where every rank does so together.
 
     def stream_files(
             self,
@@ -630,13 +674,18 @@ class DistributedStreamer:
             discover_ranks: bool = True,
             ring_buffers: Optional[int] = None,
             memory_limit: Optional[int] = None,
+            distribution_group: Optional[Any] = None,
     ) -> None:
         """discover_ranks=False skips the discovery of the local ranks, a collective over all the ranks of the process
         group, for a read that runs without its peers. Distributed streaming discovers them regardless.
 
         memory_limit is the bytes of host ring for THIS process. It overrides RUNAI_STREAMER_MEMORY_LIMIT, is
         never divided between the ranks on the node, and is floored at the largest range in the request. None
-        keeps the environment variable or the default."""
+        keeps the environment variable or the default.
+
+        distribution_group is a group the caller owns, for distributed streaming to run its collectives on
+        instead of creating one: a torch.distributed.ProcessGroup or any object with the methods of Collectives.
+        See SafetensorsStreamer.stream_files for what it takes and what the caller keeps."""
 
         # Normalised HERE so no spelling of the host reaches a comparison against "cpu": those decide
         # whether a buffer is handed over and whether this host can broadcast, and None or
@@ -647,6 +696,8 @@ class DistributedStreamer:
         # nothing rather than whatever the previous call left behind.
         self._ring_info = None
 
+        self.params.lent_group = None if distribution_group is None else lent_collectives(distribution_group)
+
         # A discovery failure must not fail the load. Discovery runs a collective, and its failure
         # - gloo missing, no interface, a peer that never joined - already ended distribution for
         # the job (_lose_distribution, which is what the check below recognizes); this load still
@@ -655,7 +706,7 @@ class DistributedStreamer:
         try:
             self.params.set_params(file_stream_requests, discover_ranks or is_distributed)
         except Exception:
-            if not _distribution_is_lost():
+            if not self.may_fall_back():
                 raise
             logger.warning(
                 "[RunAI Streamer][Distributed] Warning: local rank discovery failed - "
@@ -674,7 +725,7 @@ class DistributedStreamer:
             try:
                 self.distributed_streamer.create_group(self.params)
             except Exception:
-                if not _distribution_is_lost():
+                if not self.may_fall_back():
                     raise
                 logger.warning(
                     "[RunAI Streamer][Distributed] Warning: could not create the distribution "
@@ -764,6 +815,8 @@ class _distributedStreamerParams:
         # was needed. A ring every rank sends from is sized from THIS, not from what this rank
         # happens to have free.
         self.min_device_free_memory = None
+        # The group the caller lent for this stream, or None for one the streamer creates.
+        self.lent_group: Optional[Collectives] = None
  
     def get_group_size(self) -> int:
         if not dist.is_initialized():
@@ -912,7 +965,10 @@ class _distributedStreamer:
         self.group_size = 1
         self.rank = 0
         self.original_group_rank = 0
-        self.distribution_group = None
+        # The group this streamer distributes over, as Collectives: its own, or one the caller
+        # lent. A lent group belongs to the caller, so it is never destroyed, cached or retired.
+        self.distribution_group: Optional[Collectives] = None
+        self.group_is_lent = False
         # The job the held group belongs to; a handle held across init_process_group cycles is the
         # dead job's and must not be returned for the new one (see create_distribution_group).
         self.group_job = None
@@ -935,25 +991,29 @@ class _distributedStreamer:
         return self
 
     def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
-        if self.distribution_group:
+        self.close_group(poisoned=exc_type is not None)
+        return
+
+    def close_group(self, poisoned: bool) -> None:
+        """End this streamer's use of its group: a barrier, then the release."""
+        if self.distribution_group is not None:
             # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
             # next stream must not inherit it from the cache. The barrier's own failure counts -
             # and so does is_error: a broadcast failure the CALLER caught inside the with block
             # arrives here with exc_type None, yet the group's pairs are just as closed.
-            poisoned = exc_type is not None or self.is_error
+            poisoned = poisoned or self.is_error
             try:
                 # Only attempt a barrier if there was no exception.
                 if not poisoned:
-                    torch.distributed.barrier(group=self.distribution_group)
+                    self.distribution_group.barrier()
             except BaseException:
                 poisoned = True
                 raise
             finally:
                 # ALWAYS let go of the group; evict and retire it only when it is poisoned.
                 self.release_group(poisoned=poisoned)
-        return
 
-    def create_distribution_group(self) -> Optional[dist.ProcessGroup]:
+    def create_distribution_group(self) -> Collectives:
         current_job = _caches_for_this_job()
         if self.distribution_group and self.group_job is current_job:
             return self.distribution_group
@@ -963,7 +1023,7 @@ class _distributedStreamer:
         # uncached one was this instance's only reference, so it is retired here - dropping it
         # would run a dead job's destructor.
         if self.distribution_group is not None and not self.group_is_cached:
-            _retire(self.distribution_group)
+            _retire(self.distribution_group.process_group)
         self.distribution_group = None
         self.group_job = current_job
 
@@ -990,8 +1050,8 @@ class _distributedStreamer:
         else:
             group = self.create_local_distribution_group()
 
-        logger.debug(f"[RunAI Streamer][Distributed] Created distribution group with size {dist.get_world_size(group=group)}")
-        return group
+        logger.debug(f"[RunAI Streamer][Distributed] Created distribution group with size {len(self.local_group_global_ranks)}")
+        return ProcessGroupCollectives(group, self.local_group_global_ranks)
 
     def _new_distribution_groups(self, groups_by_ranks: List[List[int]]) -> List[Any]:
         """One new group per rank list, the backend NAMED on each - never the default group's
@@ -1102,19 +1162,39 @@ class _distributedStreamer:
 
         return my_local_group
 
-    def create_group(self, params: _distributedStreamerParams) -> dist.ProcessGroup:
-        """The distribution group, created on first use. A gloo group is kept for the job; a
-        device-backed one lives for this stream and is destroyed at release. Creating a group needs
-        every rank of the job, so every rank must call this together."""
+    def create_group(self, params: _distributedStreamerParams) -> Collectives:
+        """The distribution group: the one the caller lent, or the streamer's own, created on first
+        use. A gloo group is kept for the job; a device-backed one lives for this stream and is
+        destroyed at release. Creating a group needs every rank of the job, so every rank must call
+        this together."""
         self.my_global_rank = params.my_global_rank
         self.groups_by_ranks = params.groups_by_ranks
         self.broadcast_timeout = params.broadcast_timeout
         self.distribution_backend = params.distribution_backend
+        if params.lent_group is not None:
+            self.borrow_group(params.lent_group)
+            return self.distribution_group
+        if self.group_is_lent:
+            self.release_group()
         self.distribution_group = self.create_distribution_group()
         return self.distribution_group
 
+    def borrow_group(self, lent: Collectives) -> None:
+        """Distribute over a group the caller lent. A group of the streamer's own, held from an
+        earlier stream, is closed first as __exit__ would close it; one lent earlier is only let go
+        of."""
+        if self.distribution_group is lent:
+            return
+        if not self.group_is_lent:
+            self.close_group(poisoned=False)
+        self.distribution_group = lent
+        self.group_is_lent = True
+
     def release_group(self, poisoned: bool = False) -> None:
         """Let go of the distribution group, if there is one. Local to this rank: no barrier.
+
+        A group the caller lent is only let go of. The caller owns it, so it is never destroyed,
+        cached, evicted or retired, poisoned or not.
 
         A group that is NOT cached - device-backed, its backend named at creation - is DESTROYED
         here, as master always did: its communicator holds device memory (about 630 MiB per rank on
@@ -1133,21 +1213,28 @@ class _distributedStreamer:
         self.distribution_group = None
         if group is None:
             return
+        if self.group_is_lent:
+            self.group_is_lent = False
+            return
+        process_group = group.process_group
         if not self.group_is_cached:
-            dist.destroy_process_group(group=group)
+            dist.destroy_process_group(group=process_group)
             return
         if not poisoned:
             return
         for key, cached in list(_group_cache.items()):
             if key == ("retired",):
                 continue
-            if cached is group or (isinstance(cached, list) and group in cached):
+            if cached is process_group or (isinstance(cached, list) and process_group in cached):
                 del _group_cache[key]
                 _retire(cached)
 
     def set_rank(self) -> None:
-        self.rank = dist.get_rank(group=self.distribution_group)
-        self.original_group_rank = dist.get_rank()
+        """This rank's place in the distribution group, from the group itself."""
+        self.local_group_global_ranks = self.distribution_group.ranks()
+        self.group_size = len(self.local_group_global_ranks)
+        self.rank = self.distribution_group.rank()
+        self.original_group_rank = self.local_group_global_ranks[self.rank]
 
     def stream_files(
             self,
@@ -1186,7 +1273,6 @@ class _distributedStreamer:
         # create distribution group for configuring timeout and possibly broadcast locally in each node 
         # The group must be created before partitioning the tensors, in case the group will be local
         self.create_group(params)
-        self.group_size = dist.get_world_size(group=self.distribution_group)
 
         # set rank in the new distribution group
         self.set_rank()
@@ -1204,7 +1290,7 @@ class _distributedStreamer:
         # sizes_by_rank for the log, and total_chunks for the broadcast countdown.
         my_span = partition_for_rank(
             file_stream_requests,
-            dist.get_world_size(group=self.distribution_group),
+            self.group_size,
             self.rank,
         )
 
@@ -1381,7 +1467,7 @@ class _distributedStreamer:
 
         size = self.slot_shape[0] if self.sends_directly else 0
         both = torch.tensor([size, -size], dtype=torch.int64, device=self.device)
-        dist.all_reduce(both, op=dist.ReduceOp.MAX, group=self.distribution_group)
+        self.distribution_group.all_reduce(both, dist.ReduceOp.MAX)
         largest, smallest = int(both[0].item()), -int(both[1].item())
         if largest != smallest:
             raise RuntimeError(
@@ -1517,8 +1603,8 @@ class _distributedStreamer:
                 # miss - a missed one is a tensor that looks right and is overwritten next round.
                 #
                 # The staged source needs no event and ignores the one it is given: the slot is
-                # next written by its copy_ on this same stream, and received_buffer by
-                # dist.broadcast on NCCL's, which torch orders against this one - a dependency
+                # next written by its copy_ on this same stream, and received_buffer by the group's
+                # broadcast, which is ordered against this one (Collectives.broadcast) - a dependency
                 # master already relies on for borrowed views. A source the library refills has no
                 # such ordering, and that is what release() takes an event for.
                 for file_id, chunk_index, buffer in self.broadcast(
@@ -1555,10 +1641,10 @@ class _distributedStreamer:
             # arbitrary moment, possibly during interpreter shutdown.
             #
             # Nothing is lost by skipping it, and the bytes are safe for a reason worth stating,
-            # because it is NOT that the collective runs on this stream - an async_op send runs on
-            # NCCL's own. A slot nobody releases is never refilled, stream_predicted joins the send
-            # it posted on the way out, and the slot is a torch allocation that NCCL recordStreams,
-            # so the allocator will not hand that block to anyone else while the send reads it.
+            # because it is NOT that the collective runs on this stream - a send runs on the
+            # group's own. A slot nobody releases is never refilled, stream_predicted joins the send
+            # it posted on the way out, and the group keeps the slot's allocation reserved while the
+            # send reads it (Collectives.broadcast), so the allocator will not hand it to anyone else.
             outstanding[0] = None
             raise
         finally:
@@ -1713,8 +1799,7 @@ class _distributedStreamer:
                         continue
 
                     total = rows[-1].offset + rows[-1].size
-                    global_broadcasting_rank = self.local_group_global_ranks[broadcasting_rank]
-                    mine = global_broadcasting_rank == self.original_group_rank
+                    mine = broadcasting_rank == self.rank
 
                     # A SEND NEEDS ITS SLOT FIRST, and asking for one gives the previous one back. If
                     # the posted turn is also a send, consuming it here is what keeps this to one live
@@ -1750,8 +1835,7 @@ class _distributedStreamer:
                             reusable[index] = None
                         buffer = receiving[index][:total]
 
-                    work = dist.broadcast(buffer, global_broadcasting_rank,
-                                          group=self.distribution_group, async_op=True)
+                    work = self.distribution_group.broadcast(buffer, broadcasting_rank)
 
                     # RECORDED BEFORE THE CONSUME BELOW, which yields to the caller and can raise
                     # there. Until this assignment our own send exists only as a local, and the
@@ -1786,10 +1870,9 @@ class _distributedStreamer:
                     "disagree about how much this rank reads"
                 )
         finally:
-            # OUR OWN SEND MAY STILL BE READING THE SLOT. A send is posted with async_op=True, so
-            # NCCL runs it on its own stream: posting makes NCCL wait on this stream, never the
-            # other way round. Only wait() puts the dependency back, and on the way out of a
-            # failed round nothing else has.
+            # OUR OWN SEND MAY STILL BE READING THE SLOT. The group runs a send on a stream of its
+            # own: posting makes that stream wait on this one, never the other way round. Only
+            # wait() puts the dependency back, and on the way out of a failed round nothing else has.
             #
             # HERE, not in get_chunks. Closing this generator runs this finally FIRST, so the
             # release event recorded there lands after the collective.
@@ -1856,21 +1939,20 @@ class _distributedStreamer:
         total_broadcast_chunks = 0
 
         for broadcasting_rank in range(self.group_size):
-            # Map the local rank to its corresponding GLOBAL rank
+            # The GLOBAL rank, for the messages: the group itself is addressed by index
             global_broadcasting_rank = self.local_group_global_ranks[broadcasting_rank]
 
-            # self.original_group_rank is the GLOBAL rank of the current process
-            if global_broadcasting_rank == self.original_group_rank:
+            if broadcasting_rank == self.rank:
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Broadcasting")
                 chunks_to_read[0] -= chunk_count_in_batch
                 total_broadcast_chunks += chunk_count_in_batch
                 # broadcast metadata
-                dist.broadcast(batch_metadata_tensor, global_broadcasting_rank, group=self.distribution_group)
+                self.distribution_group.broadcast(batch_metadata_tensor, broadcasting_rank).wait()
 
                 # broadcast data
                 if chunk_count_in_batch > 0:
                     logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Broadcasting data of size {humanize.naturalsize(len(sent))}")
-                    dist.broadcast(sent, global_broadcasting_rank, group=self.distribution_group)
+                    self.distribution_group.broadcast(sent, broadcasting_rank).wait()
 
                 # yield
                     for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist():
@@ -1878,7 +1960,7 @@ class _distributedStreamer:
             else:
                 # receive metadata
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving metadata from rank {global_broadcasting_rank}")
-                dist.broadcast(received_metadata_tensor, global_broadcasting_rank, group=self.distribution_group)
+                self.distribution_group.broadcast(received_metadata_tensor, broadcasting_rank).wait()
 
                 received_chunk_count_in_batch = received_metadata_tensor[0, 0].item()
 
@@ -1907,7 +1989,7 @@ class _distributedStreamer:
 
                 received_data_buf_view = received_buffer[:total_data_size]
 
-                dist.broadcast(received_data_buf_view, global_broadcasting_rank, group=self.distribution_group)
+                self.distribution_group.broadcast(received_data_buf_view, broadcasting_rank).wait()
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Received data of size {humanize.naturalsize(total_data_size)}")
 
                 for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist():
