@@ -120,7 +120,8 @@ Model Streamer.
 
 ## Development
 
-Our repository is built using devcontainer ([Further reading](https://containers.dev/))
+Our repository is built using devcontainer ([Further reading](https://containers.dev/)).
+For a step-by-step setup that needs no GPU, see the [local development guide](docs/local-development.md).
 
 The following commands should run inside the dev container
 
@@ -194,7 +195,7 @@ Release tags use `X.Y.Z` without a `v` prefix or prerelease suffix. For example,
 record a source branch, so CI checks ancestry against the matching release
 branch. The tagged commit must already contain the release workflow and scripts.
 
-Write the release notes before tagging. Follow [Writing release notes](docs/writing-release-notes.md), land `docs/release-notes/X.Y.Z.md` on the release branch, and after the release is published set the GitHub release body from it with `gh release edit X.Y.Z --notes-file docs/release-notes/X.Y.Z.md`.
+Write the release notes in the GitHub release body. Follow [Writing release notes](docs/writing-release-notes.md).
 
 Before the first release, configure **Settings → Environments → pypi** with
 required reviewers. Manage the approver list in those settings and disable
@@ -260,6 +261,7 @@ lib/libstreamergcs.so
 lib/libstreamerazure.so
 LICENSE
 THIRD_PARTY_NOTICES.txt    Licenses of the third-party code linked into the libraries
+SOURCE_OFFER.txt           Where the source of the statically linked LGPL components is
 ```
 
 The archives contain the original build outputs without rebuilding or modifying
@@ -307,6 +309,9 @@ Model Streamer is licensed under the [Apache License 2.0](LICENSE).
 
 - `py/runai_model_streamer*/LICENSE` are symbolic links to the root [LICENSE](LICENSE), so
   that each Python wheel carries the license text. They are the same license, not a separate one.
+- [`SOURCE_OFFER.txt`](SOURCE_OFFER.txt) says where the corresponding source of the statically
+  linked LGPL components is (the `runai-model-streamer-sources-X.Y.Z.tar.gz` asset of the GitHub
+  release). Each wheel and each C/C++ SDK archive carries a copy.
 - The native libraries statically link third-party code. Each deliverable carries a `NOTICE`
   listing what it links, with each component's version, license and full upstream license and
   NOTICE texts:

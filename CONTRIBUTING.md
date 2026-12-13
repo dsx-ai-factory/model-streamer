@@ -8,6 +8,10 @@ We're excited to help you make your first contribution! Whether you're looking t
 
 Browse issues labeled `good first issue` or `help wanted` on GitHub for an easy introduction.
 
+You do not need a GPU or a cloud account to contribute. Most of the project builds, runs and tests with CPU
+tensors and local files. Start with the [local development guide](docs/local-development.md), which takes you
+from a fresh clone to a passing test run.
+
 ### Developers
 The main building blocks of Model Streamer are documented in the [docs](docs/README.md) folder. Here are the key components:
 - `cpp/streamer` - Core C++ streaming engine
@@ -16,7 +20,9 @@ The main building blocks of Model Streamer are documented in the [docs](docs/REA
 - `py/runai_model_streamer` - Python SDK
 - `py/runai_model_streamer_s3`, `py/runai_model_streamer_gcs`, `py/runai_model_streamer_azure` - Storage-specific Python packages
 
-We recommend reviewing the [README](README.md) to understand the system architecture and build process before making significant contributions.
+We recommend reviewing the [README](README.md) to understand the system architecture, and the
+[local development guide](docs/local-development.md) for building, testing and the map of the source tree,
+before making significant contributions.
 
 ## How to Contribute
 ### Signing Off Your Work
@@ -151,7 +157,7 @@ Help us keep the docs clear and useful by fixing typos, updating outdated inform
 - Open or Find an Issue – Non-trivial pull requests should be associated with a GitHub issue. Search existing issues first; if none fits, open one before you start work. See [Linking Pull Requests to Issues](#linking-pull-requests-to-issues).
 - Fork and Clone – Begin by forking the repository and cloning it to your local machine.
 - Create a Branch – Use a descriptive branch name, such as `feature/add-cool-feature` or `bugfix/fix-issue123`.
-- Make Changes – Keep your commits small, focused, and well-documented. For build and test instructions, refer to the [Development section](README.md#development) of the README.
+- Make Changes – Keep your commits small, focused, and well-documented. For build and test instructions, refer to the [local development guide](docs/local-development.md).
 - Submit a PR – For non-trivial changes, link the pull request to its issue (for example `Fixes #123` or `Relates to #123` in the description).
 - Coverage - Please look at the coverage change details and create unit tests, integration tests or end-to-end tests to cover new functionality or changes.
 
