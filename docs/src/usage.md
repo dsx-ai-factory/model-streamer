@@ -2,7 +2,7 @@
 
 ### Streaming
 
-Start streaming models by creating a `SafetensorsStreamer` object that will serve as a context manager. The `SafetensorsStreamer` object opens OS threads that will read the tensors from the Safetensor file to the CPU memory. Closing the object destroys the threads. You can control the number of concurrent threads with the environment variable `RUNAI_STREAMER_CONCURRENCY`.
+Start streaming models by creating a `SafetensorsStreamer` object that will serve as a context manager. The `SafetensorsStreamer` object opens the readers that read the tensors from the Safetensors file to the CPU memory. Closing the object releases them. You can control how many reads run at once with the environment variable `RUNAI_STREAMER_FS_QUEUE_DEPTH` for a file system and `RUNAI_STREAMER_OBJ_CONCURRENCY` for object storage. `RUNAI_STREAMER_CONCURRENCY` supplies either one when it is unset. See [the environment variables](env-vars.md).
 
 #### Streaming from a file system
 
@@ -332,7 +332,7 @@ extern "C" ssize_t blob_read(
 
 The cache provider has full control over how data is served and cached. The cache provider is responsible for serving data and managing its own cache lifecycle. How data is cached, populated, and evicted is entirely up to the cache provider implementation.
 
-The full API contract is defined in [`cpp/azure/azcache_provider/runai_azcache_provider.h`](../cpp/azure/azcache_provider/runai_azcache_provider.h). A test reference implementation is available at [`cpp/azure/azcache_provider/simple_file_cache_test.cc`](../cpp/azure/azcache_provider/simple_file_cache_test.cc).
+The full API contract is defined in [`cpp/azure/azcache_provider/runai_azcache_provider.h`](../../cpp/azure/azcache_provider/runai_azcache_provider.h). A test reference implementation is available at [`cpp/azure/azcache_provider/simple_file_cache_test.cc`](../../cpp/azure/azcache_provider/simple_file_cache_test.cc).
 
 ###### Debugging
 
