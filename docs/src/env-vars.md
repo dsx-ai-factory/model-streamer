@@ -36,6 +36,60 @@ Positive integer value, at most 1024. A larger value is capped, with a warning.
 
 8
 
+### RUNAI_STREAMER_FS_STRATEGY
+
+Since version 0.17.0
+
+Chooses how files are read from a file system: an ordered list of readers, best first. Object
+storage reads do not use it. The streamer uses the first reader this host can serve. It decides once,
+on its first file system read, and logs the choice at `INFO` along with the reason each earlier entry
+was passed over (set `RUNAI_STREAMER_LOG_TO_STDERR=1` and `RUNAI_STREAMER_LOG_LEVEL=INFO` to see
+it).
+
+| Name | How it reads |
+|---|---|
+| `io_uring_direct` | `io_uring`, with `O_DIRECT` |
+| `io_uring_buffered` | `io_uring`, through the page cache |
+| `libaio_direct` | Linux AIO (`libaio`), with `O_DIRECT` |
+| `sync_buffered` | A pool of threads making ordinary reads through the page cache. `RUNAI_STREAMER_FS_QUEUE_DEPTH` sets the thread count |
+
+Direct reads bypass the page cache. To read through it, for example so that a second load of the
+same model can be served from memory, put `io_uring_buffered` or `sync_buffered` first:
+
+```
+RUNAI_STREAMER_FS_STRATEGY=sync_buffered                       # the reader used before 0.17.0
+RUNAI_STREAMER_FS_STRATEGY="io_uring_buffered,sync_buffered"   # asynchronous, through the page cache
+```
+
+`io_uring` and `libaio` are probed rather than assumed: a container's seccomp profile can block
+`io_uring` on a kernel that has it, and a busy node can run out of AIO contexts. `sync_buffered`
+needs nothing, so a list that ends with it always resolves. A list with no entry this host can serve
+fails the load instead of falling back to a reader it does not name.
+
+A direct reader still decides file by file. Under `io_uring_direct`, a file whose mount refuses
+`O_DIRECT`, or whose offsets do not line up with its destination, is read through the page cache on
+the same ring. `libaio` has no asynchronous buffered mode, so under `libaio_direct` such a file goes
+to the synchronous reader. Files on memory-backed mounts (`tmpfs`, `ramfs`) always go to the
+synchronous reader.
+
+A C or C++ program can set the list for one streamer with `runai_file_streamer_set_fs_strategy()`,
+which takes precedence over this variable when it is called before the streamer's first file system
+read. The list is set once per streamer: after a successful call, or after a first read that parsed
+its list, a call with a valid list that differs returns
+`RUNAI_FILE_STREAMER_RESPONSE_FS_STRATEGY_CONFLICT` and changes nothing. A string that does not parse
+returns `RUNAI_FILE_STREAMER_RESPONSE_INVALID_PARAMETER_ERROR`. The strings are compared as written,
+so the same list with different spacing is a different string. Use a new streamer for a different
+list.
+
+#### Values accepted
+
+A comma separated list of `io_uring_direct`, `io_uring_buffered`, `libaio_direct` and
+`sync_buffered`. An unknown name, a name given twice or an empty entry is an error.
+
+#### Default value
+
+`io_uring_direct,libaio_direct,sync_buffered`
+
 ### RUNAI_STREAMER_FS_QUEUE_DEPTH
 
 Since version 0.17.0
@@ -152,22 +206,99 @@ Positive integer, at most 64. A larger value is capped, with a warning. Zero is 
 
 ### RUNAI_STREAMER_CHUNK_BYTESIZE
 
-Controls the maximum size of memory each OS thread reads from the file at once.
+Controls the size of each read in two places:
+
+- Object storage: the size of each chunk requested from the store.
+- File systems: the most each thread of the synchronous reader reads with one call. That is every
+  read under `sync_buffered`, and the files the asynchronous readers pass to it (see
+  `RUNAI_STREAMER_FS_STRATEGY`).
+
+The asynchronous readers (`io_uring_direct`, `io_uring_buffered`, `libaio_direct`) read in chunks of
+`RUNAI_STREAMER_FS_CHUNK_BYTESIZE` instead.
+
+A value set here applies to both places, and a value below the minimum of either is raised to it
+there.
 
 #### Values accepted
 
 Positive integer value
 
 > [!NOTE]
-> When reading from file system the minimum size is 2097152 (=2MiB)
+> For the synchronous file system reader the minimum size is 2097152 (=2MiB)
 >
 > When reading from object store the minimum size is 5242880 (=5MiB)
 
 #### Default value
 
-2097152 (=2MiB) when reading from file system
+2097152 (=2MiB) for the synchronous file system reader
 
 8388608 (=8MiB) when reading from object store e.g. S3
+
+### RUNAI_STREAMER_FS_CHUNK_BYTESIZE
+
+Since version 0.17.0
+
+The size of the chunks the asynchronous file system readers (`io_uring_direct`,
+`io_uring_buffered`, `libaio_direct`) read. A direct read is rounded out to the mount's block
+boundaries, so it can be slightly larger than its chunk. `RUNAI_STREAMER_FS_QUEUE_DEPTH` counts
+reads, not bytes, so a larger chunk puts more bytes in flight at the same depth. When the
+destination is GPU memory, this also sizes each pinned staging buffer the reads land in.
+
+The synchronous reader's read size is `RUNAI_STREAMER_CHUNK_BYTESIZE`.
+
+#### Values accepted
+
+Positive integer value, in bytes. A value above the kernel's limit for a single read, just under
+2 GiB, is capped, with a warning.
+
+#### Default value
+
+8388608 (=8MiB)
+
+### RUNAI_STREAMER_FS_REGISTER_BUFFERS
+
+Since version 0.17.0
+
+Whether the `io_uring` readers register their pinned staging buffers with the kernel, so that a read
+into them needs no per-read page mapping. Only reads into GPU memory go through staging buffers, so
+reads into host memory are not affected. Neither are `libaio_direct` and `sync_buffered`, which do
+not register. The saving is CPU time, not bandwidth.
+
+Registration never costs a read: where the kernel does not support it or refuses it, for example
+because of `RLIMIT_MEMLOCK`, the read is made the ordinary way.
+
+This switch covers every mount. `RUNAI_STREAMER_FS_NO_REGISTER_BUFFERS` turns registration off for
+some file system types only.
+
+#### Values accepted
+
+Boolean: `1` or `0`
+
+#### Default value
+
+`1`
+
+### RUNAI_STREAMER_FS_NO_REGISTER_BUFFERS
+
+Since version 0.17.0
+
+File system types whose reads never use registered buffers, comma separated. The types are the names
+`RUNAI_STREAMER_FS_QUEUE_DEPTH` uses. Matching ignores case, and a type matches as a prefix, so `nfs`
+covers both `nfs` and `nfs4`.
+
+NFS is listed by default: its data arrives over the network through the client stack, with no device
+DMA into the buffers for registration to streamline, so there it only adds bookkeeping. A value
+replaces the default list, so keep `nfs` in it to keep NFS excluded. An empty value registers on
+every file system type.
+
+#### Values accepted
+
+Comma separated file system types with no spaces, for example `nfs,virtiofs`, or an empty string. A
+space is kept as part of the name, so `nfs, virtiofs` does not match `virtiofs`.
+
+#### Default value
+
+`nfs`
 
 ### RUNAI_STREAMER_MEMORY_LIMIT
 
@@ -650,6 +781,28 @@ String `0` or `1`
 #### Default value
 
 `0`
+
+### RUNAI_STREAMER_PARTITION_POLICY
+
+How distributed streaming divides the tensors between the ranks that read them.
+
+- `spans`: the files are taken in order as one stream, and each rank reads one contiguous span of
+  it. The cuts fall between tensors and keep the largest span as small as possible. Each rank's
+  reads stay close together on disk.
+- `chunks`: tensors are handed out one at a time, largest first, each to the rank with the fewest
+  bytes so far.
+- `files`: whole files are handed out, largest first, each to the rank with the fewest bytes so far.
+  Keeps each file on one rank, at the cost of balance.
+
+Every rank must be given the same value. Any other value raises `ValueError`.
+
+#### Values accepted
+
+`spans`, `chunks` or `files`
+
+#### Default value
+
+`spans`. It was `chunks` before version 0.17.0.
 
 ### RUNAI_STREAMER_GCS_USE_GRPC
 
