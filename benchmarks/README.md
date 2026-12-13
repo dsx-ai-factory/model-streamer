@@ -199,6 +199,8 @@ three runs, in GiB/s:
 | `h2d_pinned`, `h2d_pageable` | Copy to GPU 0 from pinned and from pageable memory |
 | `s3_get_single` | One S3 object, one part in flight |
 | `s3_get_parallel` | Every object at once, the best of a sweep over parts in flight and part size |
+| `azure_get_single` | One Azure Blob Storage object, one chunk in flight |
+| `azure_get_parallel` | Every Azure Blob Storage object at once, the best of a sweep over concurrency and chunk size |
 
 The model's files are what the loaders read, but on storage that compresses
 or deduplicates they can read faster than new data would. To calibrate
@@ -254,6 +256,13 @@ pass the profile:
 
 ```bash
 python3 benchmarks/calibrate.py --path /mnt/scratch --s3-uri s3://bucket/Qwen3-32B --out machine_profile.json
+```
+
+To calibrate Azure Blob Storage ceilings (using `azure-storage-blob` and the same `AZURE_STORAGE_*` environment variables / `DefaultAzureCredential` as `runai-model-streamer[azure]`):
+
+```bash
+AZURE_STORAGE_ACCOUNT_NAME=myaccount \
+python3 benchmarks/calibrate.py --skip disk,host,gpu --azure-uri az://models/Qwen3-32B --out machine_profile.json
 ```
 
 A model on NFS or another network filesystem is benchmarked like a local one.
