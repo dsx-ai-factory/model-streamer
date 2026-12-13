@@ -43,7 +43,7 @@ Since version 0.17.0
 Controls how many file system reads are in flight at once.
 
 For the asynchronous readers the value is for the NODE, not for one process. Each streamer process
-divides it by `RUNAI_STREAMER_PROCESS_GROUP_SIZE`, the number of streamer processes on the node, and
+divides it by `RUNAI_STREAMER_PROCESS_GROUP_SIZE`, the process group size described below, and
 drops any remainder. For a mount read by one reader, the storage then sees about the value you set,
 as long as each process's share stays between 3 and 1024 (see the bounds below): a depth of 64 is 64
 reads in flight with one process, and 8 in each of eight.
@@ -90,7 +90,7 @@ Each asynchronous reader runs at its share of the value, never below 3 and never
 share is raised to 3 and a larger one is cut to 1024, each with a warning. A value below 3 is raised
 even with one process, and a depth of 8 over 64 processes runs at 3 in each, which is 192 reads in
 flight on the node rather than 8. The bounds apply to each reader after the division between the
-readers of a mount and between the processes, so 8192 over eight processes still runs at 1024 in
+readers of a mount and between the processes, so 16384 over eight processes is cut to 1024 in
 each, and a mount with several readers can run above 1024 in all.
 
 The leading value is also the thread count for `sync_buffered`. There it is not divided between the
