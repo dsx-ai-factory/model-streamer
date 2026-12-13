@@ -42,7 +42,8 @@ setup(
     name="runai-model-streamer-s3",
     version=VERSION,
     # attribution: ships NOTICE (third-party notices, kept current by the Renovate pipeline)
-    license_files=("LICENSE", "NOTICE"),
+    # SOURCE_OFFER.txt: where the corresponding source of the LGPL components is (a copy of the repository's)
+    license_files=("LICENSE", "NOTICE", "SOURCE_OFFER.txt"),
     packages=find_packages(),
     # 1.28.0 is the first boto3 that reads AWS_ENDPOINT_URL / AWS_ENDPOINT_URL_S3 (configured endpoints).
     # The listing client (files.py) relies on that to target the same endpoint as the C++ reads.
