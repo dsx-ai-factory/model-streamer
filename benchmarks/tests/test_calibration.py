@@ -183,7 +183,13 @@ class CalibrationTest(unittest.TestCase):
                         class _BC:
                             def download_blob(self, max_concurrency=1):
                                 calls.append((name, max_concurrency, part_mib))
-                                return SimpleNamespace(chunks=lambda: [b"x" * size])
+
+                                def _readinto(sink):
+                                    assert sink.seekable()
+                                    sink.seek(sink.tell())
+                                    return sink.write(b"x" * size)
+
+                                return SimpleNamespace(readinto=_readinto)
 
                         return _BC()
 
@@ -207,6 +213,27 @@ class CalibrationTest(unittest.TestCase):
         self.assertIn("azure_get_single", meter.raw)
         self.assertIn("azure_get_parallel", meter.raw)
         self.assertTrue(all(name.endswith(".safetensors") for name, _, _ in calls))
+
+    def test_azure_preflight_and_lazy_identity(self):
+        # Missing parent package `azure` raises ModuleNotFoundError in find_spec;
+        # _has_module must convert it to False instead of leaking a traceback.
+        with mock.patch("importlib.util.find_spec", side_effect=ModuleNotFoundError("No module named 'azure'")):
+            self.assertFalse(calibration._has_module("azure.storage.blob"))
+
+        # Explicit credentials do not require azure.identity.
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_CONNECTION_STRING": "AccountName=a"}, clear=True):
+            self.assertFalse(azure.needs_azure_identity())
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "a"}, clear=True):
+            self.assertTrue(azure.needs_azure_identity())
+
+        # _DiscardSink supports seekable writes used by readinto() with max_concurrency > 1.
+        sink = azure._DiscardSink()
+        self.assertTrue(sink.seekable())
+        self.assertTrue(sink.writable())
+        self.assertEqual(sink.seek(1024), 1024)
+        self.assertEqual(sink.write(b"abcd"), 4)
+        self.assertEqual(sink.tell(), 1028)
+        self.assertEqual(sink.written, 4)
 
 
 if __name__ == "__main__":

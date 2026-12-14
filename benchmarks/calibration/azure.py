@@ -4,15 +4,64 @@
 storage and network ceiling using the standard Azure SDK credential chain."""
 from concurrent.futures import ThreadPoolExecutor
 import importlib.metadata
+import io
 import os
 import statistics
 import sys
+import threading
 import time
 from urllib.parse import urlsplit
 
 from . import GIB
 
 MIB = 1024 * 1024
+
+
+class _DiscardSink(io.RawIOBase):
+    """Thread-safe seekable sink that discards written bytes so
+    ``StorageStreamDownloader.readinto()`` honors ``max_concurrency`` with
+    bounded memory."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pos = 0
+        self.written = 0
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        with self._lock:
+            return self._pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        with self._lock:
+            if whence == io.SEEK_SET:
+                self._pos = offset
+            elif whence == io.SEEK_CUR:
+                self._pos += offset
+            elif whence == io.SEEK_END:
+                self._pos = self.written + offset
+            return self._pos
+
+    def write(self, b):
+        n = len(b)
+        with self._lock:
+            self._pos += n
+            self.written += n
+        return n
+
+
+def needs_azure_identity():
+    """True when env vars rely on DefaultAzureCredential rather than explicit creds."""
+    return not (
+        os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
+        or os.environ.get("AZURE_STORAGE_SAS_TOKEN")
+        or os.environ.get("AZURE_STORAGE_ACCOUNT_KEY")
+    )
 
 
 def parse_azure_uri(uri):
@@ -41,7 +90,6 @@ def azure_endpoint():
 
 def make_client(part_mib):
     """Create a BlobServiceClient using runai-model-streamer-azure env conventions."""
-    from azure.identity import DefaultAzureCredential
     from azure.storage.blob import BlobServiceClient
 
     chunk_bytes = part_mib * MIB
@@ -60,8 +108,11 @@ def make_client(part_mib):
     credential = (
         os.environ.get("AZURE_STORAGE_SAS_TOKEN", "").lstrip("?")
         or os.environ.get("AZURE_STORAGE_ACCOUNT_KEY")
-        or DefaultAzureCredential()
     )
+    if not credential:
+        from azure.identity import DefaultAzureCredential
+
+        credential = DefaultAzureCredential()
     return BlobServiceClient(account_url=f"https://{account}.{suffix}", credential=credential, **kwargs)
 
 
@@ -83,10 +134,9 @@ def azure_read(client, container, objs, concurrency, part_mib):
 
     def _read_one(blob_name):
         stream = container_client.get_blob_client(blob_name).download_blob(max_concurrency=concurrency)
-        total = 0
-        for chunk in stream.chunks():
-            total += len(chunk)
-        return total
+        sink = _DiscardSink()
+        stream.readinto(sink)
+        return sink.written
 
     with ThreadPoolExecutor(max_workers=max(1, len(objs))) as pool:
         futures = [pool.submit(_read_one, name) for name, _ in objs]

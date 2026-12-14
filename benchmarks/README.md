@@ -258,7 +258,7 @@ pass the profile:
 python3 benchmarks/calibrate.py --path /mnt/scratch --s3-uri s3://bucket/Qwen3-32B --out machine_profile.json
 ```
 
-To calibrate Azure Blob Storage ceilings (using `azure-storage-blob` and the same `AZURE_STORAGE_*` environment variables / `DefaultAzureCredential` as `runai-model-streamer[azure]`):
+To calibrate Azure Blob Storage ceilings (using `azure-storage-blob`, plus `azure-identity` when authenticating with `DefaultAzureCredential` instead of `AZURE_STORAGE_CONNECTION_STRING` / `AZURE_STORAGE_SAS_TOKEN` / `AZURE_STORAGE_ACCOUNT_KEY`):
 
 ```bash
 AZURE_STORAGE_ACCOUNT_NAME=myaccount \

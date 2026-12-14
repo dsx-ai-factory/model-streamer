@@ -52,6 +52,13 @@ class Meter:
         self.record(name, values)
 
 
+def _has_module(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def run(a):
     skip = set(filter(None, a.skip.split(",")))
     if not sys.platform.startswith("linux"):
@@ -64,8 +71,15 @@ def run(a):
         os.makedirs(a.path, exist_ok=True)
     if a.s3_uri and not shutil.which("s5cmd"):
         sys.exit("--s3-uri needs s5cmd on PATH (pip install s5cmd)")
-    if getattr(a, "azure_uri", None) and importlib.util.find_spec("azure.storage.blob") is None:
-        sys.exit("--azure-uri needs azure-storage-blob (pip install azure-storage-blob azure-identity)")
+    if getattr(a, "azure_uri", None):
+        if not _has_module("azure.storage.blob"):
+            sys.exit("--azure-uri needs azure-storage-blob (pip install azure-storage-blob azure-identity)")
+        if azure.needs_azure_identity() and not _has_module("azure.identity"):
+            sys.exit(
+                "--azure-uri without explicit credentials needs azure-identity "
+                "(pip install azure-identity, or set AZURE_STORAGE_CONNECTION_STRING / "
+                "AZURE_STORAGE_SAS_TOKEN / AZURE_STORAGE_ACCOUNT_KEY)"
+            )
 
     meter = Meter(a.repeats)
     disk_read = None
