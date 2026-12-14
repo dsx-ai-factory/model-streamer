@@ -125,7 +125,8 @@ context per open file, so io-wq workers reading through one descriptor contend o
 over NFSv4.2/RDMA reached 16.9 GB/s through one descriptor and 20.9 GB/s through eight, at less than
 a fifth of the CPU. Each file then holds this many descriptors in every reader that reads it; lower it
 if the process is short of descriptors. The extra descriptors are optional: they are limited to a
-quarter of the soft `RLIMIT_NOFILE`, and a file that cannot have them is read through fewer.
+quarter of the soft `RLIMIT_NOFILE`, shared by the readers of a mount, and a file that cannot have
+them is read through fewer, with a warning once per load.
 
 #### Values accepted
 

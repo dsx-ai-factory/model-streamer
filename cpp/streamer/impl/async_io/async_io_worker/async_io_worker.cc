@@ -564,9 +564,9 @@ size_t AsyncIoWorker::bytes_read() const
     return _bytes_read.load(std::memory_order_relaxed);
 }
 
-size_t AsyncIoWorker::extra_fd_budget(uint64_t soft_limit, size_t primaries, size_t extras_open)
+size_t AsyncIoWorker::extra_fd_budget(uint64_t soft_limit, size_t primaries, size_t extras_open, unsigned readers)
 {
-    const uint64_t quota = soft_limit / 4;
+    const uint64_t quota = soft_limit / 4 / std::max(1u, readers);
     const uint64_t used = static_cast<uint64_t>(primaries) + extras_open;
     return quota > used ? static_cast<size_t>(std::min<uint64_t>(quota - used, SIZE_MAX)) : 0;
 }
@@ -832,10 +832,14 @@ int AsyncIoWorker::fd_for(Inflight & wl, unsigned batch_index, size_t file_offse
             size_t allowed = 0;
             if (wanted > 0)
             {
+                // Unbounded when getrlimit fails, deliberately: the descriptors are optional, the
+                // call does not fail in practice, and if one open is then refused only that extra
+                // is missing - the loop below stops at it.
                 struct rlimit limit{};
                 const uint64_t soft = ::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY
                                     ? static_cast<uint64_t>(limit.rlim_cur) : UINT64_MAX;
-                allowed = std::min(wanted, extra_fd_budget(soft, _primaries_reserved, _extra_fds_open));
+                allowed = std::min(wanted, extra_fd_budget(soft, _primaries_reserved, _extra_fds_open,
+                                                           wl.workload.readers));
             }
 
             struct stat primary{};
@@ -851,8 +855,7 @@ int AsyncIoWorker::fd_for(Inflight & wl, unsigned batch_index, size_t file_offse
                 const int extra_fd = utils::Fd::open_for_read(path, O_DIRECT);
                 if (extra_fd < 0)
                 {
-                    LOG(DEBUG) << "Reading " << path << " through " << i + 1 << " direct descriptors, not "
-                               << wanted + 1 << ": " << std::strerror(errno);
+                    LOG(DEBUG) << "Opening another direct descriptor for " << path << ": " << std::strerror(errno);
                     break;
                 }
 
@@ -869,6 +872,17 @@ int AsyncIoWorker::fd_for(Inflight & wl, unsigned batch_index, size_t file_offse
 
                 entry.extra.push_back(extra_fd);   // reserved above, so this cannot throw
                 ++_extra_fds_open;
+            }
+
+            // Fewer descriptors means slower reads, never wrong ones, so this is a warning and the
+            // load goes on. Once per workload: a tight limit would otherwise repeat it for every file.
+            if (entry.extra.size() < wanted && !wl.fewer_fds_logged)
+            {
+                wl.fewer_fds_logged = true;
+                LOG(WARNING) << "Reading " << path << " through " << entry.extra.size() + 1
+                             << " direct descriptor(s), not the " << wanted + 1
+                             << " RUNAI_STREAMER_FS_DIRECT_FDS asks for; other files of this load may"
+                             << " get fewer too. Raise the soft RLIMIT_NOFILE (ulimit -n) to restore them";
             }
 
             // This read takes `fd`, so the turn starts at the first extra one.
