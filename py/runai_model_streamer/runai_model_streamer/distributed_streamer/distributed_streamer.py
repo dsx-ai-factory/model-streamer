@@ -437,7 +437,9 @@ class DistributedStreamer:
                 raise TypeError("own_communicator must be a bool or None")
             if distribution_group is None:
                 raise ValueError("own_communicator requires a distribution_group")
-        if own_communicator and not isinstance(distribution_group, dist.ProcessGroup):
+        if (own_communicator
+                and distribution_group is not dist.GroupMember.NON_GROUP_MEMBER
+                and not isinstance(distribution_group, dist.ProcessGroup)):
             raise TypeError("own_communicator=True requires a torch.distributed.ProcessGroup")
         group = None if distribution_group is None else lent_collectives(distribution_group)
 

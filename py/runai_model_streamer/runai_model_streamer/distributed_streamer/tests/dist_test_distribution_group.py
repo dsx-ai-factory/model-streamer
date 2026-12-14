@@ -374,8 +374,10 @@ class TestALentGroup(unittest.TestCase):
                 self.assertFalse(state["is_distributed"])
                 self.assertEqual({(f, i): data for f, i, data in got}, self.expected(requests))
             else:
-                with self.assertRaisesRegex(ValueError, f"rank {self.rank} is not a member"):
-                    self.stream(requests, distribution_group=only_rank_0)
+                for own in (None, False, True):
+                    with self.subTest(own_communicator=own), \
+                            self.assertRaisesRegex(ValueError, f"rank {self.rank} is not a member"):
+                        DistributedStreamer(distribution_group=only_rank_0, own_communicator=own)
 
             with self.assertRaisesRegex(ValueError, f"rank {self.rank} is not a member"):
                 self.stream(requests, distribution_group=misplaced)
