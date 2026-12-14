@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from contextlib import ExitStack, contextmanager
@@ -15,9 +16,11 @@ from unittest.mock import MagicMock, patch
 
 import torch
 import torch.distributed as dist
+from safetensors.torch import save_file
 
 from runai_model_streamer.distributed_streamer import distributed_streamer as dist_mod
 from runai_model_streamer.safetensors_streamer import safetensors_pytorch as sp
+from runai_model_streamer.safetensors_streamer.safetensors_streamer import SafetensorsStreamer
 
 
 def _make_fake_headers(num_files: int = 4):
@@ -33,6 +36,7 @@ class _FakeHeaderFS:
         self._headers_by_path = headers_by_path
         self._fail_paths = set(fail_paths)
         self.stream_calls = []
+        self.memory_limits = []
         self._pending = []
         self.params = (
             params
@@ -44,8 +48,9 @@ class _FakeHeaderFS:
             )
         )
 
-    def stream_files(self, reqs, *_args, **_kwargs):
+    def stream_files(self, reqs, *_args, memory_limit=None, **_kwargs):
         self.stream_calls.append([r.path for r in reqs])
+        self.memory_limits.append(memory_limit)
         self._pending = []
         for r in reqs:
             if r.path in self._fail_paths:
@@ -58,8 +63,9 @@ class _FakeHeaderFS:
         yield from self._pending
 
 
-def _read_error_worker(rank: int, world_size: int, store_path: str, fail_rank: int, out_q) -> None:
+def _worker(rank, world_size, store_path, scenario, args, out_q):
     os.environ["RUNAI_STREAMER_DIST"] = "1"
+    os.environ["RUNAI_STREAMER_DIST_TIMEOUT"] = "3"
     dist.init_process_group(
         backend="gloo",
         init_method=f"file://{store_path}",
@@ -68,18 +74,46 @@ def _read_error_worker(rank: int, world_size: int, store_path: str, fail_rank: i
         timeout=timedelta(seconds=10),
     )
     try:
-        headers_by_path = _make_fake_headers(4)
-        paths = list(headers_by_path)
-        fail_paths = {paths[1]} if rank == fail_rank else set()
-        params = dist_mod._distributedStreamerParams()
-        fs = _FakeHeaderFS(headers_by_path, params=params, fail_paths=fail_paths)
-        try:
-            sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True)
-            out_q.put((rank, None, None))
-        except Exception as exc:
-            out_q.put((rank, type(exc).__name__, str(exc)))
+        out_q.put((rank, scenario(rank, *args)))
+        # Keep the peer alive until the discovery subgroup times out on its own.
+        dist.barrier()
     finally:
         dist.destroy_process_group()
+
+
+def _read_error(rank):
+    headers_by_path = _make_fake_headers()
+    paths = list(headers_by_path)
+    fail_paths = {paths[1]} if rank == 1 else set()
+    fs = _FakeHeaderFS(headers_by_path, params=dist_mod._distributedStreamerParams(), fail_paths=fail_paths)
+    try:
+        sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True)
+    except Exception as exc:
+        return type(exc).__name__, str(exc)
+    return None, None
+
+
+def _asymmetric_gather_failure(rank, paths):
+    gather = dist.all_gather_object
+
+    def gather_then_fail(output, payload, group=None):
+        gather(output, payload, group=group)
+        # Both contributions must reach Gloo before rank 1 fails. Discovery gathers hostnames.
+        if rank == 1 and isinstance(payload, dict):
+            raise RuntimeError("simulated failure receiving headers")
+
+    loads = []
+    with patch.object(sp, "_is_object_storage_path", return_value=True), \
+            patch.object(dist, "all_gather_object", gather_then_fail), \
+            patch.object(dist, "all_reduce", wraps=dist.all_reduce) as votes, \
+            SafetensorsStreamer() as streamer:
+        for _ in range(2):
+            streamer.stream_files(paths, None, "cpu", is_distributed=True, memory_limit=1024)
+            tensors = {name: tensor.item() for name, tensor in streamer.get_tensors()}
+            loads.append((
+                tensors, streamer.file_streamer.is_distributed, dist_mod._distribution_is_lost(), votes.call_count,
+            ))
+    return loads
 
 
 class TestDistributedHeaderSharding(unittest.TestCase):
@@ -111,8 +145,9 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         # Rank 0 reads only its own half, yet ends with every header, in order.
         fs = _FakeHeaderFS(headers_by_path)
         with distributed(fake_all_gather):
-            metas = sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True)
+            metas = sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True, memory_limit=1024)
         self.assertEqual(fs.stream_calls, [[paths[0], paths[2]], [paths[0], paths[2]]])
+        self.assertEqual(fs.memory_limits, [1024, 1024])
         self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1", "w2", "w3"])
 
         # A non-distributed read never shards.
@@ -137,12 +172,13 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         fs_fallback = _FakeHeaderFS(headers_by_path)
         lose = MagicMock()
         with distributed(failing_gather), patch.object(dist_mod, "_lose_distribution", lose):
-            metas = sp.SafetensorsMetadata.from_files(fs_fallback, paths, None, discover_ranks=True)
+            metas = sp.SafetensorsMetadata.from_files(fs_fallback, paths, None, discover_ranks=True, memory_limit=0)
         lose.assert_called_once()
         self.assertEqual(fs_fallback.stream_calls[-1], paths)
+        self.assertEqual(fs_fallback.memory_limits, [0] * 4)
         self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1", "w2", "w3"])
 
-    def test_sharded_header_read_error_propagates_to_all_ranks_without_hang(self):
+    def _run_two_ranks(self, scenario, *args):
         world_size = 2
         tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
@@ -152,8 +188,8 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         out_q = ctx.Queue()
         procs = [
             ctx.Process(
-                target=_read_error_worker,
-                args=(rank, world_size, store_path, 1, out_q),
+                target=_worker,
+                args=(rank, world_size, store_path, scenario, args, out_q),
             )
             for rank in range(world_size)
         ]
@@ -174,16 +210,31 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         for rank, proc in enumerate(procs):
             self.assertEqual(proc.exitcode, 0, f"Rank {rank} crashed with exitcode={proc.exitcode}")
 
-        results = {}
-        for _ in range(world_size):
-            rank, exc_name, exc_msg = out_q.get(timeout=5)
-            results[rank] = (exc_name, exc_msg)
-
+        results = dict(out_q.get(timeout=5) for _ in range(world_size))
         self.assertEqual(set(results.keys()), {0, 1})
-        for rank in range(world_size):
-            exc_name, exc_msg = results[rank]
+        return results
+
+    def test_sharded_header_read_error_propagates_to_all_ranks_without_hang(self):
+        for rank, (exc_name, exc_msg) in self._run_two_ranks(_read_error).items():
             self.assertEqual(exc_name, "ValueError", f"Rank {rank} got {exc_name}: {exc_msg}")
             self.assertIn("simulated S3 header read error", exc_msg)
+
+    def test_one_rank_gather_failure_falls_back_on_both_ranks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [os.path.join(directory, f"shard-{i}.safetensors") for i in range(2)]
+            for i, path in enumerate(paths):
+                save_file({f"w{i}": torch.tensor([i + 1])}, path)
+            results = self._run_two_ranks(_asymmetric_gather_failure, paths)
+
+        for rank, loads in results.items():
+            with self.subTest(rank=rank):
+                self.assertEqual(len(loads), 2)
+                for tensors, distributed, lost, votes in loads:
+                    self.assertEqual(tensors, {"w0": 1, "w1": 2})
+                    self.assertFalse(distributed)
+                    self.assertTrue(lost)
+                    # Only rank 0 reaches the first cache vote. Neither rank retries on reuse.
+                    self.assertEqual(votes, 1 if rank == 0 else 0)
 
 
 if __name__ == "__main__":
