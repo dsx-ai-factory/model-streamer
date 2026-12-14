@@ -35,6 +35,11 @@ struct Workload
     // mounts can share an engine.
     unsigned direct_fds = 1;
 
+    // How many readers the engine serving this workload runs. The descriptor limit is per process
+    // and every reader budgets its optional descriptors on its own, so each takes this share of it
+    // (AsyncIoWorker::extra_fd_budget). Set by the pools, which know the engine.
+    unsigned readers = 1;
+
     Workload() = default;
     Workload(Workload &&) = default;
     Workload & operator=(Workload &&) = default;

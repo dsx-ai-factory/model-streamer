@@ -979,6 +979,20 @@ TEST(AsyncIoWorker, Extra_Fd_Budget_Leaves_Room_For_Required_Opens)
     EXPECT_GT(AsyncIoWorker::extra_fd_budget(UINT64_MAX, 1000, 1000), 1000000u) << "an unlimited soft limit";
 }
 
+// The limit is per process and each reader of an engine budgets alone: together the readers never
+// set aside more than the one quarter.
+TEST(AsyncIoWorker, Extra_Fd_Budget_Is_Shared_By_The_Readers)
+{
+    EXPECT_EQ(4 * AsyncIoWorker::extra_fd_budget(1024, 0, 0, 4), 256u);
+    EXPECT_EQ(AsyncIoWorker::extra_fd_budget(1024, 0, 0, 1), AsyncIoWorker::extra_fd_budget(1024, 0, 0));
+    EXPECT_EQ(AsyncIoWorker::extra_fd_budget(1024, 0, 0, 0), 256u) << "no readers is read as one";
+    EXPECT_EQ(AsyncIoWorker::extra_fd_budget(1024, 50, 0, 4), 14u) << "a reader's primaries count against its share";
+    for (unsigned readers = 1; readers <= 16; ++readers)
+    {
+        EXPECT_LE(readers * AsyncIoWorker::extra_fd_budget(1024, 0, 0, readers), 256u) << readers << " readers";
+    }
+}
+
 namespace
 {
 

@@ -241,6 +241,7 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
         // ones (answered at enqueue, and able to sit inside a span) never enter the arithmetic.
         size_t remaining_chunks = 0;
         std::map<unsigned, common::ResponseCode> error_by_file_index;   // first error per file
+        bool fewer_fds_logged = false;   // a file read through fewer descriptors is reported once
     };
 
     using InflightMap = std::map<uint64_t, Inflight>;
@@ -250,8 +251,10 @@ class AsyncIoWorker : public utils::CapacityWorker<Workload, QueuedChunk>
     // is set aside for them, less one descriptor for every batch an in-flight workload holds or will
     // still open (`primaries`), less those already open (`extras_open`). So required opens keep the
     // rest of the limit, and a load with many files gets fewer extras instead of failing.
+    // The limit is per process and every reader of an engine runs this alone, so the quarter is
+    // divided by `readers`: together they never set aside more than the quarter.
     // A static function of its inputs so the arithmetic is tested on its own.
-    static size_t extra_fd_budget(uint64_t soft_limit, size_t primaries, size_t extras_open);
+    static size_t extra_fd_budget(uint64_t soft_limit, size_t primaries, size_t extras_open, unsigned readers = 1);
 
  private:
     // Closes a batch's optional descriptors. Only once nothing staged can still name them.
