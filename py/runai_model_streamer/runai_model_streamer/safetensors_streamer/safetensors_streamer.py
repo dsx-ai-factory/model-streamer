@@ -207,13 +207,17 @@ class ObjectStorageModel:
 class SafetensorsStreamer:
     """Stream safetensors, optionally using a caller-owned group for all distributed reads.
 
-    distribution_group accepts a torch.distributed.ProcessGroup or an object implementing
-    distributed_streamer.collectives.Collectives. To use another group, finish this context
-    on every member and open a new streamer. The caller retains ownership of the group.
+    Pass an existing Collectives adapter or a torch.distributed.ProcessGroup the engine
+    already uses. Its first collective can otherwise allocate device memory that stays
+    with the caller. With a torch group, own_communicator=True takes only its membership:
+    every rank of the job must participate in creating the streamer's own groups.
+    To change groups, finish this context on every member and open another streamer.
     """
 
-    def __init__(self, *, distribution_group: Optional[Any] = None) -> None:
-        self.file_streamer = DistributedStreamer(distribution_group=distribution_group)
+    def __init__(self, *, distribution_group: Optional[Any] = None,
+                 own_communicator: Optional[bool] = None) -> None:
+        self.file_streamer = DistributedStreamer(distribution_group=distribution_group,
+                                                 own_communicator=own_communicator)
         self.files_to_tensors_metadata = {}
         self.total_size = 0
         self.device_str = None

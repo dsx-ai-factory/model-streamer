@@ -424,13 +424,30 @@ def get_backend_for_device(device: str) -> Optional[str]:
     return get_backends().get(str(device).split(":", 1)[0])
 
 class DistributedStreamer:
-    """Use one caller-owned distribution group for all distributed reads on this streamer."""
+    """Reuse a caller's communicator, or just its ranks with own_communicator=True.
 
-    def __init__(self, *, distribution_group: Optional[Any] = None) -> None:
-        lent_group = None if distribution_group is None else lent_collectives(distribution_group)
+    Only lend a communicator the caller already uses. A fresh device communicator
+    built by the streamer is released at exit; a borrowed one belongs to the caller.
+    """
+
+    def __init__(self, *, distribution_group: Optional[Any] = None,
+                 own_communicator: Optional[bool] = None) -> None:
+        if own_communicator is not None:
+            if not isinstance(own_communicator, bool):
+                raise TypeError("own_communicator must be a bool or None")
+            if distribution_group is None:
+                raise ValueError("own_communicator requires a distribution_group")
+        if own_communicator and not isinstance(distribution_group, dist.ProcessGroup):
+            raise TypeError("own_communicator=True requires a torch.distributed.ProcessGroup")
+        group = None if distribution_group is None else lent_collectives(distribution_group)
+
         self.file_streamer = FileStreamer()
         self.params = _distributedStreamerParams()
-        self.distributed_streamer = _distributedStreamer(self.file_streamer, lent_group)
+        self.distributed_streamer = _distributedStreamer(
+            self.file_streamer,
+            lent_group=None if own_communicator else group,
+            requested_ranks=group.ranks() if own_communicator else None,
+        )
         self.is_distributed = False
         self._ring_info: Optional[Tuple[int, int, int, str]] = None
 
@@ -495,10 +512,8 @@ class DistributedStreamer:
                 device, error)
             mine = -1
 
-        # This is the first collective on the group, so it creates the NCCL communicator, and the
-        # reading above does not yet show that memory - about 634 MiB on a B200. The memory comes
-        # back when release_group destroys the device-backed group at the end of the stream, so it
-        # is the LOAD that carries it, not the server's KV cache.
+        # A lazy NCCL group allocates on first use, after the free-memory reading. Only a
+        # streamer-owned device group gives that memory back at exit.
         #
         # LEFT UNCORRECTED, and the headroom is in the two readers of this figure, not here. A rank
         # that sends its ring slots is bounded by device_ring_budget, which takes half of what this
@@ -507,8 +522,12 @@ class DistributedStreamer:
         # of slack against those megabytes. A warmup collective here would make the reading exact
         # and buy nothing either reader needs, while adding one more place for a group to stall.
         free_memory = torch.tensor([mine], dtype=torch.int64, device=device)
-        group.all_reduce(free_memory, dist.ReduceOp.MIN)
-        smallest = int(free_memory.item())
+        try:
+            group.all_reduce(free_memory, dist.ReduceOp.MIN)
+            smallest = int(free_memory.item())
+        except BaseException:
+            self.distributed_streamer.is_error = True
+            raise
 
         # TOGETHER, and not as a fallback. A device torch cannot read is a device the caller cannot
         # load on either, so there is nothing to fall back to - and every rank raises here, at the
@@ -573,7 +592,12 @@ class DistributedStreamer:
         # In auto mode, do not distribute if backend is not nccl
         backend_name = None
         if self.is_distributed:
-            backend_name = get_backend_for_device(device)
+            if self.distributed_streamer.requested_ranks is not None:
+                # Only membership comes from the caller. Its group can be CPU-only even for a GPU load.
+                backends = getattr(dist.Backend, "default_device_backend_map", {"cpu": "gloo", "cuda": "nccl"})
+                backend_name = backends.get(torch.device(device).type)
+            else:
+                backend_name = get_backend_for_device(device)
             if backend_name is None:
                 logger.info("[RunAI Streamer][Distributed] Note: Torch distributed has no backend for %s device (%s) - fallback to non distributed streaming", device, dist.get_backend_config())
                 self.is_distributed = False
@@ -727,6 +751,11 @@ class DistributedStreamer:
                     "[RunAI Streamer][Distributed] Warning: could not create the distribution "
                     "group - fallback to non distributed streaming", exc_info=True)
                 self.is_distributed = False
+            else:
+                # Singletons still participate in creation of every other rank's group.
+                members = self.distributed_streamer.requested_ranks
+                if members is not None and len(members) == 1:
+                    self.is_distributed = False
 
         if not self.is_distributed:
             # Passed on as asked. Whether a device destination lets the ring be handed over is the
@@ -947,7 +976,8 @@ class _distributedStreamer:
     # sized a ring to send from gets.
     predicted: Optional[List[List[List[SlotRange]]]] = None
 
-    def __init__(self, file_streamer: FileStreamer, lent_group: Optional[Collectives] = None) -> None:
+    def __init__(self, file_streamer: FileStreamer, lent_group: Optional[Collectives] = None,
+                 requested_ranks: Optional[List[int]] = None) -> None:
         self.file_streamer = file_streamer
         self.device = None
         self.sends_directly = False
@@ -960,6 +990,7 @@ class _distributedStreamer:
         self.rank = 0
         self.original_group_rank = 0
         self.lent_group = lent_group
+        self.requested_ranks = requested_ranks
         # Only a group actually used for a distributed read needs a barrier at exit.
         self.distribution_group: Optional[Collectives] = None
         # The job the held group belongs to; a handle held across init_process_group cycles is the
@@ -1022,7 +1053,9 @@ class _distributedStreamer:
         # all_reduce to learn it.
         self.group_is_cached = self.distribution_backend in (None, "gloo")
 
-        if is_global_distribution():
+        if self.requested_ranks is not None:
+            group = self._create_partition_group(self._requested_partition())
+        elif is_global_distribution():
             # create global group
             world_size = dist.get_world_size()
 
@@ -1036,7 +1069,7 @@ class _distributedStreamer:
                 group = self._created_uncached(create)
 
         else:
-            group = self.create_local_distribution_group()
+            group = self._create_partition_group(self.groups_by_ranks)
 
         logger.debug(f"[RunAI Streamer][Distributed] Created distribution group with size {len(self.local_group_global_ranks)}")
         return ProcessGroupCollectives(group, self.local_group_global_ranks)
@@ -1052,6 +1085,9 @@ class _distributedStreamer:
         is the teardown this module avoids. They are retired instead; a device-backed group leaks
         its communicator then, but only on a failure that also ends distribution for the job."""
         kwargs = {} if self.distribution_backend is None else {"backend": self.distribution_backend}
+        # Only newer torch versions can supply a ProcessGroup in non-sorted rank order.
+        if self.requested_ranks is not None and any(ranks != sorted(ranks) for ranks in groups_by_ranks):
+            kwargs["sort_ranks"] = False
         built = []
         try:
             for ranks in groups_by_ranks:
@@ -1120,8 +1156,23 @@ class _distributedStreamer:
         _group_cache[key] = created
         return created
 
-    def create_local_distribution_group(self) -> Optional[dist.ProcessGroup]:
-        """This rank's node-local group: the one among the per-node subgroups that holds this rank.
+    def _requested_partition(self) -> List[List[int]]:
+        """Agree on one creation order without running a collective on the caller's group."""
+        discovery = _group_cache[("discovery",)]
+        by_rank = [None] * dist.get_world_size()
+        try:
+            dist.all_gather_object(by_rank, tuple(self.requested_ranks), group=discovery)
+        except BaseException:
+            _lose_distribution()
+            raise
+        groups = list(dict.fromkeys(by_rank))
+        if any(by_rank[r] != members for members in groups for r in members):
+            raise ValueError("own_communicator=True requires disjoint groups with the same rank order "
+                             "on every member, covering the entire job")
+        return [list(members) for members in groups]
+
+    def _create_partition_group(self, groups_by_ranks: List[List[int]]) -> Optional[dist.ProcessGroup]:
+        """This rank's group in a partition of the job by host or by caller-supplied membership.
 
         Every process must create ALL the subgroups, in the same order - each new_group is a
         collective over the whole job, whether or not this rank is a member - which is why the
@@ -1133,16 +1184,16 @@ class _distributedStreamer:
         if not dist.is_initialized():
             return None
 
-        create = lambda: self._new_distribution_groups(self.groups_by_ranks)
+        create = lambda: self._new_distribution_groups(groups_by_ranks)
         if self.group_is_cached:
-            key = ("local", tuple(tuple(ranks) for ranks in self.groups_by_ranks), self.broadcast_timeout)
+            key = ("local", tuple(tuple(ranks) for ranks in groups_by_ranks), self.broadcast_timeout)
             created_groups = self.cached_or_created(key, create)
         else:
             created_groups = self._created_uncached(create)
 
         # Each process finds which of the newly created groups it belongs to.
         my_local_group = None
-        for i, ranks_list in enumerate(self.groups_by_ranks):
+        for i, ranks_list in enumerate(groups_by_ranks):
             if self.my_global_rank in ranks_list:
                 my_local_group = created_groups[i]
                 self.local_group_global_ranks = ranks_list # Save the mapping
@@ -1439,8 +1490,12 @@ class _distributedStreamer:
 
         size = self.slot_shape[0] if self.sends_directly else 0
         both = torch.tensor([size, -size], dtype=torch.int64, device=self.device)
-        self.distribution_group.all_reduce(both, dist.ReduceOp.MAX)
-        largest, smallest = int(both[0].item()), -int(both[1].item())
+        try:
+            self.distribution_group.all_reduce(both, dist.ReduceOp.MAX)
+            largest, smallest = int(both[0].item()), -int(both[1].item())
+        except BaseException:
+            self.is_error = True
+            raise
         if largest != smallest:
             raise RuntimeError(
                 f"the ranks of this group did not agree on the slot size - {smallest} to {largest} "

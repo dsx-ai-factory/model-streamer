@@ -8,6 +8,7 @@ ranges, in the same order, with the same bytes - and is still the caller's after
 whether the stream succeeded or failed."""
 
 import contextlib
+import inspect
 import os
 import random
 import shutil
@@ -204,10 +205,11 @@ class TestALentGroup(unittest.TestCase):
         return expected
 
     @staticmethod
-    def stream(requests, device="cpu", distribution_group=None):
+    def stream(requests, device="cpu", distribution_group=None, own_communicator=None):
         """Every range in the order it arrived, as (file, index, bytes), and what the inner streamer
         made of the group while it streamed."""
-        with DistributedStreamer(distribution_group=distribution_group) as streamer:
+        with DistributedStreamer(distribution_group=distribution_group,
+                                 own_communicator=own_communicator) as streamer:
             streamer.stream_files(requests, None, device, True)
             inner = streamer.distributed_streamer
             seen = {
@@ -307,6 +309,58 @@ class TestALentGroup(unittest.TestCase):
         self.assertEqual(barriers, expected)
         self.assert_still_the_callers(full)
 
+    def test_2_own_communicator_uses_only_the_supplied_membership(self):
+        requests = self.files([[32] * 16])
+        # Interleave the two groups when enough ranks are available.
+        count = 2 if self.world_size >= 4 else 1
+        parts = [list(range(start, self.world_size, count)) for start in range(count)]
+        options = {}
+        if "sort_ranks" in inspect.signature(dist.new_group).parameters:
+            options["sort_ranks"] = False
+            parts = [list(reversed(members)) for members in parts]
+        for members in parts:
+            group = dist.new_group(ranks=members, backend="gloo", timeout=LENT_TIMEOUT, **options)
+            _LENT.append(group)
+            if self.rank in members:
+                caller = group
+
+        with patch.dict(os.environ, {**ENV, "RUNAI_STREAMER_DIST_GLOBAL": "1"}), \
+                torch_collectives() as seen:
+            got, state = self.stream(requests, distribution_group=caller, own_communicator=True)
+
+        self.assertTrue(state["is_distributed"])
+        self.assertEqual(state["ranks"], parts[self.rank % count])
+        self.assertEqual({(f, i): data for f, i, data in got}, self.expected(requests))
+        self.assertTrue(all(used is not caller for _, used in seen))
+        self.assertEqual([name for name, _ in seen].count("barrier"), 1)
+        self.assertIsNone(state["held_after_exit"])
+        dist.barrier(group=caller)
+
+    def test_2_singleton_joins_creation_but_reads_locally(self):
+        requests = self.files([[32] * 8])
+        for members in ([0], list(range(1, self.world_size))):
+            group = dist.new_group(ranks=members, backend="gloo", timeout=LENT_TIMEOUT)
+            _LENT.append(group)
+            if self.rank in members:
+                caller = group
+        with patch.dict(os.environ, ENV):
+            got, state = self.stream(requests, distribution_group=caller, own_communicator=True)
+        self.assertEqual(state["is_distributed"], self.rank != 0 and self.world_size > 2)
+        self.assertEqual({(f, i): data for f, i, data in got}, self.expected(requests))
+        dist.barrier(group=caller)
+
+    def test_2_inconsistent_membership_is_rejected_before_group_creation(self):
+        requests = self.files([[32] * 8])
+        full = lent_group()
+        subset = dist.new_group(ranks=[0], backend="gloo", timeout=LENT_TIMEOUT)
+        _LENT.append(subset)
+        group = subset if self.rank == 0 else full
+        with patch.dict(os.environ, ENV), torch_collectives() as seen:
+            with self.assertRaisesRegex(ValueError, "disjoint groups"):
+                self.stream(requests, distribution_group=group, own_communicator=True)
+        self.assertNotIn("new_group", [name for name, _ in seen])
+        self.assert_still_the_callers(full)
+
     def test_2_a_process_outside_the_group_is_refused(self):
         requests = self.files([[100, 100]])
         only_rank_0 = dist.new_group(ranks=[0], backend="gloo")
@@ -346,6 +400,25 @@ class TestALentGroup(unittest.TestCase):
                 self.assertEqual({(f, i): data for f, i, data in got}, self.expected(requests))
                 self.assertFalse({"new_group", "destroy_process_group"} & {n for n, _ in seen})
                 self.assertTrue(all(used is process_group for _, used in seen))
+
+    def test_3_only_the_streamers_device_group_is_used_and_destroyed(self):
+        if not torch.cuda.is_available() or torch.cuda.device_count() < self.world_size:
+            self.skipTest("needs a GPU per rank")
+        torch.cuda.set_device(self.rank)
+        requests = self.files([[4096] * 12])
+        caller = lent_group(backend="nccl")
+        with patch.dict(os.environ, {"RUNAI_STREAMER_DIST_BUFFER_MIN_BYTESIZE": "0"}), \
+                torch_collectives() as seen:
+            got, state = self.stream(requests, device=f"cuda:{self.rank}",
+                                     distribution_group=caller, own_communicator=True)
+        self.assertTrue(state["is_distributed"])
+        self.assertEqual({(f, i): data for f, i, data in got}, self.expected(requests))
+        [temporary] = [group for name, group in seen if name == "destroy_process_group"]
+        self.assertIsNot(temporary, caller)
+        self.assertTrue(all(group is not caller for _, group in seen))
+        self.assertIn(("broadcast", temporary), seen)
+        self.assertIn(("barrier", temporary), seen)
+        self.assertEqual(dist.get_process_group_ranks(caller), list(range(self.world_size)))
 
     def test_9_a_failed_stream_leaves_the_lent_group_alone(self):
         """Never destroyed, cached or retired, and no barrier on it after the failure: a peer may be

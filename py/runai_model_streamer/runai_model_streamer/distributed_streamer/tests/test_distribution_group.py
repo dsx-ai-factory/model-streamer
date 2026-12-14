@@ -290,6 +290,22 @@ class TheLentGroupIsNeverTheStreamersOwn(unittest.TestCase):
             pass
         self.assertEqual(self.lent.calls, [])
 
+    def test_a_caught_setup_failure_does_not_post_an_exit_barrier(self):
+        for op in (dist.ReduceOp.MIN, dist.ReduceOp.MAX):
+            with self.subTest(op=op):
+                lent = LentGroup()
+                lent.all_reduce = MagicMock(side_effect=RuntimeError("reduction failed"))
+                with DistributedStreamer(distribution_group=lent) as streamer:
+                    with self.assertRaisesRegex(RuntimeError, "reduction failed"):
+                        if op == dist.ReduceOp.MIN:
+                            streamer.get_min_device_free_memory("cpu")
+                        else:
+                            inner = streamer.distributed_streamer
+                            inner.create_group(streamer.params)
+                            inner.device = "cpu"
+                            inner.check_the_group_agreed()
+                self.assertNotIn("barrier", lent.names())
+
 
 class TheRankComesFromTheLentGroup(unittest.TestCase):
     """Membership, order and this rank's index are the lent group's, not the per-host layout and not

@@ -49,6 +49,9 @@ class FakeStream:
     def synchronize(self):
         pass
 
+    def wait_event(self, event):
+        event.synchronize()
+
 
 class TestDistributedStreamer(unittest.TestCase):
     
@@ -465,11 +468,9 @@ class TestDistributedStreamer(unittest.TestCase):
         support = DeviceSupport(api_type=RUNAI_FILE_STREAMER_DEVICE_CUDA, new_event=FakeEvent,
                                 current_stream=lambda device=None: FakeStream())
 
-        # MORE THAN THE RING HOLDS: 10 ranges of 2048 into 2 slots that take one each, so the
-        # slowest rank still gets more ranges than slots and has to recycle. The release and its
-        # event run between rounds - with a ring that spans the stream they never would.
-        file_specs = [{"size": 12288, "chunks": [2048] * 6},
-                      {"size": 8192, "chunks": [2048] * 4}]
+        # Every sender must recycle its two slots, even when the test runs on four GPUs.
+        file_specs = [{"size": 2048 * n, "chunks": [2048] * n}
+                      for n in (3 * self.world_size, 2 * self.world_size)]
         requests = self._prepare_file_requests(file_specs)
         originals = {}
         for req in requests:

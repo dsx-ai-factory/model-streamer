@@ -19,6 +19,21 @@ LOCAL_FILE = os.path.join(LOCAL_DIR, FILE_DIR, FILE_NAME)
 
 
 class ConstructorBoundGroup(unittest.TestCase):
+    def test_ownership_must_be_explicit_and_possible(self):
+        shim = StreamerPatcher(local_bucket_path=LOCAL_DIR).create_mock_streamer
+        for factory in (SafetensorsStreamer, DistributedStreamer, shim):
+            with self.subTest(factory=factory):
+                for flag in (True, False):
+                    with self.assertRaisesRegex(ValueError, "requires a distribution_group"):
+                        factory(own_communicator=flag)
+                with self.assertRaisesRegex(TypeError, "bool"):
+                    factory(own_communicator="False")
+                group = MagicMock(spec=Collectives)
+                group.ranks.return_value = [0]
+                group.rank.return_value = 0
+                with self.assertRaisesRegex(TypeError, "ProcessGroup"):
+                    factory(distribution_group=group, own_communicator=True)
+
     def test_safetensors_and_shim_keep_the_group_across_reads(self):
         patcher = StreamerPatcher(local_bucket_path=LOCAL_DIR)
         remote_file = f"s3://my-fake-bucket/{FILE_DIR}/{FILE_NAME}"
@@ -27,7 +42,7 @@ class ConstructorBoundGroup(unittest.TestCase):
             group.ranks.return_value = [0]
             group.rank.return_value = 0
             with self.subTest(factory=factory), patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "1"}):
-                with factory(distribution_group=group) as streamer:
+                with factory(distribution_group=group, own_communicator=False) as streamer:
                     for read, paths in ((streamer.stream_file, path), (streamer.stream_files, [path])):
                         with self.assertRaisesRegex(TypeError, "distribution_group"):
                             read(paths, distribution_group=object())

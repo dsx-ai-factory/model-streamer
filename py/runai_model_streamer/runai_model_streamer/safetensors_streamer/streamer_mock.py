@@ -183,13 +183,17 @@ class StreamerPatcher:
 
     # === Shim for SafetensorsStreamer ===
        
-    def create_mock_streamer(self, *, distribution_group: Optional[Any] = None):
-        return self.MockSafetensorsStreamer(self, distribution_group=distribution_group)
+    def create_mock_streamer(self, *, distribution_group: Optional[Any] = None,
+                             own_communicator: Optional[bool] = None):
+        return self.MockSafetensorsStreamer(self, distribution_group=distribution_group,
+                                            own_communicator=own_communicator)
 
     class MockSafetensorsStreamer:
-        def __init__(self, patcher: StreamerPatcher, *, distribution_group: Optional[Any] = None):
+        def __init__(self, patcher: StreamerPatcher, *, distribution_group: Optional[Any] = None,
+                     own_communicator: Optional[bool] = None):
             self.patcher = patcher
-            self.original_streamer = OriginalSafetensorsStreamer(distribution_group=distribution_group)
+            self.original_streamer = OriginalSafetensorsStreamer(distribution_group=distribution_group,
+                                                                  own_communicator=own_communicator)
             self.files_to_tensors_metadata = {}
 
         def __enter__(self) -> "MockSafetensorsStreamer":
