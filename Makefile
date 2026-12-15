@@ -5,7 +5,27 @@
 X86_64_ARCH := x86_64
 AARCH64_ARCH := aarch64
 
-.PHONY: build build_aarch64 build_x86_64 test test_strategies install
+.PHONY: build build_aarch64 build_x86_64 test test_strategies install help dev-shell
+
+# Development image published by CI; see docs/local-development.md.
+DEV_IMAGE ?= ghcr.io/dsx-ai-factory/model-streamer/devcontainer:latest
+DEV_CONTAINER ?= ms-dev
+
+help: ## List the documented targets
+	@grep -hE '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | \
+		awk 'BEGIN {FS = ":.*## "} {printf "  %-22s %s\n", $$1, $$2}'
+	@echo "  gpu-help               List the real-GPU test targets"
+	@echo ""
+	@echo "Fast loop, inside the development container:"
+	@echo "  make -C py/runai_model_streamer test-unit   Python unit tests (mock library, no real I/O)"
+	@echo "  make -C cpp test_streamer                   C++ unit tests (bazel)"
+	@echo "  make -C cpp build_streamer                  Build libstreamer.so"
+
+# seccomp=unconfined lets the io_uring tests run, as in .devcontainer/devcontainer.json.
+dev-shell: ## Open a shell in the prebuilt development container (needs Docker)
+	docker run -it --rm --name $(DEV_CONTAINER) --security-opt seccomp=unconfined \
+		-v "$(CURDIR)":/workspace -v ms-bazel-cache:/root/.cache -w /workspace \
+		$(DEV_IMAGE) bash
 
 build_x86_64:
 	make -C cpp build ARCH=${X86_64_ARCH} && \
@@ -15,14 +35,14 @@ build_aarch64:
 	make -C cpp build ARCH=${AARCH64_ARCH} && \
 	make -C py build ARCH=${AARCH64_ARCH}
 
-build:
+build: ## Build the native libraries and the Python wheels (ARCH=x86_64|aarch64)
 	make -C py clean && \
 	make build_$(ARCH)
 
-install: build
+install: build ## Build and install the wheels
 	make -C py install
 
-test: install
+test: install ## Run the C++, Python, integration and strategy tests
 	make -C cpp test && \
 	make -C py test && \
 	make -C tests all && \
@@ -54,7 +74,7 @@ PYTHON_STRATEGY_TEST ?= test-unit-real
 #                        tests/azure read object storage, which the filesystem strategy never reaches.
 #
 # Measured at roughly 27s + 21s + 10s for all four strategies together.
-test_strategies:
+test_strategies: ## Run the filesystem-strategy suites once per strategy
 	for strategy in $(FS_STRATEGIES); do \
 	    echo "=== filesystem strategy: $$strategy ===" && \
 	    make -C cpp test_strategy FS_STRATEGY=$$strategy && \

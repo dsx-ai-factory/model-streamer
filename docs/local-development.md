@@ -38,7 +38,8 @@ machine, so you download it instead of compiling the toolchain and the cloud SDK
 docker pull ghcr.io/dsx-ai-factory/model-streamer/devcontainer:latest
 ```
 
-Run this from the repository root. `--rm` removes the container when you exit, so the command works from any clone
+From the repository root, `make dev-shell` runs the command below (override the image with `DEV_IMAGE=...`).
+`--rm` removes the container when you exit, so the command works from any clone
 and never conflicts with an earlier run. The name `ms-dev` lets VS Code find the container while it runs:
 
 ```bash
