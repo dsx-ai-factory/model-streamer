@@ -65,12 +65,12 @@ Streamer::Streamer(Config config, Environment environment) :
         // each object-storage worker reads the streamer's credentials once, at client creation, via this
         // provider. It captures the shared credentials state by value, so the state outlives the worker
         // regardless of destruction order (it never captures `this`).
-        [state = _credentials_state, writer = _device_writer, issuer = _device_issuer,
+        [state = _credentials_state, slot = _backend_slot, writer = _device_writer, issuer = _device_issuer,
          retainer = _retained_pools]()
             -> std::unique_ptr<utils::Worker<Workload>>
         {
             return std::make_unique<ObjectStorageWorker>([state]() { return state->get(); }, writer, issuer,
-                                                         retainer);
+                                                         retainer, [slot]() { return slot->get(); });
         },
         _config->concurrency, _config->s3_concurrency),
     // One PERSISTENT responder for the streamer's lifetime, shared by all submissions and
@@ -723,6 +723,19 @@ std::shared_ptr<common::s3::StorageUri> Streamer::try_parse_uri(const std::strin
     return uri;
 }
 
+void Streamer::make_backend_context(const std::shared_ptr<common::s3::StorageUri> & uri)
+{
+    // A plugin that cannot be loaded or opened is reported when the worker builds its client, as the
+    // submission's error: nothing is stored here on a failure, so the next submission tries again.
+    try
+    {
+        _backend_slot->get_or_create(uri);
+    }
+    catch (const common::Exception &)
+    {
+    }
+}
+
 common::s3::S3ClientWrapper::Params Streamer::handle_s3(unsigned file_index, const std::string & path)
 {
     auto uri = try_parse_uri(path);
@@ -747,11 +760,13 @@ common::s3::S3ClientWrapper::Params Streamer::handle_s3(unsigned file_index, con
                 LOG(INFO) << "Increasing fd soft limit to " << desired_fd_limit << " for concurrency level " << _config->s3_concurrency;
                 _fd_limit = std::make_unique<utils::FdLimitSetter>(desired_fd_limit);
             }
-            _s3_stop = std::make_unique<S3Stop>();
+            _s3_stop = std::make_unique<S3Stop>(_backend_slot);
         });
 
         // S3Cleanup: shared by list_files and streaming, created once
-        std::call_once(_s3_cleanup_init_flag, [this]() { _s3 = std::make_unique<S3Cleanup>(); });
+        std::call_once(_s3_cleanup_init_flag, [this]() { _s3 = std::make_unique<S3Cleanup>(_backend_slot); });
+
+        make_backend_context(uri);
     }
 
     // Batch params carry only the URI (used by the per-read path) - no credentials. Credentials are applied
@@ -794,12 +809,12 @@ std::vector<std::pair<std::string, size_t>> Streamer::list_files(
         // when the streamer shuts down (~Streamer). stop() and the fd limit are streaming-only:
         // listing is a single synchronous call with no in-flight async reads and no threadpool
         // workers to unblock. Shares the S3Cleanup once_flag with handle_s3 so it is created once.
-        std::call_once(_s3_cleanup_init_flag, [this]() { _s3 = std::make_unique<S3Cleanup>(); });
+        std::call_once(_s3_cleanup_init_flag, [this]() { _s3 = std::make_unique<S3Cleanup>(_backend_slot); });
 
         // listing builds a client, so read the streamer's credentials here (a client-creation point)
         common::s3::S3ClientWrapper::Params params(uri, credentials(), _config->s3_block_bytesize,
                                                   _config->s3_concurrency);
-        common::s3::S3ClientWrapper wrapper(params);
+        common::s3::S3ClientWrapper wrapper(_backend_slot->get_or_create(uri), params);
 
         common::backend_api::ObjectFileEntry_t * entries = nullptr;
         unsigned num_entries = 0;

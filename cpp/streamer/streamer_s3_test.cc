@@ -769,6 +769,69 @@ TEST_F(StreamerTest, Multiple_Files)
     EXPECT_EQ(verify_mock(), 0);
 }
 
+// Two streamers in one process on two plugins: an s3:// one and a gs:// one. libstreamergcs.so is a copy of the
+// S3 mock, so each plugin has statics of its own. The first streamer ends while the second still has reads in flight.
+TEST_F(StreamerTest, Streamers_On_Different_Plugins_In_One_Process)
+{
+    utils::Dylib s3_dylib("libstreamers3.so");
+    utils::Dylib gcs_dylib("libstreamergcs.so");
+    auto policy = common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN;
+    s3_dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy")(policy);
+    gcs_dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy")(policy);
+    auto requests = [](utils::Dylib & dylib) { return dylib.dlsym<size_t(*)(void)>("runai_mock_s3_total_read_requests")(); };
+    const size_t s3_before = requests(s3_dylib);
+    const size_t gcs_before = requests(gcs_dylib);
+
+    std::vector<std::string> gcs_paths(num_files);
+    std::vector<const char *> gcs_names(num_files);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        gcs_paths[i] = "gs://" + s3_paths[i].substr(std::string("s3://").size());
+        gcs_names[i] = gcs_paths[i].c_str();
+    }
+    std::vector<unsigned char> gcs_dst(dst.size());
+    std::vector<void *> gcs_dsts(num_files);
+    gcs_dsts[0] = gcs_dst.data();
+
+    void * s3_streamer;
+    void * gcs_streamer;
+    EXPECT_EQ(runai_file_streamer_start(&s3_streamer), static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(runai_file_streamer_start(&gcs_streamer), static_cast<int>(common::ResponseCode::Success));
+
+    EXPECT_EQ(submit(s3_streamer, num_files, file_names.data(), file_offsets.data(), sizes.data(), dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(submit(gcs_streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+
+    auto drain = [&](void * streamer)
+    {
+        for (unsigned i = 0; i < num_expected_responses; ++i)
+        {
+            unsigned r = 0;
+            unsigned file_index = 0;
+            const auto response_code = next_response(streamer, &file_index, &r);
+            EXPECT_EQ(response_code, static_cast<int>(common::ResponseCode::Success));
+            if (response_code != static_cast<int>(common::ResponseCode::Success))
+            {
+                break;
+            }
+        }
+    };
+
+    drain(s3_streamer);
+    runai_file_streamer_end(s3_streamer);   // stops and releases the S3 plugin only
+
+    drain(gcs_streamer);
+    runai_file_streamer_end(gcs_streamer);
+
+    EXPECT_GT(requests(s3_dylib), s3_before);
+    EXPECT_GT(requests(gcs_dylib), gcs_before);
+    EXPECT_EQ(s3_dylib.dlsym<int(*)(void)>("runai_mock_s3_clients")(), 0);
+    EXPECT_EQ(gcs_dylib.dlsym<int(*)(void)>("runai_mock_s3_clients")(), 0);
+
+    gcs_dylib.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+}
+
 // A submission must pick one backend kind (Streamer::lock_object_plugin rejects a mix), but a STREAMER
 // serves both: BackendPools holds one pool per kind, created lazily, so filesystem and object-storage
 // submissions coexist on the same handle. Both orders are exercised, because the pools are created

@@ -20,6 +20,9 @@
         runai_mock_s3_cleanup;
         runai_s3_mock_set_backend_shutdown_policy;
         runai_mock_s3_is_shutdown;
+        runai_mock_s3_backend_opens;
+        runai_mock_s3_backend_closes;
+        runai_mock_s3_set_open_backend_response;
         runai_mock_s3_set_files;
         runai_mock_s3_set_list_files_response;
         runai_mock_s3_last_list_files_is_recursive;

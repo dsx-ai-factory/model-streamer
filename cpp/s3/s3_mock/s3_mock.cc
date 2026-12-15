@@ -36,7 +36,11 @@ std::map<std::string, std::string> __mock_last_client_config;
 unsigned __mock_response_time_ms = 0;
 std::mutex __mutex;
 std::atomic<bool> __stopped(false);
-std::atomic<bool> __opened(false);
+// obj_open_backend / obj_close_backend calls that succeeded. Every streamer opens its own backend, so several are open at once.
+std::atomic<size_t> __backend_opens(0);
+std::atomic<size_t> __backend_closes(0);
+// forced obj_open_backend result of this library copy; -1 = not forced (RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE applies)
+std::atomic<int> __forced_open_response(-1);
 // in-flight window (bytes) reported by obj_get_backend_config("max_inflight_bytes").
 // default SIZE_MAX = unbounded (no window); set via runai_mock_s3_set_inflight_window.
 std::atomic<size_t> __mock_max_inflight_bytes{static_cast<size_t>(-1)};
@@ -81,20 +85,16 @@ common::backend_api::ResponseCode_t obj_open_backend(common::backend_api::Object
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
 
-    auto response_code = common::response_code_from(utils::getenv<int>("RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE", static_cast<int>(common::ResponseCode::Success)));
+    const int forced = __forced_open_response.load();
+    auto response_code = common::response_code_from(forced != -1 ? forced :
+        utils::getenv<int>("RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE", static_cast<int>(common::ResponseCode::Success)));
     if (response_code != common::ResponseCode::Success)
     {
         LOG(ERROR) << "S3 mock backend not opened";
         return response_code;
     }
 
-    if (__opened)
-    {
-        LOG(ERROR) << "S3 mock backend already opened";
-        return common::ResponseCode::UnknownError;
-    }
-
-    __opened = true;
+    ++__backend_opens;
     return response_code;
 }
 
@@ -108,13 +108,13 @@ common::backend_api::ResponseCode_t obj_close_backend(common::backend_api::Objec
     // leaving the mock open while the wrapper believed it closed. Every later obj_open_backend then failed
     // with "already opened" for the rest of the process. Failure injection must not break the lifecycle.
 
-    if (!__opened)
+    if (__backend_closes >= __backend_opens)
     {
         LOG(ERROR) << "S3 mock backend not opened";
         return common::ResponseCode::UnknownError;
     }
 
-    __opened = false;
+    ++__backend_closes;
     return common::ResponseCode::Success;
 }
 
@@ -570,6 +570,9 @@ void runai_mock_s3_cleanup()
     __mock_requests.store(0);
     __mock_max_events_per_wait.store(0);
     __mock_append_finished_sentinel.store(false);
+    __forced_open_response.store(-1);
+    __backend_opens.store(0);
+    __backend_closes.store(0);
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
@@ -587,7 +590,22 @@ void runai_mock_s3_cleanup()
 
 bool runai_mock_s3_is_shutdown()
 {
-    return !__opened;
+    return __backend_opens == __backend_closes;
+}
+
+size_t runai_mock_s3_backend_opens()
+{
+    return __backend_opens;
+}
+
+size_t runai_mock_s3_backend_closes()
+{
+    return __backend_closes;
+}
+
+void runai_mock_s3_set_open_backend_response(int response_code)
+{
+    __forced_open_response = response_code;
 }
 
 }; //namespace runai::llm::streamer::common::s3

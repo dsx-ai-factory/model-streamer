@@ -67,22 +67,63 @@ size_t S3::max_inflight_bytes() const
     return _client->max_inflight_bytes();
 }
 
+std::shared_ptr<common::s3::BackendContext> BackendSlot::get_or_create(const std::shared_ptr<common::s3::StorageUri> & uri)
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    if (_context == nullptr)
+    {
+        _context = common::s3::BackendContext::make(common::s3::BackendContext::get_libstreamers_plugin_type(uri));
+    }
+    return _context;
+}
+
+std::shared_ptr<common::s3::BackendContext> BackendSlot::get() const
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    return _context;
+}
+
+void BackendSlot::reset()
+{
+    std::shared_ptr<common::s3::BackendContext> context;
+    {
+        const auto guard = std::unique_lock<std::mutex>(_mutex);
+        context = std::move(_context);
+    }
+    // closes the backend here, outside the lock
+}
+
+S3Cleanup::S3Cleanup(std::shared_ptr<BackendSlot> slot) :
+    _slot(std::move(slot))
+{}
+
 S3Cleanup::~S3Cleanup()
 {
     try
     {
-        common::s3::S3ClientWrapper::shutdown();
+        if (const auto context = _slot->get())
+        {
+            context->cleanup();
+        }
+        _slot->reset();
     }
     catch(...)
     {
     }
 }
 
+S3Stop::S3Stop(std::shared_ptr<BackendSlot> slot) :
+    _slot(std::move(slot))
+{}
+
 S3Stop::~S3Stop()
 {
     try
     {
-        common::s3::S3ClientWrapper::stop();
+        if (const auto context = _slot->get())
+        {
+            context->stop();
+        }
     }
     catch(...)
     {

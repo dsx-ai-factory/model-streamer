@@ -69,10 +69,13 @@ class ObjectStorageWorker : public utils::CapacityWorker<Workload, ObjectChunk>
     // `retainer` keeps this worker's staging pool alive past the worker, so its pinned memory is not
     // freed while a parked client may still be writing into it. Null in tests, which have no client
     // outliving them.
+    // `backend_provider` returns the streamer's backend context, which the client is built from. Null, or
+    // returning null, builds the client with a context of its own.
     explicit ObjectStorageWorker(std::function<common::s3::Credentials()> credentials_provider,
                                  std::shared_ptr<DeviceWriter> writer = nullptr,
                                  std::shared_ptr<DeviceIssuer> issuer = nullptr,
-                                 std::shared_ptr<StagingPoolRetainer> retainer = nullptr);
+                                 std::shared_ptr<StagingPoolRetainer> retainer = nullptr,
+                                 std::function<std::shared_ptr<common::s3::BackendContext>()> backend_provider = nullptr);
 
     // Waits for every read and copy still in flight. MUST come before anything else is destroyed: a
     // read is writing into the staging pool's pinned memory, and a copy's completion holds `this`
@@ -248,6 +251,7 @@ class ObjectStorageWorker : public utils::CapacityWorker<Workload, ObjectChunk>
     common::ResponseCode staging_pool_for(const common::Device & device);
 
     std::function<common::s3::Credentials()> _credentials_provider;   // streamer credentials, read once at client build
+    std::function<std::shared_ptr<common::s3::BackendContext>()> _backend_provider;
 
     // The copy path. The WRITER opens devices and owns a stream per device; the ISSUER is shared by
     // every reading thread in the streamer and enqueues the copies, so this worker never touches the

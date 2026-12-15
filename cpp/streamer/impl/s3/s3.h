@@ -6,6 +6,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "common/s3_wrapper/s3_wrapper.h"
@@ -15,18 +16,45 @@
 namespace runai::llm::streamer::impl
 {
 
-struct S3Cleanup
+// The streamer's backend context, shared by the workers that build its clients. Empty until the first object
+// storage use names a plugin.
+struct BackendSlot
 {
-    S3Cleanup() = default;
+    // Returns the context, making it for the plugin of uri when there is none. Throws common::Exception when the plugin
+    // cannot be loaded or opened; nothing is stored then, so the next call retries.
+    std::shared_ptr<common::s3::BackendContext> get_or_create(const std::shared_ptr<common::s3::StorageUri> & uri);
 
-    ~S3Cleanup();
+    // The context, or null when there is none.
+    std::shared_ptr<common::s3::BackendContext> get() const;
+
+    // Drops the streamer's reference.
+    void reset();
+
+ private:
+    mutable std::mutex _mutex;
+    std::shared_ptr<common::s3::BackendContext> _context;
 };
 
+// Releases the streamer's clients and backend context when destroyed.
+struct S3Cleanup
+{
+    explicit S3Cleanup(std::shared_ptr<BackendSlot> slot);
+
+    ~S3Cleanup();
+
+ private:
+    std::shared_ptr<BackendSlot> _slot;
+};
+
+// Stops the reads of the streamer's plugin when destroyed.
 struct S3Stop
 {
-    S3Stop() = default;
+    explicit S3Stop(std::shared_ptr<BackendSlot> slot);
 
     ~S3Stop();
+
+ private:
+    std::shared_ptr<BackendSlot> _slot;
 };
 
 struct S3 : Reader

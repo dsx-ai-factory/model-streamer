@@ -218,6 +218,15 @@ export RUNAI_STREAMER_S3_UNSIGNED=1
 
 This configures the boto3 client to send unsigned (anonymous) requests, bypassing credential resolution entirely.
 
+#### Using several object storage services in one process
+
+Each object storage service (S3, Google cloud storage, Azure Blob Storage) is served by its own plugin library, loaded when a streamer first reads from that service.
+
+* Streamers that read from different services can run in the same process, for example one streamer on `s3://` paths and another on `gs://` paths. Each loads its own plugin, and ending one does not affect the other.
+* One streamer reads from one service. A submission that mixes services, for example `s3://` and `gs://` paths, fails with `UnsupportedBackendMix`.
+* A streamer has one set of credentials, one region and one endpoint, which apply to all of its object storage reads. Setting a different set on the same streamer fails with `CredentialsAlreadySet`. To read with different credentials, regions or endpoints, use a separate streamer for each.
+* Streamers that read from the same service share that service's plugin library.
+
 #### Streaming from Azure Blob Storage
 
 > **Note:** Streaming models from Azure Blob Storage requires the installation of the streamer Azure package, as can be found [here](#azureCapabilityInstallation).
