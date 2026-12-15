@@ -137,6 +137,7 @@ The memory requirements for the staging buffers is twice the size of the largest
 
 Distributed streaming is based on a torch distributed group and the broadcast operation.
 The backend of the torch group must support the broadcast operation.
+The distribution group and its communicator are built in the background while each rank starts reading its own share; only the exchange between ranks waits for the group. Setting `RUNAI_STREAMER_DIST=0` turns distributed streaming off.
 
 The performance gain depends on the type of backend and the communication between devices.
 The nccl backend with nvlink between devices is most suitable for distributed streaming.
