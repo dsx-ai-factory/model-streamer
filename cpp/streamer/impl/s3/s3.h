@@ -25,6 +25,10 @@ struct BackendSlot
     // plugin than the stored context (UnsupportedBackendMix), or after close() (FinishedError).
     std::shared_ptr<common::s3::BackendContext> get_or_create(const std::shared_ptr<common::s3::StorageUri> & uri);
 
+    // False when a context exists for another plugin than uri's. Lets a submission be refused before the pool
+    // commits to its plugin.
+    bool accepts(const std::shared_ptr<common::s3::StorageUri> & uri) const;
+
     // The context, or null when there is none.
     std::shared_ptr<common::s3::BackendContext> get() const;
 

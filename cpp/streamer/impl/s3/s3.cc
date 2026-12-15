@@ -88,6 +88,12 @@ std::shared_ptr<common::s3::BackendContext> BackendSlot::get_or_create(const std
     return _context;
 }
 
+bool BackendSlot::accepts(const std::shared_ptr<common::s3::StorageUri> & uri) const
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    return _context == nullptr || _context->type() == common::s3::BackendContext::get_libstreamers_plugin_type(uri);
+}
+
 void BackendSlot::close()
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);

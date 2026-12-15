@@ -1118,9 +1118,9 @@ TEST_F(StreamerTest, ListFiles_On_Another_Plugin_Is_Refused)
 {
     utils::Dylib dylib("libstreamers3.so");
     auto set_files = dylib.dlsym<void(*)(const char**, const size_t*, unsigned)>("runai_mock_s3_set_files");
-    std::vector<const char*> paths = {"s3://bucket/x/f.bin"};
-    const std::vector<size_t> sizes = {1};
-    set_files(paths.data(), sizes.data(), paths.size());
+    std::vector<const char*> listed_paths = {"s3://bucket/x/f.bin"};
+    const std::vector<size_t> listed_sizes = {1};
+    set_files(listed_paths.data(), listed_sizes.data(), listed_paths.size());
 
     ListFilesResult result;
     void * streamer = nullptr;
@@ -1129,6 +1129,25 @@ TEST_F(StreamerTest, ListFiles_On_Another_Plugin_Is_Refused)
               static_cast<int>(common::ResponseCode::Success));
     EXPECT_EQ(runai_file_streamer_list_files(streamer, "gs://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
               static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
+
+    // the refused read must not lock the streamer to the other service: S3 reads still work
+    std::vector<std::string> gcs_paths(num_files);
+    std::vector<const char *> gcs_names(num_files);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        gcs_paths[i] = "gs://" + s3_paths[i].substr(std::string("s3://").size());
+        gcs_names[i] = gcs_paths[i].c_str();
+    }
+    EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
+    EXPECT_EQ(submit(streamer, num_files, file_names.data(), file_offsets.data(), sizes.data(), dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    for (unsigned i = 0; i < num_expected_responses; ++i)
+    {
+        unsigned r = 0;
+        unsigned file_index = 0;
+        EXPECT_EQ(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::Success));
+    }
     runai_file_streamer_end(streamer);
 }
 

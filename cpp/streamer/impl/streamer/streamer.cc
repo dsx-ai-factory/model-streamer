@@ -692,6 +692,12 @@ common::ResponseCode Streamer::lock_object_plugin(const std::vector<FileRanges> 
             LOG(ERROR) << "Submission mixes object storage plugins; rejecting";
             return common::ResponseCode::UnsupportedBackendMix;
         }
+        // A listing may have bound the streamer's backend to another plugin; refuse before the pool locks.
+        if (!_backend_slot->accepts(uri))
+        {
+            LOG(ERROR) << "Streamer is already bound to another object storage plugin; rejecting";
+            return common::ResponseCode::UnsupportedBackendMix;
+        }
         submission_plugin = plugin;
     }
 
