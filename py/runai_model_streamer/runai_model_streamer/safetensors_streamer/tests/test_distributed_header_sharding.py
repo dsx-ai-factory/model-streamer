@@ -35,6 +35,7 @@ class _FakeHeaderFS:
     def __init__(self, headers_by_path, params=None, fail_paths=()):
         self._headers_by_path = headers_by_path
         self._fail_paths = set(fail_paths)
+        self.distributed_streamer = SimpleNamespace(distribution_group=None)
         self.stream_calls = []
         self.memory_limits = []
         self._pending = []
@@ -49,6 +50,8 @@ class _FakeHeaderFS:
         )
 
     def stream_files(self, reqs, *_args, memory_limit=None, **_kwargs):
+        if _kwargs.get("is_distributed"):
+            return
         self.stream_calls.append([r.path for r in reqs])
         self.memory_limits.append(memory_limit)
         self._pending = []
@@ -62,10 +65,28 @@ class _FakeHeaderFS:
     def get_chunks(self):
         yield from self._pending
 
+    def ring_info(self):
+        return None
+
+
+@contextmanager
+def _distributed(gather, mode="1", config="cpu:gloo"):
+    with ExitStack() as stack:
+        stack.enter_context(patch.dict(os.environ, {"RUNAI_STREAMER_DIST": mode}))
+        stack.enter_context(patch.object(dist, "is_initialized", return_value=True))
+        stack.enter_context(patch.object(dist, "get_world_size", return_value=2))
+        stack.enter_context(patch.object(dist, "get_rank", return_value=0))
+        stack.enter_context(patch.object(dist, "get_backend_config", return_value=config))
+        exchange = stack.enter_context(patch.object(dist, "all_gather_object", side_effect=gather))
+        stack.enter_context(patch.object(dist_mod, "_group_cache", {("discovery",): object()}))
+        stack.enter_context(patch.object(dist_mod, "_distribution_is_lost", return_value=False))
+        yield exchange
+
 
 def _worker(rank, world_size, store_path, scenario, args, out_q):
     os.environ["RUNAI_STREAMER_DIST"] = "1"
     os.environ["RUNAI_STREAMER_DIST_TIMEOUT"] = "3"
+    os.environ["RUNAI_STREAMER_DIST_BUFFER_MIN_BYTESIZE"] = "0"
     dist.init_process_group(
         backend="gloo",
         init_method=f"file://{store_path}",
@@ -93,8 +114,22 @@ def _read_error(rank):
     return None, None
 
 
-def _asymmetric_gather_failure(rank, paths):
+def _auto_gloo(rank, paths):
+    with patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "auto"}), \
+            patch.object(sp, "_is_object_storage_path", return_value=True), \
+            patch.object(dist, "all_gather_object", wraps=dist.all_gather_object) as gather, \
+            SafetensorsStreamer() as streamer:
+        loads = []
+        for _ in range(2):
+            streamer.stream_files(paths, device="cpu", is_distributed=True)
+            loads.append({name: tensor.item() for name, tensor in streamer.get_tensors()})
+        return loads, gather.call_count, dist_mod._distribution_is_lost()
+
+
+def _asymmetric_gather_failure(rank, paths, warm=False):
     gather = dist.all_gather_object
+    if rank == 1:
+        paths = paths[::-1]
 
     def gather_then_fail(output, payload, group=None):
         gather(output, payload, group=group)
@@ -102,18 +137,19 @@ def _asymmetric_gather_failure(rank, paths):
         if rank == 1 and isinstance(payload, dict):
             raise RuntimeError("simulated failure receiving headers")
 
-    loads = []
-    with patch.object(sp, "_is_object_storage_path", return_value=True), \
-            patch.object(dist, "all_gather_object", gather_then_fail), \
-            patch.object(dist, "all_reduce", wraps=dist.all_reduce) as votes, \
-            SafetensorsStreamer() as streamer:
-        for _ in range(2):
-            streamer.stream_files(paths, None, "cpu", is_distributed=True, memory_limit=1024)
-            tensors = {name: tensor.item() for name, tensor in streamer.get_tensors()}
-            loads.append((
-                tensors, streamer.file_streamer.is_distributed, dist_mod._distribution_is_lost(), votes.call_count,
-            ))
-    return loads
+    def load():
+        streamer.stream_files(paths, None, "cpu", is_distributed=True, memory_limit=1024)
+        tensors = {name: tensor.item() for name, tensor in streamer.get_tensors()}
+        fs = streamer.file_streamer
+        held = fs.distributed_streamer.distribution_group is not None
+        return tensors, fs.is_distributed, dist_mod._distribution_is_lost(), held
+
+    with patch.object(sp, "_is_object_storage_path", return_value=True), SafetensorsStreamer() as streamer:
+        healthy = [load(), load()] if warm else []
+        with patch.object(dist, "all_gather_object", gather_then_fail), \
+                patch.object(dist, "all_reduce", wraps=dist.all_reduce) as votes:
+            fallback = [load(), load()]
+    return healthy, fallback, votes.call_count
 
 
 class TestDistributedHeaderSharding(unittest.TestCase):
@@ -130,21 +166,9 @@ class TestDistributedHeaderSharding(unittest.TestCase):
             gathered[0] = obj
             gathered[1] = peer_payload
 
-        @contextmanager
-        def distributed(gather):
-            with ExitStack() as stack:
-                stack.enter_context(patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "auto"}))
-                stack.enter_context(patch.object(sp.dist, "is_initialized", return_value=True))
-                stack.enter_context(patch.object(sp.dist, "get_world_size", return_value=2))
-                stack.enter_context(patch.object(sp.dist, "get_rank", return_value=0))
-                stack.enter_context(patch.object(sp.dist, "all_gather_object", side_effect=gather))
-                stack.enter_context(patch.object(dist_mod, "_group_cache", {("discovery",): object()}))
-                stack.enter_context(patch.object(dist_mod, "_distribution_is_lost", return_value=False))
-                yield
-
         # Rank 0 reads only its own half, yet ends with every header, in order.
         fs = _FakeHeaderFS(headers_by_path)
-        with distributed(fake_all_gather):
+        with _distributed(fake_all_gather):
             metas = sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True, memory_limit=1024)
         self.assertEqual(fs.stream_calls, [[paths[0], paths[2]], [paths[0], paths[2]]])
         self.assertEqual(fs.memory_limits, [1024, 1024])
@@ -155,28 +179,47 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         sp.SafetensorsMetadata.from_files(fs_plain, paths, None, discover_ranks=False)
         self.assertEqual(fs_plain.stream_calls[0], paths)
 
-        # Disabled or invalid RUNAI_STREAMER_DIST never initiates header-sharding collectives.
-        for mode in ("0", "2"):
-            fs_mode = _FakeHeaderFS(headers_by_path)
-            with distributed(fake_all_gather), patch.dict(
-                os.environ, {"RUNAI_STREAMER_DIST": mode}
-            ):
-                metas = sp.SafetensorsMetadata.from_files(fs_mode, paths, None, discover_ranks=True)
-            self.assertEqual(fs_mode.stream_calls[0], paths)
-            self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1", "w2", "w3"])
-
         # A failed gather loses distribution for the job and this rank reads everything.
         def failing_gather(gathered, obj, group=None):
             raise RuntimeError("gloo timed out")
 
         fs_fallback = _FakeHeaderFS(headers_by_path)
         lose = MagicMock()
-        with distributed(failing_gather), patch.object(dist_mod, "_lose_distribution", lose):
+        with _distributed(failing_gather), patch.object(dist_mod, "_lose_distribution", lose):
             metas = sp.SafetensorsMetadata.from_files(fs_fallback, paths, None, discover_ranks=True, memory_limit=0)
         lose.assert_called_once()
         self.assertEqual(fs_fallback.stream_calls[-1], paths)
         self.assertEqual(fs_fallback.memory_limits, [0] * 4)
         self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1", "w2", "w3"])
+
+    def test_header_sharding_uses_the_tensor_destination(self):
+        headers = _make_fake_headers(2)
+        paths = list(headers)
+
+        def gather(output, payload, group=None):
+            raw = headers[paths[1]]
+            output[:] = [payload, {1: (len(raw), raw)}]
+
+        for mode, config, device, shard in [
+            ("auto", "cpu:gloo,cuda:nccl", "cuda:1", True),
+            ("auto", "cpu:gloo,cuda:nccl", "cpu", False),
+            ("auto", "xpu:xccl", "xpu:0", True),
+            ("1", "cpu:gloo", torch.device("cpu"), True),
+            ("1", "cpu:nccl,cuda:nccl", None, False),
+            ("1", "cpu:gloo,cuda:gloo", "cuda", False),
+            ("1", "cuda:nccl", "cpu", False),
+            ("0", "cuda:nccl", "cuda", False),
+            ("2", "cuda:nccl", "cuda", False),
+        ]:
+            with self.subTest(mode=mode, config=config, device=device):
+                fs = _FakeHeaderFS(headers)
+                streamer = SafetensorsStreamer()
+                streamer.file_streamer = fs
+                with _distributed(gather, mode, config) as exchange:
+                    streamer.stream_files(paths[::-1], device=device, is_distributed=True)
+                self.assertEqual(exchange.call_count, 1 if shard else 0)
+                self.assertEqual(fs.stream_calls, [paths[:1] if shard else paths] * 2)
+                self.assertEqual([t[0].name for t in streamer.files_to_tensors_metadata.values()], ["w0", "w1"])
 
     def _run_two_ranks(self, scenario, *args):
         world_size = 2
@@ -219,22 +262,37 @@ class TestDistributedHeaderSharding(unittest.TestCase):
             self.assertEqual(exc_name, "ValueError", f"Rank {rank} got {exc_name}: {exc_msg}")
             self.assertIn("simulated S3 header read error", exc_msg)
 
-    def test_one_rank_gather_failure_falls_back_on_both_ranks(self):
+    def _load_two_shards(self, scenario, *args):
         with tempfile.TemporaryDirectory() as directory:
             paths = [os.path.join(directory, f"shard-{i}.safetensors") for i in range(2)]
             for i, path in enumerate(paths):
                 save_file({f"w{i}": torch.tensor([i + 1])}, path)
-            results = self._run_two_ranks(_asymmetric_gather_failure, paths)
+            return self._run_two_ranks(scenario, paths, *args)
 
-        for rank, loads in results.items():
+    def test_auto_gloo_only_gathers_once_for_discovery(self):
+        for rank, (loads, gathers, lost) in self._load_two_shards(_auto_gloo).items():
             with self.subTest(rank=rank):
-                self.assertEqual(len(loads), 2)
-                for tensors, distributed, lost, votes in loads:
-                    self.assertEqual(tensors, {"w0": 1, "w1": 2})
-                    self.assertFalse(distributed)
-                    self.assertTrue(lost)
-                    # Only rank 0 reaches the first cache vote. Neither rank retries on reuse.
-                    self.assertEqual(votes, 1 if rank == 0 else 0)
+                self.assertEqual(loads, [{"w0": 1, "w1": 2}] * 2)
+                self.assertEqual(gathers, 1)
+                self.assertFalse(lost)
+
+    def test_one_rank_gather_failure_falls_back_on_both_ranks(self):
+        for warm in (False, True):
+            results = self._load_two_shards(_asymmetric_gather_failure, warm)
+            for rank, (healthy, fallback, votes) in results.items():
+                with self.subTest(rank=rank, warm=warm):
+                    self.assertEqual(len(healthy), 2 if warm else 0)
+                    for tensors, distributed, lost, held in healthy:
+                        self.assertEqual(tensors, {"w0": 1, "w1": 2})
+                        self.assertTrue(distributed)
+                        self.assertFalse(lost)
+                        self.assertTrue(held)
+                    self.assertEqual(votes, 1 if rank == 0 and not warm else 0)
+                    for tensors, distributed, lost, held in fallback:
+                        self.assertEqual(tensors, {"w0": 1, "w1": 2})
+                        self.assertFalse(distributed)
+                        self.assertTrue(lost)
+                        self.assertFalse(held)
 
 
 if __name__ == "__main__":

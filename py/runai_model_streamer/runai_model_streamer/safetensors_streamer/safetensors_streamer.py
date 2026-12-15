@@ -282,6 +282,9 @@ class SafetensorsStreamer:
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
+        With is_distributed=True, every rank must supply the same paths, including
+        duplicates. The order may differ because the paths are sorted before loading.
+
         owned=True, the default, gives every yielded tensor to the caller: it stays valid for as
         long as the caller holds it, so there is no need to copy one in order to keep it.
 
@@ -331,11 +334,9 @@ class SafetensorsStreamer:
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
         self.start_time = timer()
 
-        # metadata is created on cpu and each process reads it individually (or shards
-        # across ranks for object storage when is_distributed=True).
         safetensors_metadatas = safetensors_pytorch.prepare_request(
             self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
-            memory_limit=memory_limit,
+            memory_limit=memory_limit, device=device,
         )
         prepare_elapsed = timer() - self.start_time
         if prepare_elapsed >= 1.0:

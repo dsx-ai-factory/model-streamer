@@ -12,6 +12,7 @@ import json
 from typing import Dict, List, Tuple, Optional, Any
 from runai_model_streamer.distributed_streamer import distributed_streamer as _dist_mod
 from runai_model_streamer.distributed_streamer.distributed_streamer import (DistributedStreamer, FileChunks)
+from runai_model_streamer.file_streamer.file_streamer import host_or_device
 from runai_model_streamer.s3_utils.s3_utils import S3Credentials, is_s3_path, is_gs_path, is_azure_path
 
 SAFETENSORS_DATA_OFFSETS_KEY = "data_offsets"
@@ -271,32 +272,34 @@ class SafetensorsMetadata:
         filenames: List[str],
         s3_credentials: Optional[S3Credentials],
         memory_limit: Optional[int] = None,
+        *,
+        device: Optional[str] = "cpu",
     ) -> Optional[Dict[int, Tuple[int, bytes]]]:
-        """Each rank reads 1/world_size of the headers and the ranks exchange them.
+        """Assign files round-robin and exchange raw headers on the Gloo discovery group.
 
-        For object storage only: there every rank would otherwise send the same
-        2 x len(filenames) requests, while a filesystem read is served from the
-        page cache after the first rank. The exchange runs on the gloo discovery
-        group, which this load needs anyway.
+        All ranks must use the same ordered filenames because headers are exchanged
+        by index. SafetensorsStreamer.stream_files sorts the paths before this call.
 
-        Returns None when this load cannot shard, and the caller reads every header
-        itself. Every rank of a distributed load reaches the same answer, because
-        every input below is job-wide.
+        Only object storage benefits from avoiding two requests per file per rank.
+        Local files are served from the page cache after the first read.
+
+        Returns None when the caller should read every header locally. The tensor
+        memory check runs later because it needs the sizes from these headers.
         """
         params = getattr(fs, "params", None)
+        mode = os.environ.get("RUNAI_STREAMER_DIST", "auto")
         if not (
             len(filenames) > 1
             and all(_is_object_storage_path(p) for p in filenames)
-            and os.environ.get("RUNAI_STREAMER_DIST", "auto") in ("auto", "1")
             and dist.is_initialized()
             and dist.get_world_size() > 1
             and hasattr(params, "discover_local_ranks")
             and not _dist_mod._distribution_is_lost()
+            and _dist_mod._distribution_backend(host_or_device(device), mode) is not None
         ):
             return None
 
-        # Discovered BEFORE the first read, as stream_files would: discovery writes
-        # RUNAI_STREAMER_PROCESS_GROUP_SIZE, which the C++ layer reads at its first read.
+        # The C++ layer reads RUNAI_STREAMER_PROCESS_GROUP_SIZE on the first submission.
         try:
             params.broadcast_timeout = params.get_broadcast_timeout()
             params.discover_local_ranks()
@@ -326,12 +329,18 @@ class SafetensorsMetadata:
             except Exception as error:
                 payload = {"__error__": str(error)}
 
+        worker = fs.distributed_streamer
+        reusing_group = worker.distribution_group is not None and worker.group_job is dist.group.WORLD
         gathered: List[Any] = [None] * world_size
         try:
             dist.all_gather_object(gathered, payload, group=group)
+            # A held group skips the cache vote that would detect a peer missing after the gather.
+            if reusing_group:
+                dist.barrier(group=group)
         except Exception:
-            # A peer that completed the gather may only detect the loss at its next collective.
             _dist_mod._lose_distribution()
+            if reusing_group:
+                worker.release_group(poisoned=True)
             logger.warning(
                 "[RunAI Streamer] Could not exchange safetensors headers between ranks - "
                 "reading every header on this rank", exc_info=True)
@@ -351,11 +360,13 @@ class SafetensorsMetadata:
         s3_credentials: Optional[S3Credentials],
         discover_ranks: bool = True,
         memory_limit: Optional[int] = None,
+        *,
+        device: Optional[str] = "cpu",
     ) -> List["SafetensorsMetadata"]:
-        # Only a distributed load shards: discover_ranks is what says every rank is
-        # making this same call.
         raw_headers = (
-            SafetensorsMetadata._sharded_raw_headers(fs, filenames, s3_credentials, memory_limit=memory_limit)
+            SafetensorsMetadata._sharded_raw_headers(
+                fs, filenames, s3_credentials, memory_limit=memory_limit, device=device,
+            )
             if discover_ranks else None
         )
         if raw_headers is None:
@@ -449,10 +460,17 @@ class Offsets:
 
 
 def prepare_request(
-    fs: DistributedStreamer, paths: List[str], s3_credentials: Optional[S3Credentials], discover_ranks: bool = True,
+    fs: DistributedStreamer,
+    paths: List[str],
+    s3_credentials: Optional[S3Credentials],
+    discover_ranks: bool = True,
     memory_limit: Optional[int] = None,
+    *,
+    device: Optional[str] = "cpu",
 ) -> List[Tuple[int, List[SafetensorMetadata], List[int]]]:
-    safetensors_metadatas = SafetensorsMetadata.from_files(fs, paths, s3_credentials, discover_ranks, memory_limit)
+    safetensors_metadatas = SafetensorsMetadata.from_files(
+        fs, paths, s3_credentials, discover_ranks, memory_limit, device=device,
+    )
     return [(
         safetensors_metadata.offset,
         safetensors_metadata.tensors_metadata,
