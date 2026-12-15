@@ -70,11 +70,28 @@ size_t S3::max_inflight_bytes() const
 std::shared_ptr<common::s3::BackendContext> BackendSlot::get_or_create(const std::shared_ptr<common::s3::StorageUri> & uri)
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
+    if (_closed)
+    {
+        throw common::Exception(common::ResponseCode::FinishedError);
+    }
+
+    const auto type = common::s3::BackendContext::get_libstreamers_plugin_type(uri);
     if (_context == nullptr)
     {
-        _context = common::s3::BackendContext::make(common::s3::BackendContext::get_libstreamers_plugin_type(uri));
+        _context = common::s3::BackendContext::make(type);
+    }
+    else if (!(_context->type() == type))
+    {
+        LOG(ERROR) << "Streamer is bound to " << _context->type().name() << ", cannot read from " << type.name();
+        throw common::Exception(common::ResponseCode::UnsupportedBackendMix);
     }
     return _context;
+}
+
+void BackendSlot::close()
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    _closed = true;
 }
 
 std::shared_ptr<common::s3::BackendContext> BackendSlot::get() const
@@ -120,6 +137,7 @@ S3Stop::~S3Stop()
 {
     try
     {
+        _slot->close();
         if (const auto context = _slot->get())
         {
             context->stop();

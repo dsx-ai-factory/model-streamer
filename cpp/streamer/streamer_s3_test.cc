@@ -6,9 +6,11 @@
 #include "streamer/streamer.h"
 
 #include <gtest/gtest.h>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/backend_api/object_storage/object_storage.h"
@@ -793,6 +795,10 @@ TEST_F(StreamerTest, Streamers_On_Different_Plugins_In_One_Process)
     std::vector<void *> gcs_dsts(num_files);
     gcs_dsts[0] = gcs_dst.data();
 
+    auto hold_gcs = gcs_dylib.dlsym<void(*)(bool)>("runai_mock_s3_hold_completions");
+    auto gcs_waiting = gcs_dylib.dlsym<unsigned(*)(void)>("runai_mock_s3_waiting_for_completions");
+    hold_gcs(true);
+
     void * s3_streamer;
     void * gcs_streamer;
     EXPECT_EQ(runai_file_streamer_start(&s3_streamer), static_cast<int>(common::ResponseCode::Success));
@@ -819,8 +825,18 @@ TEST_F(StreamerTest, Streamers_On_Different_Plugins_In_One_Process)
     };
 
     drain(s3_streamer);
+
+    // the GCS reads are held in flight while the S3 streamer ends
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (gcs_waiting() == 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    EXPECT_GT(gcs_waiting(), 0u);
+
     runai_file_streamer_end(s3_streamer);   // stops and releases the S3 plugin only
 
+    hold_gcs(false);
     drain(gcs_streamer);
     runai_file_streamer_end(gcs_streamer);
 
@@ -1094,6 +1110,25 @@ TEST_F(StreamerTest, ListFiles_S3_ForwardsIsRecursive)
     runai_file_streamer_list_files(streamer, "s3://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result);
     EXPECT_EQ(last_is_recursive(), 1);
 
+    runai_file_streamer_end(streamer);
+}
+
+// A streamer binds to the plugin of its first object storage use; listing another service on it is refused.
+TEST_F(StreamerTest, ListFiles_On_Another_Plugin_Is_Refused)
+{
+    utils::Dylib dylib("libstreamers3.so");
+    auto set_files = dylib.dlsym<void(*)(const char**, const size_t*, unsigned)>("runai_mock_s3_set_files");
+    std::vector<const char*> paths = {"s3://bucket/x/f.bin"};
+    const std::vector<size_t> sizes = {1};
+    set_files(paths.data(), sizes.data(), paths.size());
+
+    ListFilesResult result;
+    void * streamer = nullptr;
+    ASSERT_EQ(runai_file_streamer_start(&streamer), static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(runai_file_streamer_list_files(streamer, "s3://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
+              static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(runai_file_streamer_list_files(streamer, "gs://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
+              static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
     runai_file_streamer_end(streamer);
 }
 

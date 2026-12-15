@@ -70,7 +70,8 @@ Streamer::Streamer(Config config, Environment environment) :
             -> std::unique_ptr<utils::Worker<Workload>>
         {
             return std::make_unique<ObjectStorageWorker>([state]() { return state->get(); }, writer, issuer,
-                                                         retainer, [slot]() { return slot->get(); });
+                                                         retainer,
+                                                         [slot](const std::shared_ptr<common::s3::StorageUri> & uri) { return slot->get_or_create(uri); });
         },
         _config->concurrency, _config->s3_concurrency),
     // One PERSISTENT responder for the streamer's lifetime, shared by all submissions and

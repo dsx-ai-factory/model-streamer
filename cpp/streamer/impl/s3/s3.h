@@ -21,11 +21,15 @@ namespace runai::llm::streamer::impl
 struct BackendSlot
 {
     // Returns the context, making it for the plugin of uri when there is none. Throws common::Exception when the plugin
-    // cannot be loaded or opened; nothing is stored then, so the next call retries.
+    // cannot be loaded or opened (nothing is stored then, so the next call retries), when uri belongs to another
+    // plugin than the stored context (UnsupportedBackendMix), or after close() (FinishedError).
     std::shared_ptr<common::s3::BackendContext> get_or_create(const std::shared_ptr<common::s3::StorageUri> & uri);
 
     // The context, or null when there is none.
     std::shared_ptr<common::s3::BackendContext> get() const;
+
+    // Refuses every later get_or_create, so no context is made once teardown has begun.
+    void close();
 
     // Drops the streamer's reference.
     void reset();
@@ -33,6 +37,7 @@ struct BackendSlot
  private:
     mutable std::mutex _mutex;
     std::shared_ptr<common::s3::BackendContext> _context;
+    bool _closed = false;
 };
 
 // Releases the streamer's clients and backend context when destroyed.

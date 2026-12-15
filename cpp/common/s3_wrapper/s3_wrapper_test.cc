@@ -289,6 +289,11 @@ TEST_F(PluginRegistryTest, TwoContextsShareOneLibrary)
         EXPECT_EQ(&first->api(), &second->api());
         EXPECT_EQ(loaded(), 1);
         EXPECT_EQ(opens(s3), opened + 2);
+
+        // each client is created with its own context's handle, which the mock checks is open
+        const S3ClientWrapper::Params params(std::make_shared<StorageUri>("s3://bucket/path"), Credentials(), 1024, 1);
+        EXPECT_NO_THROW(S3ClientWrapper(first, params));
+        EXPECT_NO_THROW(S3ClientWrapper(second, params));
     }
     EXPECT_EQ(opens(s3) - opened, closes(s3) - closed);
 }

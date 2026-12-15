@@ -225,7 +225,7 @@ Each object storage service (S3, Google cloud storage, Azure Blob Storage) is se
 * Streamers that read from different services can run in the same process, for example one streamer on `s3://` paths and another on `gs://` paths. Each loads its own plugin, and ending one does not affect the other.
 * One streamer reads from one service. A submission that mixes services, for example `s3://` and `gs://` paths, fails with `UnsupportedBackendMix`.
 * A streamer has one set of credentials, one region and one endpoint, which apply to all of its object storage reads. Setting a different set on the same streamer fails with `CredentialsAlreadySet`. To read with different credentials, regions or endpoints, use a separate streamer for each.
-* Streamers that read from the same service share that service's plugin library.
+* Streamers that read from the same service share that service's plugin library. Stopping or ending one of them cancels reads in flight on the others that use the same service.
 
 #### Streaming from Azure Blob Storage
 

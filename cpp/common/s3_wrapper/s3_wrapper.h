@@ -132,6 +132,7 @@ struct PluginRegistry
    {
       std::mutex mutex;   // held across the load of this plugin only
       std::shared_ptr<PluginLibrary> library;
+      std::weak_ptr<PluginLibrary> ready;   // set under the registry mutex once library is loaded
    };
 
    PluginRegistry();

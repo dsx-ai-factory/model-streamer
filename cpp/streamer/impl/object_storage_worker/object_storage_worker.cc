@@ -28,7 +28,7 @@ ObjectStorageWorker::ObjectStorageWorker(std::function<common::s3::Credentials()
                                          std::shared_ptr<DeviceWriter> writer,
                                          std::shared_ptr<DeviceIssuer> issuer,
                                          std::shared_ptr<StagingPoolRetainer> retainer,
-                                         std::function<std::shared_ptr<common::s3::BackendContext>()> backend_provider) :
+                                         BackendProvider backend_provider) :
     _credentials_provider(std::move(credentials_provider)),
     _backend_provider(std::move(backend_provider)),
     _writer(std::move(writer)),
@@ -136,9 +136,8 @@ std::size_t ObjectStorageWorker::capacity(const Workload & first)
             // reach the same capacity with one client per worker.
             common::s3::S3ClientWrapper::Params client_params(batch.object_storage_params.uri, credentials,
                                                               _chunk_bytesize, _config->s3_concurrency);
-            const auto context = _backend_provider ? _backend_provider() : nullptr;
-            auto client = context != nullptr
-                ? std::make_shared<common::s3::S3ClientWrapper>(context, client_params)
+            auto client = _backend_provider
+                ? std::make_shared<common::s3::S3ClientWrapper>(_backend_provider(batch.object_storage_params.uri), client_params)
                 : std::make_shared<common::s3::S3ClientWrapper>(client_params);
             _reader = std::make_shared<S3>(client, *_config);
         }

@@ -212,7 +212,12 @@ std::shared_ptr<PluginLibrary> PluginRegistry::acquire(const ObjectPluginType & 
     {
         entry->library = loader(type);
     }
-    return entry->library;
+    auto library = entry->library;
+    {
+        const auto guard = std::unique_lock<std::mutex>(_mutex);
+        entry->ready = library;
+    }
+    return library;
 }
 
 std::vector<std::shared_ptr<PluginLibrary>> PluginRegistry::loaded()
@@ -221,11 +226,10 @@ std::vector<std::shared_ptr<PluginLibrary>> PluginRegistry::loaded()
     const auto guard = std::unique_lock<std::mutex>(_mutex);
     for (const auto & [id, entry] : _entries)
     {
-        // a plugin that is loading now is not loaded yet, and waiting for it here would block every acquire
-        const auto entry_guard = std::unique_lock<std::mutex>(entry->mutex, std::try_to_lock);
-        if (entry_guard.owns_lock() && entry->library != nullptr)
+        // a plugin that is loading now is not ready yet; the entry mutex is never taken here
+        if (auto library = entry->ready.lock())
         {
-            libraries.push_back(entry->library);
+            libraries.push_back(std::move(library));
         }
     }
     return libraries;
@@ -373,9 +377,19 @@ void S3ClientWrapper::stop()
 {
     try
     {
-        for (const auto & library : PluginRegistry::instance().loaded())
+        auto libraries = PluginRegistry::instance().loaded();
+        std::vector<ObjectPluginType> types;
+        for (const auto & library : libraries)
         {
             library->api.cancel_all_reads();
+            types.push_back(library->type);
+        }
+
+        // release_if_unused needs this function's own references gone
+        libraries.clear();
+        for (const auto & type : types)
+        {
+            PluginRegistry::instance().release_if_unused(type);
         }
     }
     catch(...)
