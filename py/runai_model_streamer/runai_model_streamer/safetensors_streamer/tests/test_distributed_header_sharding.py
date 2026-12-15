@@ -70,12 +70,12 @@ class _FakeHeaderFS:
 
 
 @contextmanager
-def _distributed(gather, mode="1", config="cpu:gloo"):
+def _distributed(gather, mode="1", config="cpu:gloo", *, world_size=2, rank=0):
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {"RUNAI_STREAMER_DIST": mode}))
         stack.enter_context(patch.object(dist, "is_initialized", return_value=True))
-        stack.enter_context(patch.object(dist, "get_world_size", return_value=2))
-        stack.enter_context(patch.object(dist, "get_rank", return_value=0))
+        stack.enter_context(patch.object(dist, "get_world_size", return_value=world_size))
+        stack.enter_context(patch.object(dist, "get_rank", return_value=rank))
         stack.enter_context(patch.object(dist, "get_backend_config", return_value=config))
         exchange = stack.enter_context(patch.object(dist, "all_gather_object", side_effect=gather))
         stack.enter_context(patch.object(dist_mod, "_group_cache", {("discovery",): object()}))
@@ -191,6 +191,21 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         self.assertEqual(fs_fallback.stream_calls[-1], paths)
         self.assertEqual(fs_fallback.memory_limits, [0] * 4)
         self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1", "w2", "w3"])
+
+    def test_fewer_files_than_ranks_skips_header_exchange(self):
+        headers = _make_fake_headers(2)
+        paths = list(headers)
+        headers[paths[0]] += b" " * 4096
+
+        for rank in (0, 63):
+            with self.subTest(rank=rank):
+                fs = _FakeHeaderFS(headers)
+                with _distributed(None, world_size=64, rank=rank) as exchange:
+                    metas = sp.SafetensorsMetadata.from_files(fs, paths, None, memory_limit=8192)
+                exchange.assert_not_called()
+                self.assertEqual(fs.stream_calls, [paths, paths])
+                self.assertEqual(fs.memory_limits, [8192, 8192])
+                self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1"])
 
     def test_header_sharding_uses_the_tensor_destination(self):
         headers = _make_fake_headers(2)

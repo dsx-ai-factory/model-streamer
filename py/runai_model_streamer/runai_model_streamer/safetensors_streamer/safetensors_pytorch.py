@@ -313,21 +313,22 @@ class SafetensorsMetadata:
             return None
 
         world_size = dist.get_world_size(group=group)
-        my_rank = dist.get_rank(group=group)
-        mine = [i for i in range(len(filenames)) if i % world_size == my_rank]
+        # all_gather_object pads even empty ranks to the largest serialized payload.
+        if len(filenames) < world_size:
+            return None
 
-        # A read failure travels to every rank instead of raising here, so no rank
-        # is left waiting in the gather for a peer that already gave up.
-        payload: Dict[Any, Any] = {}
-        if mine:
-            try:
-                fetched = SafetensorsMetadata._read_raw_headers(
-                    fs, [filenames[i] for i in mine], s3_credentials,
-                    discover_ranks=False, memory_limit=memory_limit,
-                )
-                payload = {i: fetched[k] for k, i in enumerate(mine)}
-            except Exception as error:
-                payload = {"__error__": str(error)}
+        my_rank = dist.get_rank(group=group)
+        mine = range(my_rank, len(filenames), world_size)
+
+        # A failed reader must still join the gather so peers receive its error.
+        try:
+            fetched = SafetensorsMetadata._read_raw_headers(
+                fs, [filenames[i] for i in mine], s3_credentials,
+                discover_ranks=False, memory_limit=memory_limit,
+            )
+            payload: Dict[Any, Any] = {i: fetched[k] for k, i in enumerate(mine)}
+        except Exception as error:
+            payload = {"__error__": str(error)}
 
         worker = fs.distributed_streamer
         reusing_group = worker.distribution_group is not None and worker.group_job is dist.group.WORLD
