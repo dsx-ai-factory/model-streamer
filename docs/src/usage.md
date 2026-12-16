@@ -67,6 +67,30 @@ A name that does not exist in the checkpoint raises an error. A corrupted file i
 
 When streaming from multiple files, a requested name that exists in more than one file also raises an error - which file it should come from would be ambiguous. This only applies when `tensor_names` is used; loading a whole checkpoint with a name duplicated across files (`tensor_names=None`) is unaffected.
 
+#### Tensor count and total size (files_to_tensors_metadata, total_size)
+
+`stream_file()` and `stream_files()` read the header of every file before they return. Once they return, and before `get_tensors()` yields anything, two attributes describe what will be streamed:
+
+- `files_to_tensors_metadata` is a `dict`. Each key is the index of a file in the `paths` list (`0`, `1`, ...). Each value is a `list` with one entry per tensor that will be streamed from that file, in the order the tensors are stored in the file. An entry has the tensor's `name`, `shape` and `dtype`.
+- `total_size` is the number of bytes of all those tensors.
+
+Both reflect `tensor_names`: only requested tensors are listed and counted. A file with no requested tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
+
+For two files, the first with 3 tensors and the second with 2, `files_to_tensors_metadata` is `{0: [t0, t1, t2], 1: [t3, t4]}`. So `get_tensors()` will yield 5 tensors.
+
+vLLM and SGLang use this to set the length of their loading progress bar, and lmdeploy reads `total_size`. Code outside this project may rely on both attributes, with the shape described here:
+
+```python
+from runai_model_streamer import SafetensorsStreamer
+from tqdm import tqdm
+
+with SafetensorsStreamer() as streamer:
+    streamer.stream_files(file_paths)
+    total_tensors = sum(len(tensors) for tensors in streamer.files_to_tensors_metadata.values())
+    for name, tensor in tqdm(streamer.get_tensors(), total=total_tensors):
+        ...
+```
+
 #### Tensor ownership (owned)
 
 Every tensor the streamer yields belongs to the caller. It stays valid for as long as the caller holds it, and the streamer never writes to that memory again:
