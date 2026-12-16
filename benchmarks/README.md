@@ -271,11 +271,16 @@ with `--env` and measure again, against the same machine profile:
 python3 benchmarks/bench.py s3://bucket/Qwen3-32B --env RUNAI_STREAMER_OBJ_CONCURRENCY=16
 ```
 
+On a file system, the reader is a setting as well: `RUNAI_STREAMER_FS_STRATEGY`
+chooses it, for example `--env RUNAI_STREAMER_FS_STRATEGY=sync_buffered`. The
+results file records the reader each test used under `fs_strategy`.
+
 | Setting | Use |
 |---|---|
 | `RUNAI_STREAMER_OBJ_CONCURRENCY` | Object storage. One unit is one client that targets 10 Gbit/s. Default 8. |
 | `RUNAI_STREAMER_FS_QUEUE_DEPTH` | File systems, including NFS. The number of reads in flight. Default 64. |
 | `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` | File systems that answer many requests at once, such as a scale-out filer or a striped local array. The number of reader threads per mount, for the whole node. Default 1. |
+| `RUNAI_STREAMER_FS_STRATEGY` | File systems. How files are read: an ordered list of readers, best first, and the first one this host can serve is used. Put `io_uring_buffered` or `sync_buffered` first to read through the page cache. Default `io_uring_direct,libaio_direct,sync_buffered`. |
 | `RUNAI_STREAMER_MEMORY_LIMIT` | Loads into host memory, and containers with a memory limit. |
 
 See [Environment variables](../docs/src/env-vars.md) for all settings.
