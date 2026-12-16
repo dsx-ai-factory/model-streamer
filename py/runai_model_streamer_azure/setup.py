@@ -44,7 +44,8 @@ setup(
     name="runai-model-streamer-azure",
     version=VERSION,
     # attribution: ships NOTICE (third-party notices, kept current by the Renovate pipeline)
-    license_files=("LICENSE", "NOTICE"),
+    # SOURCE_OFFER.txt: where the corresponding source of the LGPL components is (a copy of the repository's)
+    license_files=("LICENSE", "NOTICE", "SOURCE_OFFER.txt"),
     packages=find_packages(),
     install_requires=["azure-storage-blob", "azure-identity"],
     data_files=[("/runai_model_streamer/libstreamer/lib/", [LIB])],
