@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from runai_model_streamer.file_streamer import file_streamer as file_streamer_module
+from runai_model_streamer.libstreamer import libstreamer as libstreamer_module
 from runai_model_streamer.libstreamer.libstreamer import NATIVE_LOG_HINT
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer, device_slots
 from runai_model_streamer.file_streamer.requests_iterator import (
@@ -266,16 +267,19 @@ class TestGetSlotsFailures(unittest.TestCase):
 
     def assert_native_message(self, error):
         message = str(error.exception)
-        self.assertTrue(message.startswith("Could not receive response from libstreamer due to: "), message)
-        self.assertNotIn("b'", message)
-        self.assertIn(NATIVE_LOG_HINT, message)
+        self.assertEqual(
+            message,
+            f"Could not receive response from libstreamer due to: File access error ({NATIVE_LOG_HINT})")
 
     def test_a_failed_range_reports_the_native_message_as_text(self):
         chunks = self.chunks()
         with FileStreamer() as fs:
             fs.stream_files(chunks)
+            # The mock library has no message table, so supply the bytes the real one returns.
             with patch.object(file_streamer_module, "runai_response",
-                              return_value=(1, next(iter(fs.live_requests)), 0, 0, False)):
+                              return_value=(1, next(iter(fs.live_requests)), 0, 0, False)), \
+                    patch.object(libstreamer_module.dll, "fn_runai_response_str",
+                                 return_value=b"File access error"):
                 with self.assertRaises(ValueError) as error:
                     next(fs.get_slots())
         self.assert_native_message(error)
@@ -284,8 +288,11 @@ class TestGetSlotsFailures(unittest.TestCase):
         chunks = self.chunks()
         with FileStreamer() as fs:
             fs.stream_files(chunks)
+            # The mock library has no message table, so supply the bytes the real one returns.
             with patch.object(file_streamer_module, "runai_response",
-                              return_value=(1, next(iter(fs.live_requests)), 0, 0, False)):
+                              return_value=(1, next(iter(fs.live_requests)), 0, 0, False)), \
+                    patch.object(libstreamer_module.dll, "fn_runai_response_str",
+                                 return_value=b"File access error"):
                 with self.assertRaises(ValueError) as error:
                     next(fs.get_chunks())
         self.assert_native_message(error)
