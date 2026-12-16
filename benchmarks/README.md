@@ -63,7 +63,8 @@ standard library only: fp16 tensors of fixed-seed pseudo-random bytes, so the
 same arguments give the same files. `--shape dense` (the default) writes
 32 MiB tensors, 16 per file; `many-small` writes 256 KiB tensors, 1024 per
 file; `few-large` writes 512 MiB tensors, 2 per file. `--gib` sets the total
-(default 2). It refuses a directory that already holds `*.safetensors` files.
+(default 2), rounded down to whole tensors and at least one, so a small
+`--gib` with `few-large` still writes 512 MiB. It refuses a directory that already holds `*.safetensors` files.
 The model has no `config.json`, so it is not for the vLLM tests.
 
 ```bash

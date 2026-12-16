@@ -7,8 +7,8 @@
 The tensors are fp16 and hold pseudo-random bytes from a fixed seed, so the same arguments give the same files.
 """
 import argparse
-import glob
 import json
+import math
 import os
 import random
 import struct
@@ -57,15 +57,19 @@ def write_file(path, first_index, tensors, tensor_bytes, seed):
         left = tensors * tensor_bytes
         while left:
             n = min(CHUNK, left)
-            f.write(rng.randbytes(n))
+            # getrandbits, not randbytes: the latter needs Python 3.9, and the devcontainer's python3 is 3.8.
+            f.write(rng.getrandbits(n * 8).to_bytes(n, "little"))
             left -= n
 
 
 def make_model(out_dir, shape="dense", gib=2.0):
     """Write the model and return (files, tensors, bytes, largest tensor in bytes)."""
+    if os.path.exists(out_dir) and not os.path.isdir(out_dir):
+        raise FileExistsError(f"{out_dir} is not a directory")
     if not os.path.isdir(out_dir):
         os.makedirs(out_dir)
-    elif glob.glob(os.path.join(out_dir, "*.safetensors")):
+    elif any(name.endswith(".safetensors") for name in os.listdir(out_dir)):
+        # By suffix, hidden files too, as bench.py reads them: a leftover file would join the model.
         raise FileExistsError(f"{out_dir} already holds *.safetensors files")
     tensor_bytes, per_file = layout(shape, gib)
     count = len(per_file)
@@ -81,10 +85,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("out_dir")
     p.add_argument("--shape", choices=sorted(SHAPES), default="dense")
-    p.add_argument("--gib", type=float, default=2.0, help="total tensor data in GiB (default 2)")
+    p.add_argument("--gib", type=float, default=2.0,
+                   help="total tensor data in GiB, rounded down to whole tensors, at least one (default 2)")
     a = p.parse_args(argv)
-    if a.gib <= 0:
-        p.error("--gib must be greater than 0")
+    if not math.isfinite(a.gib) or a.gib <= 0:
+        p.error("--gib must be a number greater than 0")
     try:
         files, tensors, size, largest = make_model(a.out_dir, a.shape, a.gib)
     except FileExistsError as e:

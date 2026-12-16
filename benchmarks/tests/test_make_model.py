@@ -99,6 +99,17 @@ class TestMakeModel(unittest.TestCase):
             make_model.make_model(self.out, "many-small", 0.001)
         self.assertEqual(os.listdir(self.out), ["old.safetensors"])
 
+    def test_refuses_a_directory_with_hidden_safetensors(self):
+        os.makedirs(self.out)
+        open(os.path.join(self.out, ".old.safetensors"), "wb").close()
+        with self.assertRaises(FileExistsError):
+            make_model.make_model(self.out, "many-small", 0.001)
+
+    def test_refuses_a_file_as_out_dir(self):
+        open(self.out, "wb").close()
+        with self.assertRaisesRegex(FileExistsError, "not a directory"):
+            make_model.make_model(self.out, "many-small", 0.001)
+
     def test_writes_into_an_existing_directory_without_safetensors(self):
         os.makedirs(self.out)
         open(os.path.join(self.out, "config.json"), "w").close()
@@ -115,11 +126,14 @@ class TestMain(unittest.TestCase):
             self.assertEqual(out.getvalue().split(" in ")[0], "1 files, 3 tensors, 0.00 GiB, largest tensor 0.25 MiB")
             self.assertEqual(len(glob.glob(os.path.join(tmp, "m", "*.safetensors"))), 1)
 
-    def test_rejects_non_positive_gib(self):
-        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as e:
-                make_model.main([os.path.join(tmp, "m"), "--gib", "0"])
-        self.assertEqual(e.exception.code, 2)
+    def test_rejects_a_gib_that_is_not_a_positive_number(self):
+        for gib in ("0", "-1", "nan", "inf"):
+            with self.subTest(gib=gib), tempfile.TemporaryDirectory() as tmp, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as e:
+                    make_model.main([os.path.join(tmp, "m"), "--gib", gib])
+                self.assertEqual(e.exception.code, 2)
+                self.assertFalse(os.path.exists(os.path.join(tmp, "m")))
 
     def test_existing_model_exits_with_a_message(self):
         with tempfile.TemporaryDirectory() as tmp:
