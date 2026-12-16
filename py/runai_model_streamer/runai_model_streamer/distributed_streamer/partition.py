@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -101,7 +102,7 @@ def partition_by_chunks(
             units_by_path[unit.path].append(unit)
         
         for path, units in units_by_path.items():
-            # Sorted by offset not in order to merge anything - ranges carry their own offsets now - but
+            # Sorted by offset not in order to merge anything - ranges carry their own offsets - but
             # because the C++ assigner only coalesces ranges that arrive in ascending file order. Sorting
             # here is what lets it turn a rank's scattered ranges back into contiguous transfers.
             #
@@ -110,9 +111,8 @@ def partition_by_chunks(
             # transfer twice; placed before, both the file offsets and the destinations stay adjacent.
             units.sort(key=lambda u: (u.offset, u.size))
 
-            # One FileChunks per path per rank. Previously a rank's units for a path were split into one
-            # FileChunks per contiguous run, which on a 66-shard model produced 16308 entries (mean run
-            # length 1.14) and 16308 duplicated path strings for 66 distinct paths.
+            # One FileChunks per path per rank, not one per contiguous run: runs are short, so splitting
+            # by run gives about one entry, and one duplicated path string, per tensor.
             new_partition.append((
                 FileChunks(
                     id=id_generator,
@@ -214,9 +214,9 @@ def _span_ends(sizes: List[int], n: int) -> Tuple[List[int], List[int]]:
     rank's cut becomes one binary search over the running totals, so a probe touches about as many
     entries as there are ranks, rather than all 150,000 tensors of a large model.
 
-    Measured on 90,000 tensors: 19 ms this way, 705 ms stepping through them - about 1.2 s on a model
-    with 150,000, on the load path. Both give the identical partition, and the slow one is shorter and
-    reads more obviously, which is exactly why it is worth a warning here.
+    Stepping through the tensors instead gives the identical partition and is far slower on a large
+    model, on the load path. It is also shorter and reads more obviously, which is exactly why it is
+    worth a warning here.
     """
     total = len(sizes)
 
@@ -369,7 +369,7 @@ def partition_by_spans(
 
 @dataclasses.dataclass(frozen=True)
 class RankSpan:
-    """One rank's share, plus the two totals that used to come from having every rank's share."""
+    """One rank's share, plus the two totals that would otherwise need every rank's share."""
 
     # This rank's files. The same shape every policy returns, for one rank.
     partition: List[Tuple[FileChunks, Dict[int, Tuple[int, int, int]]]]
@@ -392,9 +392,8 @@ def partition_span_for_rank(
     """The span for one rank, without building the other ranks' objects.
 
     Same cuts as partition_by_spans - they need every tensor's size either way - but only this rank's
-    FileChunks are constructed. Measured on 150k tensors at n=8: 129 ms building all of them against
-    68 ms building one. The rest of the input pass is shared, which is why it is not a straight
-    eighth.
+    FileChunks are constructed. The rest of the input pass is shared, so the saving is less than the
+    other ranks' share of the work.
 
     Safe for the broadcast, and worth stating because it looks as though it should not be: a rank
     receiving a tensor it did not read takes the tensor's identity from the broadcast METADATA, never
@@ -493,7 +492,7 @@ def count_runs(partition: List[Tuple[FileChunks, Dict[int, Tuple[int, int, int]]
 def log_rank_span_info(rank: int, partition: List[Tuple[FileChunks, Dict[int, Tuple[int, int, int]]]]):
     """What this rank will actually read: files, tensors, and sequential reads.
 
-    Logged per rank rather than for every rank at once, because a rank now builds only its own share -
+    Logged per rank rather than for every rank at once, because a rank builds only its own share -
     nobody holds them all. That is also where the number belongs: it describes this rank's I/O.
     """
     files = len(partition)

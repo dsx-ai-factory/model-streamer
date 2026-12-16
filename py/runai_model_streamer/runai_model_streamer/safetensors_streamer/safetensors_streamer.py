@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -295,7 +296,7 @@ class SafetensorsStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
         """
-        # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
+        # None = no filter. str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.
         if isinstance(tensor_names, str):
             raise ValueError("tensor_names must be a collection of names, not a single str")
