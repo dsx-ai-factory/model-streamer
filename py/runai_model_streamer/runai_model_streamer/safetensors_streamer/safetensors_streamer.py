@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Collection, Iterator, Optional
+from typing import Any, Collection, Iterator, Optional, Tuple
 from collections import Counter
 import torch
 import glob
@@ -220,7 +221,7 @@ class SafetensorsStreamer:
         self.file_streamer.__enter__()
         return self
 
-    def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
         return self.file_streamer.__exit__(exc_type, exc_value, traceback)
 
     def _log_throughput(self) -> None:
@@ -416,7 +417,7 @@ class SafetensorsStreamer:
         except Exception:
             logger.debug("[RunAI Streamer] could not report the ring", exc_info=True)
 
-    def get_tensors(self) -> Iterator[torch.tensor]:
+    def get_tensors(self) -> Iterator[Tuple[str, torch.Tensor]]:
         for file_index, ready_chunk_index, buffer in self.file_streamer.get_chunks():
             tensor_metadata = self.files_to_tensors_metadata[file_index][ready_chunk_index]
 
