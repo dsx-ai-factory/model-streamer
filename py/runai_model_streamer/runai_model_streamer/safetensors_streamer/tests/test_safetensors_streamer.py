@@ -641,10 +641,24 @@ class TestSafetensorsStreamer(unittest.TestCase):
         path1 = self._make_single_tensor_file("found1.st", "A")
         path2 = self._make_single_tensor_file("found2.st", "B")
 
+        class _FixedHashName(str):
+            """A str whose hash is pinned, so set iteration order does not depend on the hash seed."""
+
+            def __new__(cls, value, pinned_hash):
+                obj = super().__new__(cls, value)
+                obj._pinned_hash = pinned_hash
+                return obj
+
+            def __hash__(self):
+                return self._pinned_hash
+
+        # "y" hashes to slot 0 and "x" to slot 1, so the set yields them as y, x: only sorting
+        # puts them in the order the message expects.
+        names = {_FixedHashName("y", 0), _FixedHashName("x", 1), "A", "B"}
         with SafetensorsStreamer() as streamer:
             with self.assertRaisesRegex(
                     ValueError, re.escape("tensor_names not found in checkpoint: ['x', 'y']")):
-                streamer.stream_files([path1, path2], None, "cpu", tensor_names={"y", "A", "x", "B"})
+                streamer.stream_files([path1, path2], None, "cpu", tensor_names=names)
 
     def _make_single_tensor_file(self, filename, tensor_name):
         header_dict = {tensor_name: {"dtype": "U8", "shape": [10], "data_offsets": [0, 10]}}
