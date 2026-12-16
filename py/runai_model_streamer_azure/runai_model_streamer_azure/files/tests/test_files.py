@@ -304,12 +304,12 @@ class TestPullFilesConcurrent(unittest.TestCase):
         return found
 
     def test_downloads_run_concurrently_and_stay_bounded(self):
-        keys = [f"{self.BASE}model-{i:05d}.safetensors" for i in range(3 * files._MAX_DOWNLOAD_WORKERS)]
+        keys = [f"{self.BASE}model-{i:05d}.safetensors" for i in range(3 * files._MAX_CONCURRENT_DOWNLOADS)]
         container = FakeContainerClient()
         self.pull(keys, container)
 
         self.assertGreater(container.max_in_flight, 1)
-        self.assertLessEqual(container.max_in_flight, files._MAX_DOWNLOAD_WORKERS)
+        self.assertLessEqual(container.max_in_flight, files._MAX_CONCURRENT_DOWNLOADS)
 
     def test_no_more_workers_than_files(self):
         keys = [f"{self.BASE}a.safetensors", f"{self.BASE}b.safetensors"]
@@ -330,6 +330,14 @@ class TestPullFilesConcurrent(unittest.TestCase):
             "model-00001.safetensors": f"{self.BASE}model-00001.safetensors".encode(),
             os.path.join("sub", "dir", "tokenizer.json"): f"{self.BASE}sub/dir/tokenizer.json".encode(),
         })
+
+    def test_keys_for_one_file_are_downloaded_once(self):
+        keys = [f"{self.BASE}a//model.safetensors", f"{self.BASE}a/model.safetensors"]
+        container = FakeContainerClient(delay=0)
+        self.pull(keys, container)
+
+        self.assertEqual(container.requested, [f"{self.BASE}a/model.safetensors"])
+        self.assertEqual(self.written(), {os.path.join("a", "model.safetensors"): f"{self.BASE}a/model.safetensors".encode()})
 
     def test_a_failing_download_raises(self):
         keys = [f"{self.BASE}{i}.bin" for i in range(10)]

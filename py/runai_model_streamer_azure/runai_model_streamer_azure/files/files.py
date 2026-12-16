@@ -21,7 +21,7 @@ from azure.storage.blob import BlobServiceClient, BlobProperties
 _USER_AGENT = "azpartner-runai"
 
 # Most blob downloads pull_files keeps in flight at once.
-_MAX_DOWNLOAD_WORKERS = 8
+_MAX_CONCURRENT_DOWNLOADS = 8
 
 
 def _create_client(credentials: Optional[AzureCredentials] = None) -> BlobServiceClient:
@@ -132,9 +132,13 @@ def pull_files(
 
     # Every destination is checked before any download starts, so a key that escapes dst fails the
     # call without writing anything.
-    destinations = [(file, _safe_destination_path(dst, base_dir, file)) for file in files]
-    for _, destination_file in destinations:
+    destinations = [_safe_destination_path(dst, base_dir, file) for file in files]
+    for destination_file in destinations:
         os.makedirs(Path(destination_file).parent, exist_ok=True)
+
+    # Keys such as "a//b" and "a/b" map to the same file. The last-listed key wins, and only it is
+    # downloaded, so two workers never write one file.
+    downloads = [(file, destination_file) for destination_file, file in dict(zip(destinations, files)).items()]
 
     container_client = client.get_container_client(container_name)
 
@@ -143,8 +147,8 @@ def pull_files(
         with open(destination_file, "wb") as download_file:
             blob_client.download_blob().readinto(download_file)
 
-    with ThreadPoolExecutor(max_workers=min(_MAX_DOWNLOAD_WORKERS, len(destinations))) as pool:
-        futures = [pool.submit(download, file, destination_file) for file, destination_file in destinations]
+    with ThreadPoolExecutor(max_workers=min(_MAX_CONCURRENT_DOWNLOADS, len(downloads))) as pool:
+        futures = [pool.submit(download, file, destination_file) for file, destination_file in downloads]
         done, pending = wait(futures, return_when=FIRST_EXCEPTION)
         for future in pending:
             future.cancel()
