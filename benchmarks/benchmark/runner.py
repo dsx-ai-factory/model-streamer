@@ -263,15 +263,20 @@ def launch(cmd, env, timeout, grace=0):
             interrupted = None
             try:
                 if grace:
-                    try:
-                        os.killpg(p.pid, signal.SIGINT)
-                    except OSError:
-                        pass
                     deadline = time.monotonic() + grace
-                    while p.poll() is None and time.monotonic() < deadline:
+                    signalled = False
+                    while time.monotonic() < deadline:
                         try:
-                            p.wait(timeout=deadline - time.monotonic())
-                        except subprocess.TimeoutExpired:
+                            if not signalled:
+                                try:
+                                    os.killpg(p.pid, signal.SIGINT)
+                                except OSError:
+                                    pass
+                                signalled = True
+                            if p.poll() is not None:
+                                break
+                            p.wait(timeout=max(0, deadline - time.monotonic()))
+                        except (OSError, subprocess.TimeoutExpired):
                             pass
                         except KeyboardInterrupt as e:
                             # A SIGKILL now would leave bench.py's measured process, in its own session, running.

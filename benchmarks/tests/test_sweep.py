@@ -9,6 +9,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -194,6 +195,24 @@ class SweepTest(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
     def test_a_second_ctrl_c_still_waits_for_bench_to_stop_the_measured_process(self):
+        self.check_second_ctrl_c()
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
+    def test_a_second_ctrl_c_outside_the_wait_still_waits(self):
+        poll = subprocess.Popen.poll
+        raised = []
+
+        def interrupted_poll(p):
+            if not raised:
+                raised.append(True)
+                raise KeyboardInterrupt
+            return poll(p)
+
+        with mock.patch.object(subprocess.Popen, "poll", interrupted_poll):
+            self.check_second_ctrl_c()
+        self.assertTrue(raised)
+
+    def check_second_ctrl_c(self):
         pid_file = os.path.join(self.dir.name, "pid")
         measured = f"import os, time; open({pid_file!r}, 'w').write(str(os.getpid())); time.sleep(60)"
         # A bench.py that presses Ctrl-C on the sweep again, then takes a second to stop its measured process.
