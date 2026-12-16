@@ -64,6 +64,20 @@ class TestAzureCredentials(unittest.TestCase):
         self.assertIsNone(creds.credential)
         self.default_credential.assert_not_called()
 
+    def test_sas_token_from_the_environment_skips_default_azure_credential(self):
+        os.environ["AZURE_STORAGE_SAS_TOKEN"] = "env-sas"
+        creds = AzureCredentials(account_name="acct")
+        self.assertEqual(creds.sas_token, "env-sas")
+        self.assertIsNone(creds.credential)
+        self.default_credential.assert_not_called()
+
+    def test_account_key_from_the_environment_skips_default_azure_credential(self):
+        os.environ["AZURE_STORAGE_ACCOUNT_KEY"] = "env-key"
+        creds = AzureCredentials(account_name="acct")
+        self.assertEqual(creds.account_key, "env-key")
+        self.assertIsNone(creds.credential)
+        self.default_credential.assert_not_called()
+
     def test_explicit_credential_is_kept(self):
         creds = AzureCredentials(account_name="acct", credential=sentinel.explicit)
         self.assertIs(creds.credential, sentinel.explicit)
