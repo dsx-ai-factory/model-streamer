@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Ankit Gala
 # SPDX-License-Identifier: Apache-2.0
 """The runner and the report with the measured processes stubbed out: no torch, GPU or Linux needed.
 
@@ -80,7 +81,7 @@ class RunnerTest(unittest.TestCase):
 
         def fake(cmd, env, timeout):
             self.calls.append((cmd, env))
-            return launch(cmd)
+            return (*launch(cmd), 0)
 
         code = 0
         with mock.patch.object(runner, "launch", fake), \

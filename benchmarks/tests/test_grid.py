@@ -135,11 +135,6 @@ class TestDryRun(unittest.TestCase):
         self.assertEqual(out.splitlines()[0], "65 points")
         self.assertEqual(out.splitlines()[1], f" 1  {QD}=0")
 
-    def test_without_dry_run_is_refused_for_now(self):
-        code, _, err = run(["/models/m", "--vary", f"{QD}=16"])
-        self.assertEqual(code, 2)
-        self.assertIn("--dry-run", err)
-
 
 if __name__ == "__main__":
     unittest.main()
