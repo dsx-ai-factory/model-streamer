@@ -1,16 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Dustin Luong
+# SPDX-FileCopyrightText: Copyright (c) 2026 Ankit Gala
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Optional, List, Tuple
 from runai_model_streamer_gcs.credentials.credentials import get_credentials, GCSCredentials
 
+import concurrent.futures
 import fnmatch
 import os
 from google.cloud import storage
 from pathlib import Path
 import posixpath
+
+# Bounds the number of blob downloads in flight in pull_files. Models with many
+# shards are latency-bound when downloaded one at a time.
+_MAX_CONCURRENT_DOWNLOADS = 8
 
 def _create_client() -> storage.client.Client:
     credentials = get_credentials()
@@ -44,12 +50,29 @@ def pull_files(model_path: str,
 
     bucket = gcs.bucket(bucket_name)
 
-    for file in files:
-        destination_file = _safe_destination_path(dst, base_dir, file)
-        local_dir = Path(destination_file).parent
-        os.makedirs(local_dir, exist_ok=True)
-        blob = bucket.blob(file)
-        blob.download_to_filename(destination_file)
+    # Validate every destination before downloading anything, so a bad key
+    # leaves nothing behind.
+    destinations = [_safe_destination_path(dst, base_dir, file) for file in files]
+    for destination_file in destinations:
+        os.makedirs(Path(destination_file).parent, exist_ok=True)
+
+    # Keys such as "a//b" and "a/b" map to the same file. Download only the
+    # last one listed, which is what the serial loop left on disk, so two
+    # workers never write the same file.
+    last_key_for_destination = dict(zip(destinations, files))
+    downloads = [(bucket.blob(file), destination_file)
+                 for destination_file, file in last_key_for_destination.items()]
+    _download_concurrently(downloads, min(_MAX_CONCURRENT_DOWNLOADS, len(downloads)))
+
+def _download_concurrently(downloads: List[Tuple[storage.Blob, str]], workers: int) -> None:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(blob.download_to_filename, destination_file)
+                   for blob, destination_file in downloads]
+        for future in concurrent.futures.as_completed(futures):
+            if future.exception() is not None:
+                for other in futures:
+                    other.cancel()
+                raise future.exception()
 
 def list_files(
         gcs: storage.client.Client,
