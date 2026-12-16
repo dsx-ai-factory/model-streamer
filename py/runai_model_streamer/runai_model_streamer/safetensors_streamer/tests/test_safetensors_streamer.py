@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -6,6 +7,7 @@ import torch
 import os
 import struct
 import json
+import re
 import tempfile
 import shutil
 import humanize
@@ -630,8 +632,19 @@ class TestSafetensorsStreamer(unittest.TestCase):
         path = self.create_corrupted_safetensors("unknown_name.st", len(json_str), json_str, b"\x01" * 10)
 
         with SafetensorsStreamer() as streamer:
-            with self.assertRaisesRegex(ValueError, "does_not_exist"):
+            with self.assertRaisesRegex(
+                    ValueError, re.escape("tensor_names not found in checkpoint: ['does_not_exist']")):
                 streamer.stream_file(path, None, "cpu", tensor_names={"A", "does_not_exist"})
+
+    def test_tensor_names_unknown_names_are_listed_sorted(self):
+        """Every missing name is reported, sorted, and names that were found are left out."""
+        path1 = self._make_single_tensor_file("found1.st", "A")
+        path2 = self._make_single_tensor_file("found2.st", "B")
+
+        with SafetensorsStreamer() as streamer:
+            with self.assertRaisesRegex(
+                    ValueError, re.escape("tensor_names not found in checkpoint: ['x', 'y']")):
+                streamer.stream_files([path1, path2], None, "cpu", tensor_names={"y", "A", "x", "B"})
 
     def _make_single_tensor_file(self, filename, tensor_name):
         header_dict = {tensor_name: {"dtype": "U8", "shape": [10], "data_offsets": [0, 10]}}
@@ -645,8 +658,28 @@ class TestSafetensorsStreamer(unittest.TestCase):
         path2 = self._make_single_tensor_file("dup2.st", "A")
 
         with SafetensorsStreamer() as streamer:
-            with self.assertRaisesRegex(ValueError, "A"):
+            with self.assertRaisesRegex(
+                    ValueError,
+                    re.escape("tensor_names requested tensors that appear in more than one file: ['A']")):
                 streamer.stream_files([path1, path2], None, "cpu", tensor_names={"A"})
+
+    def test_duplicate_tensor_names_list_only_the_colliding_names(self):
+        """Only names found in more than one file are reported, sorted."""
+        header = {
+            "B": {"dtype": "U8", "shape": [10], "data_offsets": [0, 10]},
+            "A": {"dtype": "U8", "shape": [10], "data_offsets": [10, 20]},
+            "C": {"dtype": "U8", "shape": [10], "data_offsets": [20, 30]},
+        }
+        json_str = json.dumps(header)
+        path1 = self.create_corrupted_safetensors("dup_many1.st", len(json_str), json_str, b"\x01" * 30)
+        path2 = self._make_single_tensor_file("dup_many2.st", "B")
+        path3 = self._make_single_tensor_file("dup_many3.st", "A")
+
+        with SafetensorsStreamer() as streamer:
+            with self.assertRaisesRegex(
+                    ValueError,
+                    re.escape("tensor_names requested tensors that appear in more than one file: ['A', 'B']")):
+                streamer.stream_files([path1, path2, path3], None, "cpu", tensor_names={"A", "B", "C"})
 
     def test_duplicate_tensor_name_across_files_allowed_when_not_filtered(self):
         # No filter means "load the whole model as a whole" - no per-name expectation to violate.
