@@ -738,6 +738,8 @@ Caps how many bytes of S3 reads may be in flight at once, in MiB.
 
 When unset, the window is derived from the throughput target ([RUNAI_STREAMER_S3_TARGET_GBPS](#runai_streamer_s3_target_gbps)) as a bandwidth-delay product over about 100 ms, and is never smaller than two read chunks.
 
+The streamer turns the window into a whole number of chunks of [RUNAI_STREAMER_CHUNK_BYTESIZE](#runai_streamer_chunk_bytesize), rounding down, and always allows at least one. A value smaller than one chunk therefore still allows one full chunk in flight.
+
 #### Values accepted
 
 Positive integer, in MiB
@@ -945,11 +947,13 @@ String `0` or `1`
 
 The minimum level the streamer logs.
 
-The native library reads it once, when it is loaded. The Python package uses it for its own logger.
+The native library reads it once in each thread, the first time that thread logs. A change to the variable after the library has started can therefore apply to some threads and not others; set it before the process starts. The Python package reads it once, on import, for its own logger.
 
 #### Values accepted
 
 `SPAM`, `DEBUG`, `INFO`, `WARNING` or `ERROR`
+
+`SPAM` is a native-only level. The Python package passes the value to Python's `logging`, which does not know `SPAM`, so importing `runai_model_streamer` with `RUNAI_STREAMER_LOG_LEVEL=SPAM` fails with a `ValueError`.
 
 #### Default value
 
