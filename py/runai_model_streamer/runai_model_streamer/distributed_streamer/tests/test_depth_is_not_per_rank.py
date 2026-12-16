@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """The group's slot shape never depends on a depth one rank was given.
@@ -20,6 +21,9 @@ class DepthIsNotPerRank(unittest.TestCase):
         streamer = _distributedStreamer.__new__(_distributedStreamer)
         streamer.file_streamer = MagicMock()
         streamer.distribution_group = None
+        streamer.group_size = 1
+        streamer.rank = 0
+        streamer.original_group_rank = 0
 
         params = MagicMock()
         params.min_device_free_memory = 1 << 30
@@ -30,14 +34,10 @@ class DepthIsNotPerRank(unittest.TestCase):
             recorded.append((args, kwargs))
             return None          # no shape, so the stream leaves by the shortest path
 
-        fake_dist = MagicMock()
-        fake_dist.get_world_size.return_value = 1
-        fake_dist.get_rank.return_value = 0
-
         with patch.object(module, "agreed_slot_shape", side_effect=record), \
              patch.object(module, "device_support", return_value=None), \
-             patch.object(module, "dist", fake_dist), \
-             patch.object(_distributedStreamer, "create_group", lambda self, p: None):
+             patch.object(_distributedStreamer, "create_group", lambda self, p: None), \
+             patch.object(_distributedStreamer, "set_rank", lambda self: None):
             try:
                 streamer.stream_files([], None, "cpu", params, False, ring_buffers=ring_buffers)
             except Exception:

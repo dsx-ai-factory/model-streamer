@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -182,13 +183,17 @@ class StreamerPatcher:
 
     # === Shim for SafetensorsStreamer ===
        
-    def create_mock_streamer(self, *args, **kwargs):
-        return self.MockSafetensorsStreamer(self)
+    def create_mock_streamer(self, *, distribution_group: Optional[Any] = None,
+                             own_communicator: Optional[bool] = None):
+        return self.MockSafetensorsStreamer(self, distribution_group=distribution_group,
+                                            own_communicator=own_communicator)
 
     class MockSafetensorsStreamer:
-        def __init__(self, patcher: StreamerPatcher):
+        def __init__(self, patcher: StreamerPatcher, *, distribution_group: Optional[Any] = None,
+                     own_communicator: Optional[bool] = None):
             self.patcher = patcher
-            self.original_streamer = OriginalSafetensorsStreamer()
+            self.original_streamer = OriginalSafetensorsStreamer(distribution_group=distribution_group,
+                                                                  own_communicator=own_communicator)
             self.files_to_tensors_metadata = {}
 
         def __enter__(self) -> "MockSafetensorsStreamer":

@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """The slot goes back however the loop ends.
@@ -17,6 +18,7 @@ import torch
 from runai_model_streamer.distributed_streamer.distributed_streamer import (
     _distributedStreamer,
 )
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer.distribution_source import (
     Filled,
     SlotRange,
@@ -86,7 +88,7 @@ class SlotReleaseOnExit(unittest.TestCase):
         streamer.rank = 0
         streamer.original_group_rank = 0
         streamer.local_group_global_ranks = [0]
-        streamer.distribution_group = object()
+        streamer.distribution_group = ProcessGroupCollectives(object(), [0])
         streamer.reading_from_storage = True
         streamer.sends_directly = False
         streamer.slot_shape = None

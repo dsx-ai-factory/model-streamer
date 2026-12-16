@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Collection, Iterator, Optional
+from typing import Any, Collection, Iterator, Optional
 from collections import Counter
 import torch
 import glob
@@ -204,8 +205,19 @@ class ObjectStorageModel:
 
 
 class SafetensorsStreamer:
-    def __init__(self) -> None:
-        self.file_streamer = DistributedStreamer()
+    """Stream safetensors, optionally using a caller-owned group for all distributed reads.
+
+    Pass an existing Collectives adapter or a torch.distributed.ProcessGroup the engine
+    already uses. Its first collective can otherwise allocate device memory that stays
+    with the caller. With a torch group, own_communicator=True takes only its membership:
+    every rank of the job must participate in creating the streamer's own groups.
+    To change groups, finish this context on every member and open another streamer.
+    """
+
+    def __init__(self, *, distribution_group: Optional[Any] = None,
+                 own_communicator: Optional[bool] = None) -> None:
+        self.file_streamer = DistributedStreamer(distribution_group=distribution_group,
+                                                 own_communicator=own_communicator)
         self.files_to_tensors_metadata = {}
         self.total_size = 0
         self.device_str = None
@@ -293,6 +305,9 @@ class SafetensorsStreamer:
         memory_limit is the bytes of host ring for this process. It overrides
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
+
+        When the streamer borrows a group, every member must make the same distributed reads
+        in the same order and reserve the group for the streamer until context exit.
         """
         # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.

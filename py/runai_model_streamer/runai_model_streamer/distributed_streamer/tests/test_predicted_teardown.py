@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """Every way out of the predicted loop, driven through get_chunks.
@@ -19,6 +20,7 @@ from runai_model_streamer.distributed_streamer import distributed_streamer as mo
 from runai_model_streamer.distributed_streamer.distributed_streamer import (
     _distributedStreamer,
 )
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer.distribution_source import Filled, SlotRange
 
 SIZE = 100
@@ -68,7 +70,7 @@ def streamer(turns, owned=True, raise_on=None):
     s.rank = 0
     s.original_group_rank = 0
     s.local_group_global_ranks = [0]
-    s.distribution_group = object()
+    s.distribution_group = ProcessGroupCollectives(object(), [0])
     s.predicted = [[ROWS] * turns]
     s.source = FakeSource(turns, raise_on=raise_on)
     return s

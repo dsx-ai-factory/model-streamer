@@ -135,8 +135,8 @@ Distributed streaming allocates reusable staging buffers on each device. Under t
  
 The memory requirements for the staging buffers is twice the size of the largest tensor in the files
 
-Distributed streaming is based on a torch distributed group and the broadcast operation.
-The backend of the torch group must support the broadcast operation.
+By default distributed streaming uses a PyTorch process group. A caller can also supply
+its own [collective operations](#distributing-over-a-group-you-own).
 
 The performance gain depends on the type of backend and the communication between devices.
 The nccl backend with nvlink between devices is most suitable for distributed streaming.
@@ -160,11 +160,82 @@ The mode should be selected according to the communication speed between the nod
 By default, distributed streaming is done in local mode.
 To enable global mode, set `RUNAI_STREAMER_DIST_GLOBAL=1`.
 
+##### Distributing over a group you own
+
+**Lend a communicator your engine already uses.** For example, an inference engine can wrap its active
+tensor-parallel communicator in a `Collectives` adapter and lend it to two successive streamers, one for
+the target and one for the draft. This avoids setting up another communicator for either load.
+
+```python
+from runai_model_streamer import SafetensorsStreamer
+from runai_model_streamer.distributed_streamer.collectives import Collectives
+
+
+def load_weights(paths, device, tp_collectives: Collectives, load_weight):
+    with SafetensorsStreamer(distribution_group=tp_collectives) as streamer:
+        streamer.stream_files(paths, device=device, is_distributed=True)
+        for name, tensor in streamer.get_tensors():
+            load_weight(name, tensor)
+```
+
+An existing `torch.distributed.ProcessGroup` handle does **not** guarantee a warm communicator. The first NCCL
+collective can allocate GPU memory during the load. If the engine would not otherwise use this communicator
+before sizing its KV cache, borrowing the group can leave less memory for that cache. The streamer cannot
+decide this for the caller. For example, vLLM's active PyNccl communicator and its torch device group can
+have identical ranks but different NCCL communicators.
+
+Both `SafetensorsStreamer` and `DistributedStreamer` accept the following constructor options:
+
+| `distribution_group` | `own_communicator` | What happens |
+| --- | --- | --- |
+| Omitted | Omitted | The streamer selects the ranks and manages its own groups. |
+| `Collectives` adapter or torch `ProcessGroup` | Omitted, `None` or `False` | Reuse the caller's communicator. The caller owns it, including after an error. |
+| Torch `ProcessGroup` | `True` | Use only its ordered ranks. The streamer creates its own group for the destination device and releases its device communicator at exit. |
+
+If only the membership is useful, pass `SafetensorsStreamer(distribution_group=tp_group, own_communicator=True)`.
+No stream collective, including the exit barrier, runs on `tp_group`. This mode pays for setup, uses
+`RUNAI_STREAMER_DIST_TIMEOUT`, and follows the normal lifetime rules: NCCL and XCCL groups are destroyed
+at exit; CPU Gloo groups are cached. Passing either boolean without a group, or `True` with a custom
+adapter, raises an error.
+
+Creating groups requires **every rank in the job** to enter the distributed load in the same order.
+With `own_communicator=True`, all ranks must use that mode and supply groups that partition the job:
+one group for the whole job or non-overlapping groups covering every rank. Each group reads a full copy
+of its selection. Splitting readers into smaller groups can multiply storage traffic.
+
+The `Collectives` adapter implements these methods:
+
+| Method | What the streamer relies on |
+| --- | --- |
+| `ranks() -> list[int]` | The global ranks of the members, in group order. |
+| `rank() -> int` | This process's index in `ranks()`. |
+| `broadcast(tensor, src)` | Sends `tensor` from the member at index `src` - an index into `ranks()`, not a global rank. The transfer is ordered after the work already queued on the current stream, and keeps the memory of `tensor` from being reused until it ends. Returns a handle whose `wait()` makes the current stream wait for the transfer. |
+| `all_reduce(tensor, op)` | Reduces `tensor` in place, and is complete for the current stream on return. The streamer reduces `int64` tensors with `MIN` and `MAX`. |
+| `barrier()` | Returns once every member has called it. |
+
+For distributed reads:
+
+- **One group per streamer.** All distributed reads on this streamer use the same group. To use another group,
+  finish the current `with` block on every member and open a new streamer. The next streamer can also borrow the same group.
+- **The supplied group's members share the read**, whatever `RUNAI_STREAMER_DIST_GLOBAL` says. Every member calls
+  `stream_files` with the same arguments, in the same order. Constructing the streamer on a nonmember raises `ValueError`.
+- **Reserve a borrowed communicator for the streamer** from the first distributed read until context exit.
+  A healthy context that used the group ends with a barrier. The borrowed communicator's own timeout applies,
+  not `RUNAI_STREAMER_DIST_TIMEOUT`. A communicator without a timeout can wait indefinitely for a missing rank.
+  A failed collective raises; recovery is the caller's responsibility.
+- **The processes on each host are still counted over the default process group**, because buffer sizes and storage
+  concurrency depend on how many processes share a host. The count is made once per job, the first time a rank streams
+  with `is_distributed=True`, and every rank of the job takes part in it.
+- **The device decides how it is used.** A GPU destination distributes under `RUNAI_STREAMER_DIST=auto`, after the
+  members agree on the smallest free device memory, as on the streamer's own `nccl` group. A CPU destination distributes
+  only with `RUNAI_STREAMER_DIST=1`, as on a `gloo` group, and needs a group whose collectives take host tensors.
+  `RUNAI_STREAMER_DIST=0` still turns distributed streaming off, and a group of one member streams without it.
+
 ##### tensor_names must be identical on every rank
 
 When using `tensor_names` (see [Loading a subset of tensors](#loading-a-subset-of-tensors-tensor_names)) with `is_distributed=True`, every rank must be given the exact same set of names - distributed streaming assumes every rank is reading the same selection from the checkpoint.
 
-> **Warning:** This is not checked or enforced. If ranks are given different `tensor_names`, the most likely outcome is a **hang**, not a clean error: ranks end up needing a different number of broadcast rounds, so a rank that finishes early leaves the others waiting on a collective operation that will never complete, until it times out (`RUNAI_STREAMER_DIST_TIMEOUT`, default 600 seconds). Compute `tensor_names` identically on every rank (e.g. derive it from the same source, such as a shard index) - do not rely on this being caught for you.
+> **Warning:** This is not checked or enforced. Different `tensor_names` can cause a **hang**: ranks need different numbers of broadcast rounds, so a rank that finishes early leaves the others waiting. Streamer-owned groups use `RUNAI_STREAMER_DIST_TIMEOUT` (default 600 seconds); a borrowed group may have no timeout. Derive `tensor_names` from the same source, such as a shard index, on every member.
 
 #### Streaming from S3
 

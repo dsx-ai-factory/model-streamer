@@ -796,6 +796,9 @@ Enables distributed streaming for multiple devices
 `auto` enables distributed streaming only when the distributed backend that serves the target device is `nccl` (CUDA) or `xccl` (XPU).
 A group initialized with a device-prefixed backend such as `cuda:nccl,cpu:gloo` or `xpu:xccl,cpu:gloo` qualifies for its CUDA or XPU devices.
 For a CPU device that group uses `gloo`, so distributed streaming then needs `RUNAI_STREAMER_DIST=1`.
+When reusing a caller's communicator, `auto` distributes to non-CPU devices independently of the default group's backend.
+With `own_communicator=True`, the streamer uses the device's backend and the supplied torch group's ranks
+(see [Distributing over a group you own](usage.md#distributing-over-a-group-you-own)).
 
 #### Values accepted
 
@@ -811,6 +814,8 @@ Enables global distributed streaming for multiple devices, dividing the workload
 
 If not defined (default) distributed streaming is local - dividing the workload between processes of the same node 
 
+It does not apply to a `distribution_group` passed to the streamer constructor: the members of that group share the workload.
+
 #### Values accepted
 
 String `0` or `1`
@@ -818,6 +823,20 @@ String `0` or `1`
 #### Default value
 
 `0`
+
+### RUNAI_STREAMER_DIST_TIMEOUT
+
+Timeout in seconds for process groups the streamer creates, including device groups created with
+`own_communicator=True`. The job-wide CPU discovery group keeps the timeout from its first use.
+When the streamer borrows a communicator, its collectives use the caller's timeout instead.
+
+#### Values accepted
+
+An integer number of seconds.
+
+#### Default value
+
+`600`
 
 ### RUNAI_STREAMER_PARTITION_POLICY
 

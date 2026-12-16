@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
@@ -47,6 +48,9 @@ class FakeStream:
 
     def synchronize(self):
         pass
+
+    def wait_event(self, event):
+        event.synchronize()
 
 
 class TestDistributedStreamer(unittest.TestCase):
@@ -117,6 +121,12 @@ class TestDistributedStreamer(unittest.TestCase):
         if self.rank != 0:
             file_requests = pickle.loads(buffer.numpy().tobytes())
         return file_requests
+
+    def _one_chunk_per_rank(self, chunk_size):
+        # A rank with an empty share never builds the ring these tests exercise.
+        return self._prepare_file_requests([
+            {"size": chunk_size * self.world_size, "chunks": [chunk_size] * self.world_size}
+        ])
 
     def test_1_success_data_correctness(self):
         file_specs = [{"size": 2580, "chunks": [500, 260, 260, 260, 260, 260, 260, 260, 260]}]
@@ -311,7 +321,7 @@ class TestDistributedStreamer(unittest.TestCase):
         support = DeviceSupport(api_type=RUNAI_FILE_STREAMER_DEVICE_CUDA, new_event=object,
                                 current_stream=lambda device=None: None)
 
-        requests = self._prepare_file_requests([{"size": 4096, "chunks": [2048, 2048]}])
+        requests = self._one_chunk_per_rank(2048)
         module = "runai_model_streamer.distributed_streamer.distributed_streamer"
         asked = []
 
@@ -334,9 +344,6 @@ class TestDistributedStreamer(unittest.TestCase):
                 with self.assertRaises(RunaiStreamerMemoryLimitException):
                     streamer.stream_files(requests, None, "cpu", True, owned=True)
 
-        if not asked:
-            self.skipTest("this rank read nothing, so it never built a ring")
-
         self.assertEqual(asked, [(2048, 3)], "asked once, at the agreed depth, and not again")
 
     def test_1_a_ring_already_one_slot_deep_is_not_retried(self):
@@ -355,7 +362,7 @@ class TestDistributedStreamer(unittest.TestCase):
         support = DeviceSupport(api_type=RUNAI_FILE_STREAMER_DEVICE_CUDA, new_event=object,
                                 current_stream=lambda device=None: None)
 
-        requests = self._prepare_file_requests([{"size": 4096, "chunks": [2048, 2048]}])
+        requests = self._one_chunk_per_rank(2048)
         module = "runai_model_streamer.distributed_streamer.distributed_streamer"
         asked = []
 
@@ -375,9 +382,6 @@ class TestDistributedStreamer(unittest.TestCase):
             with DistributedStreamer() as streamer:
                 with self.assertRaises(RunaiStreamerMemoryLimitException):
                     streamer.stream_files(requests, None, "cpu", True, owned=True)
-
-        if not asked:
-            self.skipTest("this rank read nothing, so it never built a ring")
 
         self.assertEqual(asked, [(2048, 1)], "asked once, and not asked again")
 
@@ -464,11 +468,9 @@ class TestDistributedStreamer(unittest.TestCase):
         support = DeviceSupport(api_type=RUNAI_FILE_STREAMER_DEVICE_CUDA, new_event=FakeEvent,
                                 current_stream=lambda device=None: FakeStream())
 
-        # MORE THAN THE RING HOLDS: 10 ranges of 2048 into 2 slots that take one each, so the
-        # slowest rank still gets more ranges than slots and has to recycle. The release and its
-        # event run between rounds - with a ring that spans the stream they never would.
-        file_specs = [{"size": 12288, "chunks": [2048] * 6},
-                      {"size": 8192, "chunks": [2048] * 4}]
+        # Every sender must recycle its two slots, even when the test runs on four GPUs.
+        file_specs = [{"size": 2048 * n, "chunks": [2048] * n}
+                      for n in (3 * self.world_size, 2 * self.world_size)]
         requests = self._prepare_file_requests(file_specs)
         originals = {}
         for req in requests:
@@ -611,8 +613,7 @@ class TestDistributedStreamer(unittest.TestCase):
             def current_stream(device):
                 return f"stream of {device}"
 
-        file_specs = [{"size": 2048, "chunks": [1024, 1024]}]
-        requests = self._prepare_file_requests(file_specs)
+        requests = self._one_chunk_per_rank(1024)
 
         module = "runai_model_streamer.distributed_streamer.distributed_streamer"
         real_source = __import__(module, fromlist=["StagedDistributionSource"]).StagedDistributionSource
@@ -635,26 +636,21 @@ class TestDistributedStreamer(unittest.TestCase):
                 streamer.stream_files(requests, None, "cpu", True, owned=True)
                 chunks = list(streamer.get_chunks())
 
-        self.assertEqual(len(chunks), 2, "both chunks reach every rank")
-
-        # Every rank on the distributed path builds a source, even one with an empty share. Without
-        # this, a run that never distributed at all would skip below and read as a pass.
+        self.assertEqual(len(chunks), self.world_size, "all chunks reach every rank")
         self.assertEqual(len(built), 1, "the distributed path ran on this rank")
         # It is about the STAGED release. device_support is patched above, so the only reason this
         # rank still stages is that gloo never agreed a slot shape - which is worth saying, or the
         # next person reads a confusing failure in a test about events.
         self.assertFalse(inner.sends_directly, "this test is about the staged release path")
-        self.assertEqual(len(clones), 2, "both chunks were cloned out of a slot")
-
-        if not releases:
-            self.skipTest("this rank read nothing, so it never released a slot")
+        self.assertEqual(len(clones), self.world_size, "all chunks were cloned out of a slot")
+        self.assertTrue(releases, "each rank must release its slot")
 
         for done in releases:
             self.assertIsInstance(done, FakeEvent,
                                   "the loop must hand an event over with the slot")
             self.assertEqual(done.stream, "stream of cpu",
                              "recorded on the stream of THIS streamer's device")
-            self.assertEqual(done.clones_at_record, 2,
+            self.assertEqual(done.clones_at_record, self.world_size,
                              "recorded AFTER the round's clones, not before the loop")
 
     def test_1_success_one_rank_has_nothing_to_read(self):
@@ -694,7 +690,7 @@ class TestDistributedStreamer(unittest.TestCase):
                 # INSIDE the context. Leaving it ends the streamer, and the streamer destroys the
                 # group it made - so a collective after that point is posted on a communicator that
                 # has been shut down. gloo still answers one; NCCL is not obliged to.
-                group = inner.distribution_group
+                group = inner.distribution_group.process_group
                 group_size = dist.get_world_size(group=group)
                 empties = [torch.zeros(1, dtype=torch.long) for _ in range(group_size)]
                 dist.all_gather(empties,

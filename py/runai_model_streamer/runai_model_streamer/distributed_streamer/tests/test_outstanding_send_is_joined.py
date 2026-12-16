@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 G-Research
 # SPDX-License-Identifier: Apache-2.0
 
 """A send this rank posted is joined before the loop lets go of its slot.
@@ -19,6 +20,7 @@ import torch
 from runai_model_streamer.distributed_streamer.distributed_streamer import (
     _distributedStreamer,
 )
+from runai_model_streamer.distributed_streamer.collectives import ProcessGroupCollectives
 from runai_model_streamer.distributed_streamer.distribution_source import (
     Filled,
     SlotRange,
@@ -110,7 +112,7 @@ class OutstandingSendIsJoined(unittest.TestCase):
         streamer.rank = 1
         streamer.original_group_rank = 1
         streamer.local_group_global_ranks = [0, 1]
-        streamer.distribution_group = object()
+        streamer.distribution_group = ProcessGroupCollectives(object(), [0, 1])
         # TWO, because with one the loop consumes the turn before it BEFORE posting the next, and
         # the window this test is about never opens.
         streamer.receive_buffers = 2
