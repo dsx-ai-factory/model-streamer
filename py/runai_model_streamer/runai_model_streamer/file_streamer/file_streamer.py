@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Any, Callable, Dict, List, Iterator, Optional, Tuple, Union
@@ -13,7 +14,7 @@ from runai_model_streamer.libstreamer.libstreamer import (
     runai_set_credentials,
     runai_request,
     runai_response,
-    runai_response_str,
+    runai_failure_reason,
     runai_list_files,
 )
 from runai_model_streamer.libstreamer import RUNAI_FILE_STREAMER_DEVICE_CPU
@@ -740,7 +741,7 @@ class FileStreamer:
                 # drains every live submission, not just this one
                 if ret != SUCCESS_ERROR_CODE:
                     raise ValueError(
-                        f"Could not receive response from libstreamer due to: {runai_response_str(ret)}"
+                        f"Could not receive response from libstreamer due to: {runai_failure_reason(ret)}"
                     )
 
                 file_id, range_index, range_buffer = self.requests_iterator.get_global_file_and_range(
@@ -896,7 +897,7 @@ class FileStreamer:
 
                 if ret != SUCCESS_ERROR_CODE:
                     raise ValueError(
-                        f"Could not receive response from libstreamer due to: {runai_response_str(ret)}"
+                        f"Could not receive response from libstreamer due to: {runai_failure_reason(ret)}"
                     )
 
                 received[submission_id] = received.get(submission_id, 0) + 1
