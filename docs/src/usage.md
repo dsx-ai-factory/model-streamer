@@ -198,6 +198,29 @@ The session token shoud be passed as an environment variable `AWS_SESSION_TOKEN`
 
 To check if IAM role assumption is needed run `aws s3 ls s3://your-bucket-name --region your-region`. If you get a `403 Forbidden` error, you might need an assumed role
 
+###### Passing credentials explicitly
+
+`stream_file`, `stream_files`, `list_safetensors` and `pull_files` take an optional `s3_credentials` argument. Import the class from the package root:
+
+```python
+from runai_model_streamer import SafetensorsStreamer, S3Credentials
+
+credentials = S3Credentials(
+    access_key_id="...",
+    secret_access_key="...",
+    session_token=None,       # set for temporary (STS) credentials
+    region_name="us-east-1",
+    endpoint=None,            # set for an S3-compatible store, e.g. "http://localhost:9000"
+)
+
+with SafetensorsStreamer() as streamer:
+    streamer.stream_file("s3://my-bucket/model.safetensors", s3_credentials=credentials)
+    for name, tensor in streamer.get_tensors():
+        ...
+```
+
+Every field is optional; only the fields you set are passed to the S3 client, and the others are resolved as described above. `runai_model_streamer_s3.credentials.credentials.S3Credentials` has the same fields and still works, but `from runai_model_streamer import S3Credentials` is the supported path.
+
 ###### Authentication via boto3
 
 Setting `RUNAI_STREAMER_NO_BOTO3_SESSION=0` makes the streamer resolve credentials via a boto3 session in Python and pass the resolved credentials to the S3 client in `libstreamers3.so`. This is useful when credentials are only reachable through boto3 (for example an SSO or `credential_process` profile).
