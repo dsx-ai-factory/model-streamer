@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Roman Baron
 # SPDX-FileCopyrightText: Copyright (c) 2026 Jan Bernlöhr
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import os
 import humanize
 
 from runai_model_streamer.file_streamer.slot_pool import Slot, SlotPool
-from runai_model_streamer.libstreamer.libstreamer import runai_probe_direct_block_size
 
 import logging
 
@@ -759,7 +759,7 @@ def _ring_sizing(
     else:
         if user_memory_limit is None:
             raise RunaiStreamerMemoryLimitException(
-                f"MemoryCapMode is Limited, but no limit supplied"
+                "MemoryCapMode is Limited, but no limit supplied"
             )
         if user_memory_limit < largest:
             raise RunaiStreamerMemoryLimitException(

@@ -1,12 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Optional
 import os
 
 from azure.identity import DefaultAzureCredential
-from azure.storage.blob import BlobServiceClient
 
 
 class AzureCredentials:
