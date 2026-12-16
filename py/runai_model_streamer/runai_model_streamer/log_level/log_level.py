@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+from __future__ import annotations
 import logging
 import os
-from typing import Dict, Final
+from typing import Dict
 
 logger = logging.getLogger(__name__)
 
-SPAM: Final[str] = "SPAM"
+RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME = "RUNAI_STREAMER_LOG_LEVEL"
+SPAM = "SPAM"
 
 
 def _level_names() -> Dict[str, int]:
@@ -17,7 +19,7 @@ def _level_names() -> Dict[str, int]:
     return dict(logging._nameToLevel)
 
 
-PYTHON_LEVELS: Final[Dict[str, int]] = {
+PYTHON_LEVELS = {
     SPAM: logging.DEBUG,  # a level of the native engine only; Python has no standard level below DEBUG
     **_level_names(),
 }
