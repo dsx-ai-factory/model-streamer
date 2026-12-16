@@ -9,6 +9,7 @@ import filecmp
 import glob
 import io
 import os
+import random
 import struct
 import sys
 import tempfile
@@ -91,6 +92,28 @@ class TestMakeModel(unittest.TestCase):
         # each file gets its own seed, so files don't repeat each other's data
         with open(a[0], "rb") as f0, open(a[1], "rb") as f1:
             self.assertNotEqual(f0.read()[-4096:], f1.read()[-4096:])
+
+    def test_chunk_size_does_not_change_bytes(self):
+        other = os.path.join(self.tmp.name, "other")
+        gib = 6 * 4 * KIB / make_model.GIB
+        sizes = []
+
+        class Recording(random.Random):
+            def getrandbits(self, k):
+                sizes.append(k // 8)
+                return super().getrandbits(k)
+
+        with mock.patch.dict(make_model.SHAPES, {"tiny": (4 * KIB, 3)}):
+            make_model.make_model(self.out, "tiny", gib)
+            with mock.patch.object(make_model, "CHUNK", 5 * KIB), \
+                    mock.patch.object(make_model.random, "Random", Recording):
+                make_model.make_model(other, "tiny", gib)
+        self.assertEqual(sizes, [5 * KIB, 5 * KIB, 2 * KIB] * 2)
+        a, b = self.safetensors(), self.safetensors(other)
+        self.assertEqual([os.path.basename(p) for p in a], [os.path.basename(p) for p in b])
+        self.assertEqual(len(a), 2)
+        for x, y in zip(a, b):
+            self.assertTrue(filecmp.cmp(x, y, shallow=False))
 
     def test_refuses_a_directory_with_safetensors(self):
         os.makedirs(self.out)
