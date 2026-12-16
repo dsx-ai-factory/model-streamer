@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ SAFETENSORS_PATTERN = "*.safetensors"
 
 def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None) -> List[str]:
     """
-    List all safetensors files in the given path.
+    List all safetensors files in the given path, sorted.
     This function is not recursive.
     """
     if is_s3_path(path):
@@ -51,9 +52,12 @@ def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None)
     elif is_azure_path(path):
         files = azure_glob(path, [SAFETENSORS_PATTERN])
     else:
-        files = glob.glob(os.path.join(path, SAFETENSORS_PATTERN))
-    
-    return files
+        # A real directory is matched literally, so a name holding [ or ] is not read as a pattern.
+        # Anything else is left as a pattern, so a wildcard directory still expands.
+        directory = glob.escape(path) if os.path.isdir(path) else path
+        files = glob.glob(os.path.join(directory, SAFETENSORS_PATTERN))
+
+    return sorted(files)
 
 def pull_files(model_path: str,
                 dst: str,
