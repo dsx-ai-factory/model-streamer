@@ -249,8 +249,8 @@ class TestPullFilesConcurrency(unittest.TestCase):
                         self.overlapped.set()
                 try:
                     self.overlapped.wait(timeout=0.5)
-                    if hold is not None:
-                        hold.wait(timeout=10)
+                    if hold is not None and not hold.wait(timeout=10):
+                        raise AssertionError("held download was never released")
                     with open(destination_file, "wb") as f:
                         f.write(key.encode())
                     with self.lock:
@@ -321,6 +321,36 @@ class TestPullFilesConcurrency(unittest.TestCase):
 
         self.assertTrue(hold.is_set())
         self.assertNotIn(keys[3], self.downloaded)
+        self.assertLessEqual(len(self.downloaded), files._MAX_CONCURRENT_DOWNLOADS)
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_interrupt_cancels_queued(self, mock_list_files, mock_create_client):
+        keys = [f"models/llama/model-{i:05d}.safetensors" for i in range(20)]
+        mock_list_files.return_value = ("bucket", "models/llama/", keys)
+        hold = threading.Event()
+        self._fake_bucket(mock_create_client, hold=hold)
+        cancelled = []
+        original_cancel = concurrent.futures.Future.cancel
+
+        def cancel(future):
+            result = original_cancel(future)
+            cancelled.append(future)
+            if len(cancelled) == len(keys):
+                hold.set()
+            return result
+
+        def interrupted(futures):
+            # Ctrl-C reaches the waiting thread before any download finishes.
+            raise KeyboardInterrupt
+            yield  # pragma: no cover
+
+        with patch.object(concurrent.futures.Future, "cancel", autospec=True, side_effect=cancel), \
+                patch.object(files.concurrent.futures, "as_completed", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertTrue(hold.is_set())
         self.assertLessEqual(len(self.downloaded), files._MAX_CONCURRENT_DOWNLOADS)
 
     @patch("runai_model_streamer_gcs.files.files._create_client")

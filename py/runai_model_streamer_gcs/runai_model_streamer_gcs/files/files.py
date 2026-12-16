@@ -65,13 +65,16 @@ def pull_files(model_path: str,
 
 def _download_concurrently(downloads: List[Tuple[storage.Blob, str]], workers: int) -> None:
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = [executor.submit(blob.download_to_filename, destination_file)
-                   for blob, destination_file in downloads]
-        for future in concurrent.futures.as_completed(futures):
-            if future.exception() is not None:
-                for other in futures:
-                    other.cancel()
-                raise future.exception()
+        futures = []
+        # Cancel in finally, so a failed download and an interrupt (Ctrl-C) both stop the queued downloads.
+        try:
+            for blob, destination_file in downloads:
+                futures.append(executor.submit(blob.download_to_filename, destination_file))
+            for future in concurrent.futures.as_completed(futures):
+                future.result()
+        finally:
+            for future in futures:
+                future.cancel()
 
 def list_files(
         gcs: storage.client.Client,
