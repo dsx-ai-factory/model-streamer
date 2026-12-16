@@ -255,23 +255,27 @@ def launch(cmd, env, timeout, grace=0):
     The output goes to files, not pipes: a process the measured one leaves behind would hold a pipe open
     and stall the benchmark, and where signals are restricted it cannot be killed either."""
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-        p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, start_new_session=True)
+        # A child inherits an ignored SIGINT (a sweep started in the background), and then could not clean up.
+        reset = (lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)) if grace else None
+        p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, start_new_session=True, preexec_fn=reset)
 
         def kill():
-            if grace:
+            try:
+                if grace:
+                    try:
+                        os.killpg(p.pid, signal.SIGINT)
+                        p.wait(timeout=grace)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            finally:
                 try:
-                    os.killpg(p.pid, signal.SIGINT)
-                    p.wait(timeout=grace)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                p.kill()
-            try:
-                p.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                pass  # it could not be signalled; go on without it
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    p.kill()
+                try:
+                    p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass  # it could not be signalled; go on without it
 
         def text():
             out.seek(0)

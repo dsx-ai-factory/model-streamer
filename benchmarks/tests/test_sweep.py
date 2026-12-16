@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -157,6 +158,7 @@ class SweepTest(unittest.TestCase):
         self.assertEqual((status, detail), (point.TIMED_OUT, "timed out after 60 s"))
         self.assertEqual(data["failure"], "timed out after 60 s")
 
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
     def test_launch_gives_the_exit_status_and_kills_on_timeout(self):
         out, err, killed, code = runner.launch([sys.executable, "-c", "import sys; print('x'); sys.exit(3)"],
                                                None, 60)
@@ -165,7 +167,19 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(killed, "timed out after 1 s")
         self.assertNotEqual(code, 0)
 
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
     def test_a_timed_out_point_takes_the_measured_process_with_it(self):
+        self.check_measured_process_is_killed()
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
+    def test_a_sweep_that_ignores_sigint_still_takes_the_measured_process(self):
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            self.check_measured_process_is_killed()
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
+    def check_measured_process_is_killed(self):
         # bench.py starts its measured process in a session of its own, out of reach of a kill of its group.
         pid_file = os.path.join(self.dir.name, "pid")
         measured = f"import os, time; open({pid_file!r}, 'w').write(str(os.getpid())); time.sleep(60)"
