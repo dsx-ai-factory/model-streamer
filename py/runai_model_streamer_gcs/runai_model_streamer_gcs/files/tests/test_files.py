@@ -6,6 +6,7 @@
 
 import os
 import shutil
+import concurrent.futures
 import tempfile
 import threading
 import unittest
@@ -218,9 +219,6 @@ class TestListFilesBucketHandle(unittest.TestCase):
         mock_gcs.get_bucket.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestPullFilesConcurrency(unittest.TestCase):
     def setUp(self):
@@ -252,7 +250,7 @@ class TestPullFilesConcurrency(unittest.TestCase):
                 try:
                     self.overlapped.wait(timeout=0.5)
                     if hold is not None:
-                        hold.wait(timeout=1)
+                        hold.wait(timeout=10)
                     with open(destination_file, "wb") as f:
                         f.write(key.encode())
                     with self.lock:
@@ -303,14 +301,25 @@ class TestPullFilesConcurrency(unittest.TestCase):
     def test_failed_download_raises_and_cancels_queued(self, mock_list_files, mock_create_client):
         keys = [f"models/llama/model-{i:05d}.safetensors" for i in range(20)]
         mock_list_files.return_value = ("bucket", "models/llama/", keys)
-        # Running downloads are held until the failure has been seen, so the
-        # queued ones are still queued when pull_files cancels them.
+        # Running downloads are held until pull_files has cancelled every
+        # future, so the queued ones can't start before they are cancelled.
         hold = threading.Event()
         self._fake_bucket(mock_create_client, fail_key=keys[3], hold=hold)
+        cancelled = []
+        original_cancel = concurrent.futures.Future.cancel
 
-        with self.assertRaisesRegex(RuntimeError, "model-00003"):
-            files.pull_files("gs://bucket/models/llama/", self.dst)
+        def cancel(future):
+            result = original_cancel(future)
+            cancelled.append(future)
+            if len(cancelled) == len(keys):
+                hold.set()
+            return result
 
+        with patch.object(concurrent.futures.Future, "cancel", autospec=True, side_effect=cancel):
+            with self.assertRaisesRegex(RuntimeError, "model-00003"):
+                files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertTrue(hold.is_set())
         self.assertNotIn(keys[3], self.downloaded)
         self.assertLessEqual(len(self.downloaded), files._MAX_CONCURRENT_DOWNLOADS)
 
@@ -343,3 +352,7 @@ class TestPullFilesConcurrency(unittest.TestCase):
         mock_gcs.bucket.return_value.blob.assert_not_called()
         self.assertEqual(self.downloaded, [])
         self.assertEqual(os.listdir(self.dst), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

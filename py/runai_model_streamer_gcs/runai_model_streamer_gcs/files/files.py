@@ -56,9 +56,8 @@ def pull_files(model_path: str,
     for destination_file in destinations:
         os.makedirs(Path(destination_file).parent, exist_ok=True)
 
-    # Keys such as "a//b" and "a/b" map to the same file. Download only the
-    # last one listed, which is what the serial loop left on disk, so two
-    # workers never write the same file.
+    # Keys such as "a//b" and "a/b" map to the same file. The last-listed key
+    # wins, and only it is downloaded, so two workers never write one file.
     last_key_for_destination = dict(zip(destinations, files))
     downloads = [(bucket.blob(file), destination_file)
                  for destination_file, file in last_key_for_destination.items()]
