@@ -219,7 +219,7 @@ with SafetensorsStreamer() as streamer:
         ...
 ```
 
-`access_key_id` and `secret_access_key` work as a pair: the client uses explicit credentials only when both are set, and `session_token` is added to them. If either one is missing, the client ignores the identity fields you passed, including `session_token`, and resolves credentials through the default chain described above. `region_name` and `endpoint` apply on their own, with or without explicit credentials. `runai_model_streamer_s3.credentials.credentials.S3Credentials` has the same fields and still works, but `from runai_model_streamer import S3Credentials` is the supported path.
+In the default mode (`RUNAI_STREAMER_NO_BOTO3_SESSION=1`), `access_key_id` and `secret_access_key` work as a pair: the client uses explicit credentials only when both are set, and `session_token` is added to them. If either one is missing, the client ignores the identity fields you passed, including `session_token`, and resolves credentials through the default chain described above. `region_name` and `endpoint` apply on their own, with or without explicit credentials. With `RUNAI_STREAMER_NO_BOTO3_SESSION=0`, the identity fields are passed to `boto3.Session` as given, without this pairing, so set both keys together. `runai_model_streamer_s3.credentials.credentials.S3Credentials` has the same fields and still works, but `from runai_model_streamer import S3Credentials` is the supported path.
 
 ###### Authentication via boto3
 
