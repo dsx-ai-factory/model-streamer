@@ -123,6 +123,7 @@ class ObjectStorageModel:
         self._lock_path = self.dir + ".lock"
         self._sentinel = os.path.join(self.dir, self.SENTINEL_NAME)
         self._lock_file = None
+        os.makedirs(os.path.dirname(self.dir) or ".", exist_ok=True)
         self._lock_file = open(self._lock_path, "a")
         try:
             fcntl.flock(self._lock_file, fcntl.LOCK_SH)  # shared: fast path for already-downloaded
