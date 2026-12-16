@@ -71,7 +71,7 @@ When streaming from multiple files, a requested name that exists in more than on
 
 `stream_file()` and `stream_files()` read the header of every file before they return. Once they return, and before `get_tensors()` yields anything, two attributes describe what will be streamed:
 
-- `files_to_tensors_metadata` is a `dict`. Each key is the index of a file in the `paths` list (`0`, `1`, ...). Each value is a `list` with one entry per tensor that will be streamed from that file, in the order the tensors are stored in the file. An entry has the tensor's `name`, `shape` and `dtype`.
+- `files_to_tensors_metadata` is a `dict`. Each key is the index of a file in the `paths` list (`0`, `1`, ...). With `is_distributed=True` the paths are sorted first, so the index is the file's position in `sorted(paths)`. Each value is a `list` with one entry per tensor that will be streamed from that file, in the order the tensors are stored in the file. An entry has the tensor's `name`, `shape` and `dtype`.
 - `total_size` is the number of bytes of all those tensors.
 
 Both reflect `tensor_names`: only requested tensors are listed and counted. A file with no requested tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
