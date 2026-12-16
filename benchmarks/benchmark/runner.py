@@ -260,13 +260,22 @@ def launch(cmd, env, timeout, grace=0):
         p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, start_new_session=True, preexec_fn=reset)
 
         def kill():
+            interrupted = None
             try:
                 if grace:
                     try:
                         os.killpg(p.pid, signal.SIGINT)
-                        p.wait(timeout=grace)
-                    except (OSError, subprocess.TimeoutExpired):
+                    except OSError:
                         pass
+                    deadline = time.monotonic() + grace
+                    while p.poll() is None and time.monotonic() < deadline:
+                        try:
+                            p.wait(timeout=deadline - time.monotonic())
+                        except subprocess.TimeoutExpired:
+                            pass
+                        except KeyboardInterrupt as e:
+                            # A SIGKILL now would leave bench.py's measured process, in its own session, running.
+                            interrupted = e
             finally:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
@@ -276,6 +285,8 @@ def launch(cmd, env, timeout, grace=0):
                     p.wait(timeout=30)
                 except subprocess.TimeoutExpired:
                     pass  # it could not be signalled; go on without it
+            if interrupted:
+                raise interrupted
 
         def text():
             out.seek(0)

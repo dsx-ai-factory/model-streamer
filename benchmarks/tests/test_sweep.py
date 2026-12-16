@@ -192,6 +192,28 @@ class SweepTest(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
+    @unittest.skipUnless(hasattr(os, "killpg"), "needs process groups")
+    def test_a_second_ctrl_c_still_waits_for_bench_to_stop_the_measured_process(self):
+        pid_file = os.path.join(self.dir.name, "pid")
+        measured = f"import os, time; open({pid_file!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+        # A bench.py that presses Ctrl-C on the sweep again, then takes a second to stop its measured process.
+        slow_bench = ("import os, signal, subprocess, sys, time\n"
+                      f"m = subprocess.Popen([sys.executable, '-c', {measured!r}], start_new_session=True)\n"
+                      "def stop(*_):\n"
+                      "    os.kill(os.getppid(), signal.SIGINT)\n"
+                      "    time.sleep(1)\n"
+                      "    os.killpg(m.pid, signal.SIGKILL)\n"
+                      "    m.wait()\n"
+                      "    sys.exit(1)\n"
+                      "signal.signal(signal.SIGINT, stop)\n"
+                      "time.sleep(60)\n")
+        with self.assertRaises(KeyboardInterrupt):
+            runner.launch([sys.executable, "-c", slow_bench], None, 3, point.GRACE_S)
+        with open(pid_file) as f:
+            pid = int(f.read())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
     def test_exit_status(self):
         self.assertEqual(point.exit_status([point.OK, point.OK]), 0)
         self.assertEqual(point.exit_status([point.SKIP, point.SKIP]), 3)
