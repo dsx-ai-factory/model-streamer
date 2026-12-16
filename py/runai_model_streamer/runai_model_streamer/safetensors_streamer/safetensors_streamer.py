@@ -52,7 +52,10 @@ def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None)
     elif is_azure_path(path):
         files = azure_glob(path, [SAFETENSORS_PATTERN])
     else:
-        files = glob.glob(os.path.join(glob.escape(path), SAFETENSORS_PATTERN))
+        # A real directory is matched literally, so a name holding [ or ] is not read as a pattern.
+        # Anything else is left as a pattern, so a wildcard directory still expands.
+        directory = glob.escape(path) if os.path.isdir(path) else path
+        files = glob.glob(os.path.join(directory, SAFETENSORS_PATTERN))
 
     return sorted(files)
 

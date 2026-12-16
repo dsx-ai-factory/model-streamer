@@ -33,6 +33,14 @@ class TestListSafetensors(unittest.TestCase):
             expected = [os.path.join(directory, "a.safetensors"), os.path.join(directory, "b.safetensors")]
             self.assertEqual(list_safetensors(directory), expected)
 
+    def test_wildcard_directory_still_expands(self):
+        with tempfile.TemporaryDirectory() as parent:
+            for name in ["b", "a"]:
+                os.mkdir(os.path.join(parent, name))
+                self._create(os.path.join(parent, name), ["model"])
+            expected = [os.path.join(parent, name, "model.safetensors") for name in ["a", "b"]]
+            self.assertEqual(list_safetensors(os.path.join(parent, "*")), expected)
+
     def test_object_storage_results_are_sorted(self):
         listed = [f"s3://bucket/model/{name}.safetensors" for name in NAMES]
         with patch.object(safetensors_streamer, "s3_glob", return_value=list(listed)):
