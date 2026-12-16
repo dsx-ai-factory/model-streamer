@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import runai_model_streamer
+from runai_model_streamer import log_level
 
 LOG_LEVEL = "RUNAI_STREAMER_LOG_LEVEL"
 LOG_TO_STDERR = "RUNAI_STREAMER_LOG_TO_STDERR"
@@ -37,10 +38,16 @@ class TestLoggingSetup(unittest.TestCase):
         importlib.reload(runai_model_streamer)
 
     def _import_expecting_no_warning(self, **env):
-        with mock.patch.object(self.logger, "handle") as handle:
+        records = []
+        handler = logging.Handler(logging.WARNING)
+        handler.emit = records.append
+        self.logger.setLevel(logging.WARNING)
+        self.logger.addHandler(handler)
+        try:
             self._import(**env)
-        warnings = [call.args[0] for call in handle.call_args_list if call.args[0].levelno >= logging.WARNING]
-        self.assertEqual(warnings, [])
+        finally:
+            self.logger.removeHandler(handler)
+        self.assertEqual(records, [])
 
     def _stderr_handlers(self):
         return [h for h in self.logger.handlers if getattr(h, "_runai_stderr_handler", False)]
@@ -48,7 +55,6 @@ class TestLoggingSetup(unittest.TestCase):
     def test_default_level_is_info(self):
         for env in ({}, {LOG_LEVEL: ""}):
             with self.subTest(env=env):
-                self.logger.setLevel(logging.WARNING)
                 self._import_expecting_no_warning(**env)
                 self.assertEqual(self.logger.level, logging.INFO)
 
@@ -74,10 +80,11 @@ class TestLoggingSetup(unittest.TestCase):
 
     def test_unknown_level_warning_reaches_the_stderr_handler(self):
         self.logger.handlers[:] = []
+        self.logger.setLevel(logging.WARNING)
         with mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self._import(**{LOG_LEVEL: "verbose", LOG_TO_STDERR: "1"})
         # The handler's format, not logging's lastResort output, which is the bare message.
-        self.assertRegex(stderr.getvalue(), r"\[WARNING\] Unknown RUNAI_STREAMER_LOG_LEVEL 'verbose'")
+        self.assertRegex(stderr.getvalue(), r"\[WARNING\] Unknown RUNAI_STREAMER_LOG_LEVEL 'verbose', using INFO")
 
     def test_no_stderr_handler_without_the_flag(self):
         self.logger.handlers[:] = []
@@ -102,6 +109,25 @@ class TestLoggingSetup(unittest.TestCase):
         self._import(**{LOG_TO_STDERR: "1"})
         self._import(**{LOG_TO_STDERR: "1"})
         self.assertEqual(len(self._stderr_handlers()), 1)
+
+
+class TestLogLevelNames(unittest.TestCase):
+    def tearDown(self):
+        importlib.reload(log_level)
+
+    def test_level_names_without_get_level_names_mapping(self):
+        with mock.patch.dict(logging.__dict__):
+            logging.__dict__.pop("getLevelNamesMapping", None)
+            importlib.reload(log_level)
+        self.assertEqual(log_level.PYTHON_LEVELS["WARN"], logging.WARNING)
+        self.assertEqual(log_level.PYTHON_LEVELS["CRITICAL"], logging.CRITICAL)
+        self.assertEqual(log_level.PYTHON_LEVELS[log_level.SPAM], logging.DEBUG)
+
+    def test_a_level_the_host_registers_is_known(self):
+        with mock.patch.dict(logging._nameToLevel), mock.patch.dict(logging._levelToName):
+            logging.addLevelName(25, "NOTICE")
+            importlib.reload(log_level)
+        self.assertEqual(log_level.PYTHON_LEVELS["NOTICE"], 25)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer
 from runai_model_streamer.file_streamer.requests_iterator import FileChunks
 from runai_model_streamer.distributed_streamer.distributed_streamer import DistributedStreamer
+from runai_model_streamer.log_level import log_level_from_env
 
 import os
 import sys
@@ -25,14 +26,9 @@ __all__ = [
     "pull_files",
 ]
 
-_raw_logger_level = os.environ.get("RUNAI_STREAMER_LOG_LEVEL") or "INFO"
-logger_level = _raw_logger_level.upper()
+logger_level = (os.environ.get("RUNAI_STREAMER_LOG_LEVEL") or "INFO").upper()
 
 _logger = logging.getLogger(__name__)
-# SPAM is a level of the native engine only; Python has no standard level below DEBUG.
-_python_level = logging.DEBUG if logger_level == "SPAM" else logging.getLevelName(logger_level)
-_level_is_unknown = not isinstance(_python_level, int)
-_logger.setLevel(logging.INFO if _level_is_unknown else _python_level)
 
 # Honor RUNAI_STREAMER_LOG_TO_STDERR for the Python logs too - the C++ core already routes its own logs to
 # stderr on this flag. Without a handler here, the runai_model_streamer logger has none, so under hosts like
@@ -49,9 +45,5 @@ if os.environ.get("RUNAI_STREAMER_LOG_TO_STDERR") == "1" and not any(
     _logger.addHandler(_handler)
     _logger.propagate = False
 
-# After the handler is attached, so that RUNAI_STREAMER_LOG_TO_STDERR=1 shows the warning.
-if _level_is_unknown:
-    _logger.warning(
-        "Unknown RUNAI_STREAMER_LOG_LEVEL %r: Python logs use INFO, native engine logs use WARNING",
-        _raw_logger_level,
-    )
+# After the handler is attached, so that RUNAI_STREAMER_LOG_TO_STDERR=1 shows an unknown-level warning.
+_logger.setLevel(log_level_from_env("RUNAI_STREAMER_LOG_LEVEL"))
