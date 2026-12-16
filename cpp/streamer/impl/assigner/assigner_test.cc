@@ -825,7 +825,7 @@ TEST_F(AssignerTest, Shares_Differ_By_At_Most_One_Block)
 }
 
 // A single 62 MiB read over 16 workers and 2 MiB blocks: fifteen workloads read two blocks and the
-// last reads one, instead of the first reading sixteen.
+// last reads one.
 TEST_F(AssignerTest, Small_Read_Is_Spread_Evenly)
 {
     config->concurrency = 16;
