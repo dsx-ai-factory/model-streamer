@@ -2,11 +2,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 import os
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch, MagicMock
 import runai_model_streamer_azure.files.files as files
@@ -215,7 +218,7 @@ class TestPullFilesTraversalRegression(unittest.TestCase):
         mock_list_files.return_value = (
             "container", "models/llama/", ["models/llama/subdir/config.json"])
         mock_client.get_container_client.return_value.get_blob_client \
-            .return_value.download_blob.return_value.readall.return_value = b"content"
+            .return_value.download_blob.return_value.readinto.side_effect = lambda f: f.write(b"content")
 
         files.pull_files("az://container/models/llama/", self.dst)
 
@@ -230,11 +233,128 @@ class TestPullFilesTraversalRegression(unittest.TestCase):
         mock_list_files.return_value = (
             "container", "models/llama/", ["models/llama/a/b/c/deep.safetensors"])
         mock_client.get_container_client.return_value.get_blob_client \
-            .return_value.download_blob.return_value.readall.return_value = b"content"
+            .return_value.download_blob.return_value.readinto.side_effect = lambda f: f.write(b"content")
 
         files.pull_files("az://container/models/llama/", self.dst)
 
         self.assertTrue(os.path.exists(os.path.join(self.dst, "a", "b", "c", "deep.safetensors")))
+
+
+class FakeBlobClient:
+    def __init__(self, container, name):
+        self.container = container
+        self.name = name
+
+    def download_blob(self):
+        return self
+
+    def readinto(self, stream):
+        container = self.container
+        with container.lock:
+            container.in_flight += 1
+            container.max_in_flight = max(container.max_in_flight, container.in_flight)
+        try:
+            time.sleep(container.delay)
+            if self.name in container.failing:
+                raise RuntimeError(f"download failed: {self.name}")
+            return stream.write(self.name.encode())
+        finally:
+            with container.lock:
+                container.in_flight -= 1
+
+
+class FakeContainerClient:
+    def __init__(self, delay=0.02, failing=()):
+        self.lock = threading.Lock()
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.delay = delay
+        self.failing = set(failing)
+        self.requested = []
+
+    def get_blob_client(self, name):
+        with self.lock:
+            self.requested.append(name)
+        return FakeBlobClient(self, name)
+
+
+class TestPullFilesConcurrent(unittest.TestCase):
+    BASE = "models/llama/"
+
+    def setUp(self):
+        self.dst = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dst, ignore_errors=True)
+
+    def pull(self, keys, container):
+        client = MagicMock()
+        client.get_container_client.return_value = container
+        with patch.object(files, "_create_client", return_value=client), \
+             patch.object(files, "list_files", return_value=("container", self.BASE, keys)):
+            files.pull_files("az://container/" + self.BASE, self.dst)
+
+    def written(self):
+        found = {}
+        for root, _, names in os.walk(self.dst):
+            for name in names:
+                path = os.path.join(root, name)
+                with open(path, "rb") as f:
+                    found[os.path.relpath(path, self.dst)] = f.read()
+        return found
+
+    def test_downloads_run_concurrently_and_stay_bounded(self):
+        keys = [f"{self.BASE}model-{i:05d}.safetensors" for i in range(3 * files._MAX_CONCURRENT_DOWNLOADS)]
+        container = FakeContainerClient()
+        self.pull(keys, container)
+
+        self.assertGreater(container.max_in_flight, 1)
+        self.assertLessEqual(container.max_in_flight, files._MAX_CONCURRENT_DOWNLOADS)
+
+    def test_no_more_workers_than_files(self):
+        keys = [f"{self.BASE}a.safetensors", f"{self.BASE}b.safetensors"]
+        with patch.object(files, "ThreadPoolExecutor", wraps=files.ThreadPoolExecutor) as pool:
+            self.pull(keys, FakeContainerClient(delay=0))
+        pool.assert_called_once_with(max_workers=2)
+
+    def test_writes_every_file_at_its_path(self):
+        keys = [
+            f"{self.BASE}config.json",
+            f"{self.BASE}model-00001.safetensors",
+            f"{self.BASE}sub/dir/tokenizer.json",
+        ]
+        self.pull(keys, FakeContainerClient(delay=0))
+
+        self.assertEqual(self.written(), {
+            "config.json": f"{self.BASE}config.json".encode(),
+            "model-00001.safetensors": f"{self.BASE}model-00001.safetensors".encode(),
+            os.path.join("sub", "dir", "tokenizer.json"): f"{self.BASE}sub/dir/tokenizer.json".encode(),
+        })
+
+    def test_keys_for_one_file_are_downloaded_once(self):
+        keys = [f"{self.BASE}a//model.safetensors", f"{self.BASE}a/model.safetensors"]
+        container = FakeContainerClient(delay=0)
+        self.pull(keys, container)
+
+        self.assertEqual(container.requested, [f"{self.BASE}a/model.safetensors"])
+        self.assertEqual(self.written(), {os.path.join("a", "model.safetensors"): f"{self.BASE}a/model.safetensors".encode()})
+
+    def test_a_failing_download_raises(self):
+        keys = [f"{self.BASE}{i}.bin" for i in range(10)]
+        container = FakeContainerClient(delay=0, failing={f"{self.BASE}3.bin"})
+
+        with self.assertRaisesRegex(RuntimeError, "3.bin"):
+            self.pull(keys, container)
+
+    def test_traversal_key_is_rejected_before_any_download(self):
+        keys = [f"{self.BASE}a.safetensors", self.BASE + ("../" * 12) + "tmp/pwned"]
+        container = FakeContainerClient(delay=0)
+
+        with self.assertRaises(ValueError):
+            self.pull(keys, container)
+
+        self.assertEqual(container.requested, [])
+        self.assertEqual(os.listdir(self.dst), [])
 
 
 if __name__ == "__main__":
