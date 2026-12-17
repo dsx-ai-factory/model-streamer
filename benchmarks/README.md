@@ -342,6 +342,17 @@ comes one entry per test:
   Its `cpu_s` is summed over the ranks and `peak_rss_gib` is the largest
   rank's.
 
+For a sweep, put the result files in one directory and write ranked JSON and
+CSV summaries with:
+
+```bash
+cd benchmarks && python3 -m benchmark.rank /path/to/sweep \
+  --test streamer_cpu --json sweep.json --csv sweep.csv
+```
+
+The CSV has one column for each setting found across the points, followed by
+the throughput, timing, memory, strategy, validity, and error fields.
+
 With `--log-dir`, each run's log also holds the measured process's full
 record, including page faults and per-thread system time.
 
@@ -359,9 +370,11 @@ record, including page faults and per-thread system time.
 | `benchmark/profile.py` | Finds or makes the machine profile and scores a test against it |
 | `benchmark/report.py` | Summary per test, the table and the results file |
 | `benchmark/markdown.py` | Results as a Markdown report |
+| `benchmark/rank.py` | Ranks sweep results and writes JSON and CSV summaries |
+| `benchmark/export.py` | Writes sweep summaries as JSON or CSV |
 | `calibration/` | Measures the machine's ceilings, one module per stage: `memory`, `disk`, `gpu`, `s3`, and `host` for the machine's description |
 | `requirements.txt` | The packages the benchmark loads with |
-| `tests/` | Unit tests of the runner, the report and the calibration helpers |
+| `tests/` | Unit tests of the runner, reports, exports and calibration helpers |
 
 ## Local checks
 
