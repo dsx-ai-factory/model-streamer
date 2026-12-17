@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -126,8 +127,10 @@ struct Assigner
     // _num_workloads as a side effect cannot work once there is more than one group.
     //
     // `block_bytesize` is given, not derived here: the caller knows which pool serves the group.
+    // `extra_blocks` is how many whole blocks are left after an even split, and `tail_bytes` the
+    // partial block at the end of the group.
     size_t bytes_per_worker_for(size_t group_bytes, unsigned max_workers, size_t block_bytesize,
-                                size_t & remainder_bytesize, unsigned & workloads);
+                                size_t & extra_blocks, size_t & tail_bytes, unsigned & workloads);
     bool check_object_storage(const std::vector<FileRanges> & request) const;
 
     // Step 1 - merge each file's ranges that are adjacent in both file and destination. Independent of
