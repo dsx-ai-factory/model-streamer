@@ -4,12 +4,12 @@
 from __future__ import annotations
 import logging
 import os
-from typing import Dict
+from typing import Dict, Final
 
 logger = logging.getLogger(__name__)
 
-RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME = "RUNAI_STREAMER_LOG_LEVEL"
-SPAM = "SPAM"
+RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME: Final[str] = "RUNAI_STREAMER_LOG_LEVEL"
+SPAM: Final[str] = "SPAM"
 
 
 def _level_names() -> Dict[str, int]:
@@ -19,7 +19,7 @@ def _level_names() -> Dict[str, int]:
     return dict(logging._nameToLevel)
 
 
-PYTHON_LEVELS = {
+PYTHON_LEVELS: Final[Dict[str, int]] = {
     SPAM: logging.DEBUG,  # a level of the native engine only; Python has no standard level below DEBUG
     **_level_names(),
 }
