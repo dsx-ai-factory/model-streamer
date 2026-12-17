@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """Measure what this machine can physically do, and write it to a JSON machine profile.
 
@@ -11,8 +12,8 @@ used for the host-to-GPU numbers when it is importable.
 --path is a directory on the storage under test. Its *.safetensors files are read, which needs no write
 access; where it has none, temporary files are created there and removed.
 Each ceiling is the median of --repeats runs, in GiB/s (2**30 bytes per second): disk reads, host memory
-first-touch and copy, host to GPU copy, and with --s3-uri (needs s5cmd) S3 reads. The stages are
-described in README.md next to this script.
+first-touch and copy, host to GPU copy, with --s3-uri (needs s5cmd) S3 reads, and with --azure-uri
+(needs azure-storage-blob) Azure Blob Storage reads. The stages are described in README.md next to this script.
 """
 import argparse
 import os
@@ -35,6 +36,10 @@ def main():
     ap.add_argument("--s3-max-gib", type=float, help="read at most this much of the prefix, and at least one object (default: all of it)")
     ap.add_argument("--s3-concurrency", default="4,8,16,32", help="parts in flight per object, swept")
     ap.add_argument("--s3-part-mib", default="8,32", help="part sizes in MiB, swept")
+    ap.add_argument("--azure-uri", help="az://container/prefix whose objects are read for the Azure Blob Storage ceilings")
+    ap.add_argument("--azure-max-gib", type=float, help="read at most this much of the Azure prefix, and at least one object (default: all of it)")
+    ap.add_argument("--azure-concurrency", default="4,8,16,32", help="chunks in flight per Azure blob, swept")
+    ap.add_argument("--azure-part-mib", default="8,32", help="Azure chunk sizes in MiB, swept")
     calibration.run(ap.parse_args())
 
 

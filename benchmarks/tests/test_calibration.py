@@ -1,17 +1,20 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """The calibration helpers that need no Linux, GPU or storage."""
+import argparse
 import contextlib
 import io
 import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import calibration  # noqa: E402
-from calibration import disk, memory  # noqa: E402
+from calibration import azure, disk, memory  # noqa: E402
 
 
 class CalibrationTest(unittest.TestCase):
@@ -146,6 +149,91 @@ class CalibrationTest(unittest.TestCase):
                 f.write("max\n")
             self.assertIsNone(memory.cgroup_left(*paths, "file", "shmem"))
         self.assertIsNone(memory.cgroup_left("/no/limit", "/no/usage", "/no/stat", "file", "shmem"))
+
+    def test_azure_uri_and_calibration_sweep(self):
+        self.assertEqual(azure.parse_azure_uri("az://models/qwen/v1/"), ("models", "qwen/v1"))
+        self.assertEqual(azure.parse_azure_uri("az://models"), ("models", ""))
+        for bad in ("s3://bucket/key", "az:///no-container", "/local/path"):
+            with self.assertRaises(ValueError):
+                azure.parse_azure_uri(bad)
+
+        blobs = [
+            SimpleNamespace(name="qwen/config.json", size=256),
+            SimpleNamespace(name="qwen/part-0.safetensors", size=2 << 20),
+            SimpleNamespace(name="qwen/part-1.safetensors", size=4 << 20),
+            SimpleNamespace(name="qwen/subdir/", size=0),
+        ]
+        calls = []
+
+        class _FakeClient:
+            def __init__(self, part_mib):
+                self.part_mib = part_mib
+
+            def get_container_client(self, container):
+                part_mib = self.part_mib
+
+                class _CC:
+                    def list_blobs(self, name_starts_with=None):
+                        assert container == "models" and name_starts_with == "qwen/"
+                        return blobs
+
+                    def get_blob_client(self, name):
+                        size = next(b.size for b in blobs if b.name == name)
+
+                        class _BC:
+                            def download_blob(self, max_concurrency=1):
+                                calls.append((name, max_concurrency, part_mib))
+
+                                def _readinto(sink):
+                                    assert sink.seekable()
+                                    sink.seek(sink.tell())
+                                    return sink.write(b"x" * size)
+
+                                return SimpleNamespace(readinto=_readinto)
+
+                        return _BC()
+
+                return _CC()
+
+        meter = calibration.Meter(repeats=1)
+        args = argparse.Namespace(
+            azure_uri="az://models/qwen",
+            azure_max_gib=None,
+            azure_concurrency="2,4",
+            azure_part_mib="8,16",
+        )
+        with mock.patch.object(azure, "make_client", side_effect=_FakeClient), \
+                mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "myaccount"}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            params, best = azure.measure(meter, args)
+
+        self.assertEqual(params["endpoint"], "https://myaccount.blob.core.windows.net")
+        self.assertEqual(best["objects"], 2)  # only *.safetensors files are read
+        self.assertIn("azure_first_run", meter.raw)
+        self.assertIn("azure_get_single", meter.raw)
+        self.assertIn("azure_get_parallel", meter.raw)
+        self.assertTrue(all(name.endswith(".safetensors") for name, _, _ in calls))
+
+    def test_azure_preflight_and_lazy_identity(self):
+        # Missing parent package `azure` raises ModuleNotFoundError in find_spec;
+        # _has_module must convert it to False instead of leaking a traceback.
+        with mock.patch("importlib.util.find_spec", side_effect=ModuleNotFoundError("No module named 'azure'")):
+            self.assertFalse(calibration._has_module("azure.storage.blob"))
+
+        # Explicit credentials do not require azure.identity.
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_CONNECTION_STRING": "AccountName=a"}, clear=True):
+            self.assertFalse(azure.needs_azure_identity())
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "a"}, clear=True):
+            self.assertTrue(azure.needs_azure_identity())
+
+        # _DiscardSink supports seekable writes used by readinto() with max_concurrency > 1.
+        sink = azure._DiscardSink()
+        self.assertTrue(sink.seekable())
+        self.assertTrue(sink.writable())
+        self.assertEqual(sink.seek(1024), 1024)
+        self.assertEqual(sink.write(b"abcd"), 4)
+        self.assertEqual(sink.tell(), 1028)
+        self.assertEqual(sink.written, 4)
 
 
 if __name__ == "__main__":
