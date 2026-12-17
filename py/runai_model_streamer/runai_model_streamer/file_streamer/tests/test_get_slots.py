@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 import os
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from runai_model_streamer.file_streamer import file_streamer as file_streamer_module
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer, device_slots
+from runai_model_streamer.libstreamer.libstreamer import FILE_ACCESS_ERROR_CODE, RunaiStreamerError
 from runai_model_streamer.file_streamer.requests_iterator import (
     FileChunks,
     FilesRequestsIteratorWithBuffer,
@@ -261,6 +263,19 @@ class TestGetSlotsFailures(unittest.TestCase):
                               return_value=(1, next(iter(fs.live_requests)), 0, 0, False)):
                 with self.assertRaisesRegex(ValueError, "Could not receive response"):
                     next(fs.get_slots())
+
+    def test_a_failed_range_raises_with_the_native_code(self):
+        for receive in ("get_slots", "get_chunks"):
+            with self.subTest(receive=receive):
+                chunks = self.chunks()
+                with FileStreamer() as fs:
+                    fs.stream_files(chunks)
+                    response = (FILE_ACCESS_ERROR_CODE, next(iter(fs.live_requests)), 0, 0, False)
+                    with patch.object(file_streamer_module, "runai_response", return_value=response):
+                        with self.assertRaises(RunaiStreamerError) as error:
+                            next(getattr(fs, receive)())
+                self.assertEqual(error.exception.response_code, FILE_ACCESS_ERROR_CODE)
+                self.assertIn("Could not receive response", str(error.exception))
 
     def test_a_response_for_an_unknown_submission_fails_the_stream(self):
         chunks = self.chunks()
