@@ -10,7 +10,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer
 from runai_model_streamer.file_streamer.requests_iterator import FileChunks
 from runai_model_streamer.distributed_streamer.distributed_streamer import DistributedStreamer
-from runai_model_streamer.log_level.log_level import RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME, log_level_from_env
+from runai_model_streamer.log_level.log_level import RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME, set_level_from_env
 
 import os
 import sys
@@ -46,4 +46,4 @@ if os.environ.get("RUNAI_STREAMER_LOG_TO_STDERR") == "1" and not any(
     _logger.propagate = False
 
 # After the handler is attached, so that RUNAI_STREAMER_LOG_TO_STDERR=1 shows an unknown-level warning.
-_logger.setLevel(log_level_from_env(RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME))
+set_level_from_env(_logger, RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME)

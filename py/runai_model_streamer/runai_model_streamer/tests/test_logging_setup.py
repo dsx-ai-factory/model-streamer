@@ -73,7 +73,7 @@ class TestLoggingSetup(unittest.TestCase):
 
     def test_unknown_level_warning_reaches_the_stderr_handler(self):
         self.logger.handlers[:] = []
-        self.logger.setLevel(logging.WARNING)
+        self.logger.setLevel(logging.ERROR)  # left by an earlier import; must not drop the warning
         with patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self._import(**{LOG_LEVEL: "verbose", LOG_TO_STDERR: "1"})
         # The handler's format, not logging's lastResort output, which is the bare message.

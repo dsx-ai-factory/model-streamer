@@ -6,8 +6,6 @@ import logging
 import os
 from typing import Dict, Final
 
-logger = logging.getLogger(__name__)
-
 RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME: Final[str] = "RUNAI_STREAMER_LOG_LEVEL"
 SPAM: Final[str] = "SPAM"
 
@@ -20,18 +18,18 @@ def _level_names() -> Dict[str, int]:
 
 
 PYTHON_LEVELS: Final[Dict[str, int]] = {
-    SPAM: logging.DEBUG,  # a level of the native engine only; Python has no standard level below DEBUG
     **_level_names(),
+    # SPAM is a level of the native engine only; Python has no standard level below DEBUG.
+    # Last, so that a level a host registered under the same name does not replace it.
+    SPAM: logging.DEBUG,
 }
 
 
-def log_level_from_env(env_var: str, default: int = logging.INFO) -> int:
-    """The Python log level named by env_var, in any case; default when it is unset, empty or unknown."""
+def set_level_from_env(target: logging.Logger, env_var: str, default: int = logging.INFO) -> None:
+    """Set target's level from env_var, a level name in any case; default when it is unset, empty or unknown."""
     value = os.environ.get(env_var)
-    if not value:
-        return default
-    level = PYTHON_LEVELS.get(value.upper())
+    level = PYTHON_LEVELS.get(value.upper()) if value else default
+    target.setLevel(default if level is None else level)
+    # After setLevel: a level target inherited, such as ERROR, would otherwise drop the warning.
     if level is None:
-        logger.warning("Unknown %s %r, using %s", env_var, value, logging.getLevelName(default))
-        return default
-    return level
+        target.warning("Unknown %s %r, using %s", env_var, value, logging.getLevelName(default))
