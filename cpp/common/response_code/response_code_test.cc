@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <map>
 #include <string>
@@ -26,7 +27,7 @@ namespace runai::llm::streamer::common
 TEST(Response, Description)
 {
     constexpr std::array<const char *, static_cast<size_t>(ResponseCode::__Max)> __strings = {
-        "Request sent successfuly",
+        "Request sent successfully",
         "Finished all responses",
         "File access error",
         "End of file reached",
@@ -99,6 +100,11 @@ TEST(Description, FsAsyncEngineError)
         << "the message must say what happens next, since the caller can simply ask again";
 }
 
+TEST(Description, Success)
+{
+    EXPECT_STREQ(description(static_cast<int>(ResponseCode::Success)), "Request sent successfully");
+}
+
 TEST(Description, InternalRetryableFileAccessError)
 {
     EXPECT_STREQ(description(static_cast<int>(ResponseCode::RetryableFileAccessError)),
@@ -118,6 +124,19 @@ TEST(ResponseCodeFrom, Every_Code_Round_Trips)
     {
         EXPECT_EQ(response_code_from(code), static_cast<ResponseCode>(code));
     }
+}
+
+TEST(ResponseCodeFrom, Out_Of_Range_Throws_Invalid_Argument)
+{
+    EXPECT_THROW(response_code_from(-1), std::invalid_argument);
+    EXPECT_THROW(response_code_from(static_cast<int>(ResponseCode::__Max)), std::invalid_argument);
+}
+
+TEST(Description, UnsupportedDeviceType_Names_Every_Served_Device)
+{
+    const std::string message = description(static_cast<int>(ResponseCode::UnsupportedDeviceType));
+    EXPECT_NE(message.find("RUNAI_FILE_STREAMER_DEVICE_CPU"), std::string::npos) << message;
+    EXPECT_NE(message.find("RUNAI_FILE_STREAMER_DEVICE_CUDA"), std::string::npos) << message;
 }
 
 }; // namespace runai::llm::streamer::common
