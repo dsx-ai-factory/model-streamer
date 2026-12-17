@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -64,7 +65,8 @@ class RunnerTest(unittest.TestCase):
             f.write(len(header).to_bytes(8, "little") + header + bytes(16))
         self.out = os.path.join(self.dir.name, "results.json")
         # the page cache call is Linux only, and the host's memory is not the test's business
-        for name, value in (("evict", 0), ("host_memory_gib", None)):
+        clean = {"gpus_in_use": {}, "gpu_processes": 0, "shm": 0, "locked": 0, "processes": {1: "init"}}
+        for name, value in (("evict", 0), ("host_memory_gib", None), ("machine_state", clean)):
             p = mock.patch.object(runner, name, return_value=value)
             p.start()
             self.addCleanup(p.stop)
@@ -74,7 +76,8 @@ class RunnerTest(unittest.TestCase):
         a = argparse.Namespace(model_dir=self.dir.name, ref_dir=None, nproc=None, device=None, loaders=list(LOADERS),
                                in_vllm=True, tests="",
                                env=[], scratch_dir=None, vllm_args={},
-                               profile=None, no_calibrate=True, repeats=2, out=self.out, log_dir=None)
+                               profile=None, no_calibrate=True, repeats=2, out=self.out, log_dir=None,
+                               validate="20")
         vars(a).update(over)
         self.calls = []
 
@@ -100,6 +103,58 @@ class RunnerTest(unittest.TestCase):
             return code, None
         with open(self.out) as f:
             return code, json.load(f)
+
+    def test_validate_all_reaches_the_measured_process_and_picks_every_tensor(self):
+        from benchmark import worker
+        self.run_bench(tests="streamer_cpu", repeats=1, validate="all")
+        cmd = self.calls[0][0]
+        self.assertEqual(cmd[cmd.index("--validate") + 1], "all")
+        expected = {"a": ((6,), 12, "bfloat16"), "big": ((1 << 28,), 1 << 30, "float32")}
+        self.assertEqual(worker.pick(sorted(expected), expected, "all", 128), {"a", "big"})
+
+    def test_the_ranks_shares_cover_every_tensor_once_and_move_with_the_salt(self):
+        from benchmark import worker
+        names = [f"model.layers.{i}.mlp.weight" for i in range(400)]
+        shares = [worker.share(names, r, 8, "5eed") for r in range(8)]
+        self.assertEqual(sorted(n for s in shares for n in s), sorted(names))  # each tensor kept by one rank
+        self.assertNotEqual(worker.share(names, 0, 8, "5eed"), worker.share(names, 0, 8, "0ther"))
+        self.assertEqual(worker.share(names, 0, 8, ""), {n for n in names if worker.zlib.crc32(n.encode()) % 8 == 0})
+
+    def test_a_tensor_off_the_destination_is_an_error(self):
+        from benchmark import worker
+        on_gpu, on_host = mock.Mock(), mock.Mock()
+        on_gpu.device, on_host.device = "cuda:0", "cpu"
+        self.assertEqual(worker.placement([("a", on_gpu), ("b", on_gpu)], "cuda:0"), [])
+        self.assertEqual(worker.placement([("a", on_gpu), ("b", on_host)], "cuda:0"),
+                         ["b: on cpu, not on cuda:0 (1 tensors)"])
+
+    def test_a_cold_load_that_reads_less_than_the_model_from_disk_is_a_warning(self):
+        def reads(gib):
+            def out(cmd):
+                o, e, k = child_output(cmd)
+                one = json.loads(o[7:])
+                for x in one if isinstance(one, list) else [one]:
+                    x["disk_read_gib"] = gib
+                return "RESULT " + json.dumps(one), e, k
+            return out
+        _, out = self.run_bench(launch=reads(40.0), tests="streamer_cpu", repeats=1)
+        run = out["results"][0]["runs"][0]
+        self.assertEqual((run["disk_read_gib"], run.get("warnings")), (40.0, None))
+        _, out = self.run_bench(launch=reads(12.0), tests="streamer_cpu", repeats=1)
+        self.assertEqual(out["results"][0]["runs"][0]["warnings"],
+                         ["only 12.0 GiB of the 40.0 GiB model was read from disk: the rest came from memory, not from the disk"])
+
+    def test_the_disk_counters_are_the_raid_members_when_the_raid_keeps_none(self):
+        from benchmark import files
+        sysfs = os.path.join(self.dir.name, "sys")
+        for dev, sectors in (("md0", 0), ("md0/slaves/nvme0n1", 10), ("md0/slaves/nvme1n1", 6)):
+            os.makedirs(os.path.join(sysfs, dev))
+            with open(os.path.join(sysfs, dev, "stat"), "w") as f:
+                f.write(f"1 0 {sectors} 0 0 0 0 0 0 0 0\n")
+        with mock.patch.object(files.os.path, "realpath", return_value=os.path.join(sysfs, "md0")):
+            stats = files.disk_stats(os.path.join(self.dir.name, "m.safetensors"))
+        self.assertEqual([os.path.relpath(s, sysfs) for s in stats], ["md0/slaves/nvme0n1/stat", "md0/slaves/nvme1n1/stat"])
+        self.assertEqual(files.disk_read(stats), 16 * 512)
 
     def test_results_layout_and_ceilings(self):
         code, out = self.run_bench(tests="streamer_cpu,streamer_cuda,safetensors_cuda")
@@ -336,7 +391,7 @@ class RunnerTest(unittest.TestCase):
             with mock.patch.object(runner.subprocess, "run", side_effect=OSError):  # no nvidia-smi: not told
                 self.assertIsNone(runner.gpu_used_gib())
                 self.assertIsNone(runner.misfit("cuda", 61.0))
-        with mock.patch.object(runner, "gpus_in_use", lambda group, nproc=None: {0: 40.0} if group == "cuda" else {}):
+        with mock.patch.object(runner, "gpus_in_use", lambda group, nproc=None, env=None: {0: 40.0} if group == "cuda" else {}):
             _, out = self.run_bench(gpus=1, repeats=1, tests="streamer_cuda")
         self.assertEqual(out["environment"]["gpus_in_use"], {"0": 40.0})
         with open(os.path.splitext(self.out)[0] + ".md") as f:
@@ -520,6 +575,180 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(markdown._page_cache([out]), "cold before every run")
         out["model"]["path"] = "s3://b/Qwen"  # nothing is evicted or checked for an S3 model
         self.assertIsNone(markdown._page_cache([out]))
+
+    def test_a_page_cache_this_user_cannot_see_is_not_a_warning(self):
+        with mock.patch.object(runner, "evict", return_value=None):
+            _, out = self.run_bench(tests="streamer_cpu", repeats=1)
+        run = out["results"][0]["runs"][0]
+        self.assertEqual((run.get("warnings"), run["page_cache_checked"]), (None, False))
+        self.assertEqual(markdown._page_cache([out]), "evicted, not verified")
+        cold = {"model": {"path": "/m"}, "results": [{"runs": [{}]}]}
+        self.assertEqual(markdown._page_cache([out, cold]), "not verified before 1 run")
+        dirty = {"model": {"path": "/m"}, "results": [{"runs": [{"warnings": ["1.0 GiB still in the page cache before the run"]}]}]}
+        self.assertEqual(markdown._page_cache([out, dirty]), "not fully evicted before 1 run; not verified before 1 run")
+        from benchmark import files
+        with (mock.patch.object(files.os, "geteuid", return_value=1000),
+              mock.patch.object(files.os, "access", return_value=False),
+              mock.patch.object(files, "resident", return_value=1 << 30)):
+            self.assertIsNone(files.evict([os.path.join(self.dir.name, "m.safetensors")]))
+
+    def test_work_after_the_clock_is_a_warning(self):
+        self.assertEqual(runner.after_the_clock([{"gib": 40.0, "quiet_read_gib": 0.01, "threads_left": ["idle"]}]), [])
+        self.assertEqual(runner.after_the_clock([{"gib": 40.0, "quiet_read_gib": 3.0, "rank": 0, "threads_left": ["filler"],
+                                                  "threads_busy": ["filler"]}]),
+                         ["3.0 GiB read from disk in the 1 s after the clock stopped",
+                          "rank 0: threads the load started were still working after the clock stopped: filler"])
+
+    @unittest.skipUnless(os.path.isdir("/proc/self/task"), "needs Linux")
+    def test_a_thread_left_behind_by_the_load_is_seen_and_its_work_counted(self):
+        import threading
+        from benchmark import worker
+        before = set(os.listdir("/proc/self/task"))
+        go, stop = threading.Event(), threading.Event()
+
+        def filler():
+            go.wait()
+            end = time.thread_time() + 0.3
+            while time.thread_time() < end and not stop.is_set():
+                pass
+        t = threading.Thread(target=filler)
+        t.start()
+        try:
+            read, left, cpu0 = worker.quiet(before, None, 0.05)
+            self.assertEqual((read, len(left), worker.busy(left, cpu0)), (None, 1, []))  # alive, idle
+            go.set()
+            t.join()
+            self.assertEqual(len(worker.busy(left, cpu0)), 1)  # ended after the clock: it was still working for the load
+        finally:
+            go.set()
+            stop.set()
+            t.join()
+        # a thread that exits during the quiet window itself is still seen
+        started, release = threading.Event(), threading.Event()
+
+        def short_lived():
+            started.set()
+            release.wait()
+
+        def exit_during_quiet(_wait_s):
+            release.set()
+            t2.join()
+
+        t2 = threading.Thread(target=short_lived)
+        t2.start()
+        try:
+            started.wait()
+            with mock.patch.object(worker.time, "sleep", side_effect=exit_during_quiet):
+                _, left2, cpu2 = worker.quiet(before, None, 0.1)
+            self.assertEqual((len(left2), len(worker.busy(left2, cpu2))), (1, 1))
+        finally:
+            release.set()
+            t2.join()
+
+    def test_a_machine_left_unclean_by_a_run_or_busy_before_it_is_a_warning(self):
+        clean = {"gpus_in_use": {}, "gpu_processes": 0, "shm": 0, "locked": 0, "processes": {1: "init"}}
+        self.assertEqual(runner.machine_warnings(clean, clean), [])
+        busy = dict(clean, gpus_in_use={3: 40.0}, gpu_processes=1)
+        self.assertEqual(runner.machine_warnings(busy, busy), ["GPUs in use before the run: GPU 3 (40.0 GiB)",
+                                                               "1 processes on the GPUs before the run"])
+        left = dict(clean, gpus_in_use={0: 2.0}, gpu_processes=1, shm=1 << 30, locked=1 << 30,
+                    processes={1: "init", 77: "daemon"})
+        self.assertEqual(runner.machine_warnings(clean, left), [
+            "GPU memory still in use after the run: GPU 0 (2.0 GiB)", "1 processes still on the GPUs after the run",
+            "1.00 GiB more /dev/shm in use after the run than before it",
+            "1.00 GiB more locked memory in use after the run than before it", "processes left by the run: daemon (77)"])
+        states = iter([left, clean])
+        with (mock.patch.object(runner, "machine_state", lambda group, nproc=None, env=None: next(states)),
+              mock.patch.object(runner.time, "sleep")):
+            self.assertEqual(runner.settled("dist", 2, clean, wait_s=60), clean)  # given time to go
+        with (mock.patch.object(runner, "machine_state", return_value=busy),
+              mock.patch.object(runner.time, "sleep") as sleep):
+            self.assertEqual(runner.settled("dist", 2, busy, wait_s=60), busy)  # pre-existing load: do not wait
+            sleep.assert_not_called()
+        states = iter([clean] + [left] * 9)
+        with (mock.patch.object(runner, "machine_state", lambda group, nproc=None, env=None: next(states)),
+              mock.patch.object(runner, "LEFT_WAIT_S", 0)):
+            _, out = self.run_bench(tests="streamer_cpu", repeats=1)
+        self.assertIn("processes left by the run: daemon (77)", out["results"][0]["runs"][0]["warnings"])
+
+    def test_gpu_processes_is_scoped_to_the_tests_gpus_and_skipped_for_cpu(self):
+        fake = mock.Mock(returncode=0, stdout="101\n202\n")
+        with mock.patch.object(runner.subprocess, "run", return_value=fake) as run:
+            self.assertEqual(runner.gpu_processes("cpu"), 0)
+            run.assert_not_called()
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+                self.assertEqual(runner.gpu_processes("cuda"), 2)
+                self.assertEqual(run.call_args[0][0][:3], ["nvidia-smi", "-i", "0"])
+            with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "2,3,5"}):
+                self.assertEqual(runner.gpu_processes("dist", 2), 2)
+                self.assertEqual(run.call_args[0][0][:3], ["nvidia-smi", "-i", "2,3"])
+            run.reset_mock()
+            with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}):
+                self.assertEqual(runner.gpu_processes("cuda"), 0)
+                run.assert_not_called()
+
+    def test_machine_checks_use_child_env_gpu_visibility(self):
+        child_env = {"CUDA_VISIBLE_DEVICES": "2"}
+        with (mock.patch.dict(os.environ, {}, clear=False),
+              mock.patch.object(runner, "gpu_memory_gib", return_value=[80.0, 80.0, 80.0])):
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            with mock.patch.object(runner.subprocess, "run",
+                                   return_value=mock.Mock(returncode=0, stdout="4\n4\n40960\n")) as run:
+                self.assertEqual(runner.gpus_in_use("cuda", env=child_env), {0: 40.0})
+                self.assertEqual(runner.gpus_in_use("cpu", env=child_env), {})
+                self.assertEqual(run.call_count, 1)  # CPU test did not query nvidia-smi
+            with mock.patch.object(runner.subprocess, "run",
+                                   return_value=mock.Mock(returncode=0, stdout="101\n")) as run:
+                self.assertEqual(runner.gpu_processes("cuda", env=child_env), 1)
+                self.assertEqual(run.call_args[0][0][:3], ["nvidia-smi", "-i", "2"])
+                run.reset_mock()
+                self.assertEqual(runner.gpu_processes("cpu", env=child_env), 0)
+                run.assert_not_called()
+
+    def test_failed_runs_retain_page_cache_state_and_warnings(self):
+        with mock.patch.object(runner, "evict", return_value=None):
+            code, out = self.run_bench(launch=lambda cmd: ("", "boom", "timed out after 3600 s"),
+                                       tests="streamer_cpu", repeats=1)
+        self.assertEqual(code, 1)
+        self.assertIs(out["results"][0]["runs"][0]["page_cache_checked"], False)
+        self.assertEqual(markdown._page_cache([out]), "evicted, not verified")
+        with mock.patch.object(runner, "evict", return_value=2 << 30):
+            code, out = self.run_bench(launch=lambda cmd: ('RESULT {"startup_s": 1, "gib": 1, "tensors": 1, '
+                                                           '"pkg": null, "errors": []}', "", None),
+                                       gpus=1, repeats=1, vllm=True, tests="vllm_streamer")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["results"][0]["runs"][0]["warnings"], ["2.0 GiB still in the page cache before the run"])
+        self.assertEqual(markdown._page_cache([out]), "not fully evicted before 1 run")
+
+    def test_a_local_build_of_anything_but_the_streamer_is_a_warning(self):
+        self.assertEqual(runner.local_builds({"runai-model-streamer": "local build", "torch": "2.9.0"}), [])
+        self.assertEqual(runner.local_builds({"safetensors": "local build", "torch": "2.9.0"}),
+                         ["safetensors is a local build, not the installed safetensors"])
+
+    def test_strict_makes_a_warning_fail_the_run(self):
+        with mock.patch.object(runner, "evict", return_value=2 << 30):
+            code, out = self.run_bench(tests="streamer_cpu", repeats=1)
+            self.assertEqual((code, out["results"][0]["ok"]), (0, True))
+            code, out = self.run_bench(tests="streamer_cpu", repeats=1, strict=True)
+        self.assertEqual((code, out["results"][0]["ok"]), (1, False))
+        self.assertEqual(out["results"][0]["runs"][0]["errors"], ["--strict: 2.0 GiB still in the page cache before the run"])
+
+    def test_vllm_checks_local_builds_and_honors_strict(self):
+        def vllm_local(cmd):
+            o, e, k = child_output(cmd)
+            lines = o.splitlines()
+            rec = json.loads(lines[-1][7:])
+            rec["versions"] = {"runai-model-streamer": "local build", "vllm": "local build", "torch": "2.9.0"}
+            lines[-1] = "RESULT " + json.dumps(rec)
+            return "\n".join(lines), e, k
+        code, out = self.run_bench(launch=vllm_local, gpus=1, repeats=1, vllm=True, tests="vllm_streamer")
+        self.assertEqual((code, out["results"][0]["ok"]), (0, True))
+        self.assertEqual(out["results"][0]["runs"][0]["warnings"], ["vllm is a local build, not the installed vllm"])
+        self.assertNotIn("errors", out["results"][0]["runs"][0])
+        code, out = self.run_bench(launch=vllm_local, gpus=1, repeats=1, vllm=True, tests="vllm_streamer", strict=True)
+        self.assertEqual((code, out["results"][0]["ok"]), (1, False))
+        self.assertEqual(out["results"][0]["runs"][0]["errors"], ["--strict: vllm is a local build, not the installed vllm"])
 
     def test_test_selection_errors(self):
         self.assertIn("needs --nproc", self.run_bench(tests=DIST)[0])

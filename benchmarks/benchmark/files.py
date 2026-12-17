@@ -58,6 +58,35 @@ def read_header(path):
     return header
 
 
+def disk_stats(path):
+    """The /sys stat files whose read counters cover the block device that holds path: the device itself,
+    or the member devices of a RAID (md) or device-mapper device that keeps no counters of its own. None
+    where that cannot be told, as for a network filesystem or without /sys."""
+    try:
+        dev = os.stat(path).st_dev
+        base = os.path.realpath(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
+        own = [os.path.join(base, "stat")]
+        if not os.path.exists(own[0]):
+            return None
+        slaves = os.path.join(base, "slaves")
+        members = [os.path.join(slaves, m, "stat") for m in sorted(os.listdir(slaves))] if os.path.isdir(slaves) else []
+        return members if members and not disk_read(own) else own
+    except (OSError, ValueError):
+        return None
+
+
+def disk_read(stats):
+    """Bytes read so far from the devices of disk_stats (sectors read, the third field, are 512 bytes),
+    by anyone on the machine; None without stats."""
+    if not stats:
+        return None
+    total = 0
+    for s in stats:
+        with open(s) as f:
+            total += int(f.read().split()[2]) * 512
+    return total
+
+
 def resident(paths):
     """Bytes of the files that are in the page cache, from mincore."""
     import ctypes
@@ -84,11 +113,14 @@ def resident(paths):
 
 
 def evict(paths):
-    """Drop the files from the page cache. Returns the bytes still resident afterwards."""
+    """Drop the files from the page cache. Returns the bytes still resident afterwards, or None where this
+    user cannot tell: Linux answers mincore on a file only to a user who may write it (or root), and shows
+    every page as resident to anyone else. posix_fadvise drops the pages for any reader."""
+    visible = os.geteuid() == 0 or all(os.access(p, os.W_OK) for p in paths)
     for p in paths:
         fd = os.open(p, os.O_RDONLY)
         try:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(fd)
-    return resident(paths)
+    return resident(paths) if visible else None
