@@ -31,6 +31,7 @@ struct CacheProviderConfig
 {
     std::string lib_path;  // Path to the cache provider .so (empty = not configured)
     CacheMode mode = CacheMode::Auto;
+    size_t chunk_bytesize = 0;  // Optional storage chunk size to export as SI_streamingChunkSize (0 = unset)
 };
 
 /**
@@ -77,7 +78,7 @@ public:
      *
      * @throws common::Exception if mode=Required and library cannot be loaded.
      */
-    static std::shared_ptr<AzCacheProviderLoader> from_env();
+    static std::shared_ptr<AzCacheProviderLoader> from_env(size_t chunk_bytesize = 0);
 
     /**
      * Create a loader with explicit configuration (for testing).
@@ -114,6 +115,7 @@ private:
 
     static std::weak_ptr<CacheLibHandle> s_shared_handle;
     static std::mutex s_handle_mutex;
+    static size_t s_exported_chunk_bytesize;
 };
 
 } // namespace runai::llm::streamer::impl::azure
