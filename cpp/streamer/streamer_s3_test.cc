@@ -1151,6 +1151,55 @@ TEST_F(StreamerTest, ListFiles_On_Another_Plugin_Is_Refused)
     runai_file_streamer_end(streamer);
 }
 
+// A submission picks the streamer's plugin even when that plugin fails to load: a listing of another service is
+// refused, and the retry still reaches the plugin the submission chose.
+TEST_F(StreamerTest, Failed_Load_Keeps_The_Streamer_On_Its_Plugin)
+{
+    utils::Dylib s3_dylib("libstreamers3.so");
+    utils::Dylib gcs_dylib("libstreamergcs.so");
+    auto set_files = s3_dylib.dlsym<void(*)(const char**, const size_t*, unsigned)>("runai_mock_s3_set_files");
+    std::vector<const char*> listed_paths = {"s3://bucket/x/f.bin"};
+    const std::vector<size_t> listed_sizes = {1};
+    set_files(listed_paths.data(), listed_sizes.data(), listed_paths.size());
+
+    auto force_open = gcs_dylib.dlsym<void(*)(int)>("runai_mock_s3_set_open_backend_response");
+    force_open(static_cast<int>(common::ResponseCode::FileAccessError));
+
+    std::vector<std::string> gcs_paths(num_files);
+    std::vector<const char *> gcs_names(num_files);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        gcs_paths[i] = "gs://" + s3_paths[i].substr(std::string("s3://").size());
+        gcs_names[i] = gcs_paths[i].c_str();
+    }
+    std::vector<unsigned char> gcs_dst(dst.size());
+    std::vector<void *> gcs_dsts(num_files);
+    gcs_dsts[0] = gcs_dst.data();
+
+    void * streamer = nullptr;
+    ASSERT_EQ(runai_file_streamer_start(&streamer), static_cast<int>(common::ResponseCode::Success));
+
+    // the plugin cannot be opened: the submission locks the pool to GCS and fails in the worker
+    EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    unsigned file_index = 0;
+    unsigned r = 0;
+    EXPECT_NE(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::Success));
+
+    // the streamer still belongs to GCS
+    ListFilesResult result;
+    EXPECT_EQ(runai_file_streamer_list_files(streamer, "s3://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
+              static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
+
+    // once the plugin opens, the same streamer reads from GCS
+    force_open(-1);
+    EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    runai_file_streamer_end(streamer);
+
+    gcs_dylib.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+}
+
 TEST_F(StreamerTest, ListFiles_S3_ErrorPropagates)
 {
     utils::Dylib dylib("libstreamers3.so");

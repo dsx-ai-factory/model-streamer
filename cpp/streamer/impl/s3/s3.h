@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "common/s3_wrapper/s3_wrapper.h"
@@ -25,9 +26,9 @@ struct BackendSlot
     // plugin than the stored context (UnsupportedBackendMix), or after close() (FinishedError).
     std::shared_ptr<common::s3::BackendContext> get_or_create(const std::shared_ptr<common::s3::StorageUri> & uri);
 
-    // False when a context exists for another plugin than uri's. Lets a submission be refused before the pool
-    // commits to its plugin.
-    bool accepts(const std::shared_ptr<common::s3::StorageUri> & uri) const;
+    // Records the plugin this streamer uses, without loading it. Returns UnsupportedBackendMix when another plugin
+    // is already recorded. The record stays when a later load fails, so a retry loads the same plugin.
+    common::ResponseCode bind(const common::s3::ObjectPluginType & type);
 
     // The context, or null when there is none.
     std::shared_ptr<common::s3::BackendContext> get() const;
@@ -40,8 +41,11 @@ struct BackendSlot
 
  private:
     mutable std::mutex _mutex;
+    std::optional<common::s3::ObjectPluginType> _type;
     std::shared_ptr<common::s3::BackendContext> _context;
     bool _closed = false;
+
+    common::ResponseCode bind_locked(const common::s3::ObjectPluginType & type);
 };
 
 // Releases the streamer's clients and backend context when destroyed.

@@ -76,22 +76,35 @@ std::shared_ptr<common::s3::BackendContext> BackendSlot::get_or_create(const std
     }
 
     const auto type = common::s3::BackendContext::get_libstreamers_plugin_type(uri);
+    if (const auto ret = bind_locked(type); ret != common::ResponseCode::Success)
+    {
+        throw common::Exception(ret);
+    }
     if (_context == nullptr)
     {
         _context = common::s3::BackendContext::make(type);
     }
-    else if (!(_context->type() == type))
-    {
-        LOG(ERROR) << "Streamer is bound to " << _context->type().name() << ", cannot read from " << type.name();
-        throw common::Exception(common::ResponseCode::UnsupportedBackendMix);
-    }
     return _context;
 }
 
-bool BackendSlot::accepts(const std::shared_ptr<common::s3::StorageUri> & uri) const
+common::ResponseCode BackendSlot::bind(const common::s3::ObjectPluginType & type)
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
-    return _context == nullptr || _context->type() == common::s3::BackendContext::get_libstreamers_plugin_type(uri);
+    return bind_locked(type);
+}
+
+common::ResponseCode BackendSlot::bind_locked(const common::s3::ObjectPluginType & type)
+{
+    if (!_type.has_value())
+    {
+        _type = type;
+    }
+    else if (!(_type.value() == type))
+    {
+        LOG(ERROR) << "Streamer is bound to " << _type->name() << ", cannot use " << type.name();
+        return common::ResponseCode::UnsupportedBackendMix;
+    }
+    return common::ResponseCode::Success;
 }
 
 void BackendSlot::close()
@@ -112,6 +125,7 @@ void BackendSlot::reset()
     {
         const auto guard = std::unique_lock<std::mutex>(_mutex);
         context = std::move(_context);
+        _type.reset();
     }
     // closes the backend here, outside the lock
 }

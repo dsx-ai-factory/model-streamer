@@ -663,6 +663,7 @@ common::ResponseCode Streamer::lock_object_plugin(const std::vector<FileRanges> 
     // happens to land - InvalidParameterError out of Workload::add_batch when both kinds share a
     // workload, silently accepted with the wrong block size when they do not.
     std::optional<BackendPools::Plugin> submission_plugin;
+    std::optional<common::s3::ObjectPluginType> submission_type;
     bool has_filesystem = false;
     for (const auto & file : request)
     {
@@ -692,13 +693,8 @@ common::ResponseCode Streamer::lock_object_plugin(const std::vector<FileRanges> 
             LOG(ERROR) << "Submission mixes object storage plugins; rejecting";
             return common::ResponseCode::UnsupportedBackendMix;
         }
-        // A listing may have bound the streamer's backend to another plugin; refuse before the pool locks.
-        if (!_backend_slot->accepts(uri))
-        {
-            LOG(ERROR) << "Streamer is already bound to another object storage plugin; rejecting";
-            return common::ResponseCode::UnsupportedBackendMix;
-        }
         submission_plugin = plugin;
+        submission_type = common::s3::BackendContext::get_libstreamers_plugin_type(uri);
     }
 
     if (!submission_plugin.has_value())
@@ -710,6 +706,13 @@ common::ResponseCode Streamer::lock_object_plugin(const std::vector<FileRanges> 
     {
         LOG(ERROR) << "Submission mixes filesystem and object storage paths; rejecting";
         return common::ResponseCode::UnsupportedBackendMix;
+    }
+
+    // The slot decides the plugin first, so a listing, a failed load or a concurrent submission cannot leave the
+    // slot and the pool on different plugins; the pool is locked only for a plugin the slot holds.
+    if (const auto ret = _backend_slot->bind(submission_type.value()); ret != common::ResponseCode::Success)
+    {
+        return ret;
     }
 
     // Lock the object-storage pool to this plugin (first submission) or verify it matches; the lock lives in
