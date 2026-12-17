@@ -142,6 +142,22 @@ With a device destination and **without** distributed streaming, `owned` has no 
 
 Distributed streaming is different. There the tensor is a view into a staging buffer that the next broadcast overwrites, and `owned=True` is what turns it into a copy of its own. So on that path `owned=False` really does hand back borrowed memory.
 
+#### Loading into a state_dict
+
+Because yielded tensors are owned by default, they can go straight into a `state_dict`, renamed on the way if the checkpoint names differ from the module's:
+
+```python
+state_dict = {}
+with SafetensorsStreamer() as streamer:
+    streamer.stream_file(file_path)
+    for name, tensor in streamer.get_tensors():
+        state_dict[map_key(name)] = tensor.to(device)
+
+model.load_state_dict(state_dict)
+```
+
+[`examples/stream_safetensors_to_state_dict.py`](../../examples/stream_safetensors_to_state_dict.py) runs this on CPU end to end: it writes a small checkpoint, streams it into a dict with a key rename, loads it into a module, and checks every tensor against `safetensors.torch.load_file`. With `owned=False` a tensor kept on the CPU is a view into a buffer the streamer reuses, so it would need a `clone()` before going into the dict.
+
 #### Distributed streaming
 
 ##### Use case and motivation
