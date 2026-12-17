@@ -1,5 +1,10 @@
 ## Environment Variables
 
+A value that does not parse, such as `RUNAI_STREAMER_CONCURRENCY=abc` or `true` for a boolean, makes
+`runai_file_streamer_start` return `RUNAI_FILE_STREAMER_RESPONSE_INVALID_PARAMETER_ERROR`, and the
+streamer log gets an error naming the variable and its value. Set `RUNAI_STREAMER_LOG_TO_STDERR=1`
+to see it.
+
 ### RUNAI_STREAMER_CONCURRENCY
 
 Controls the level of concurrency reading tensors into the CPU buffer.

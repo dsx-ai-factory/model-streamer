@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -38,13 +39,50 @@ unsigned long parse_unsigned(const std::string & variable, const std::string & s
         throw std::invalid_argument(variable + "=" + s + " is negative, and must be a count");
     }
 
-    std::string::size_type idx;
-    const unsigned long value = std::stoul(s, /* out */ &idx);
+    std::string::size_type idx = 0;
+    unsigned long value = 0;
 
-    ASSERT(idx == s.size()) << "Failed parsing string '" << s << "' as an integer";
+    try
+    {
+        value = std::stoul(s, /* out */ &idx);
+    }
+    catch (const std::logic_error &)
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not an integer");
+    }
+
+    if (idx != s.size())
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not an integer");
+    }
 
     return value;
 }
+
+// `expected` completes the message "<variable>=<value> is not ...".
+int parse_int(const std::string & variable, const std::string & s, const char * expected = "an integer")
+{
+    std::string::size_type idx = 0;
+    int value = 0;
+
+    try
+    {
+        value = std::stoi(s, /* out */ &idx);
+    }
+    catch (const std::logic_error &)
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not " + expected);
+    }
+
+    if (idx != s.size())
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not " + expected);
+    }
+
+    return value;
+}
+
+constexpr auto boolean = "a boolean (1 or 0)";
 
 } // namespace
 
@@ -71,10 +109,7 @@ bool try_getenv<int>(const std::string & variable, /* out */ int & i)
         return false;
     }
 
-    std::string::size_type idx;
-    i = std::stoi(s, /* out */ &idx);
-
-    ASSERT(idx == s.size()) << "Failed parsing string '" << s << "' as an integer";
+    i = parse_int(variable, s);
 
     return true;
 }
@@ -96,13 +131,13 @@ bool try_getenv<unsigned long>(const std::string & variable, /* out */ unsigned 
 template <>
 bool try_getenv<bool>(const std::string & variable, /* out */ bool & b)
 {
-    int i;
-    if (!try_getenv<int>(variable, /* out */ i))
+    std::string s;
+    if (!try_getenv<std::string>(variable, /* out */ s))
     {
         return false;
     }
 
-    /* out */ b = static_cast<bool>(i);
+    /* out */ b = static_cast<bool>(parse_int(variable, s, boolean));
     return true;
 }
 
@@ -129,13 +164,7 @@ std::string getenv<std::string>(const std::string & variable)
 template <>
 int getenv<int>(const std::string & variable)
 {
-    std::string::size_type idx;
-    const auto s = getenv<std::string>(variable);
-    int i = std::stoi(s, /* out */ &idx);
-
-    ASSERT(idx == s.size()) << "Failed parsing string '" << s << "' as an integer";
-
-    return i;
+    return parse_int(variable, getenv<std::string>(variable));
 }
 
 template <>
@@ -147,7 +176,7 @@ unsigned long getenv<unsigned long>(const std::string & variable)
 template <>
 bool getenv<bool>(const std::string & variable)
 {
-    return static_cast<bool>(getenv<int>(variable));
+    return static_cast<bool>(parse_int(variable, getenv<std::string>(variable), boolean));
 }
 
 template <>
@@ -160,12 +189,7 @@ int getenv<int>(const std::string & variable, int def)
         return def;
     }
 
-    std::string::size_type idx;
-    int i = std::stoi(raw, /* out */ &idx);
-
-    ASSERT(idx == raw.size()) << "Failed parsing string '" << raw << "' as an integer";
-
-    return i;
+    return parse_int(variable, raw);
 }
 
 template <>
@@ -184,7 +208,9 @@ unsigned long getenv<unsigned long>(const std::string & variable, unsigned long 
 template <>
 bool getenv<bool>(const std::string & variable, bool def)
 {
-    return static_cast<bool>(getenv<int>(variable, static_cast<int>(def)));
+    bool b = def;
+    try_getenv<bool>(variable, /* out */ b);
+    return b;
 }
 
 template <>

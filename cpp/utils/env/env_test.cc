@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -9,6 +10,10 @@
 #include <gtest/gtest.h>
 
 #include <climits>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "utils/temp/env/env.h"
 #include "utils/random/random.h"
@@ -239,6 +244,71 @@ TEST(Getenv_Bool, NotBool)
     for (auto def : { true, false })
     {
         EXPECT_THROW(getenv<bool>(env.name, def), std::exception);
+    }
+}
+
+// A value that does not parse throws an exception whose message names the variable and the value,
+// so runai_file_streamer_start can log which setting it rejected.
+TEST(Getenv, Parse_Errors_Name_The_Variable)
+{
+    const std::string name = "RUNAI_STREAMER_TEST_" + random::string();
+
+    const auto message = [&](const auto & read)
+    {
+        try
+        {
+            read();
+        }
+        catch (const std::exception & e)
+        {
+            return std::string(e.what());
+        }
+        ADD_FAILURE() << "no exception";
+        return std::string();
+    };
+
+    for (const std::string value : { "abc", "12abc", "", "99999999999999999999999" })
+    {
+        temp::Env env(name, value);
+        const auto expected = name + "=" + value + " is not";
+
+        EXPECT_NE(message([&] { getenv<int>(name); }).find(expected), std::string::npos) << value;
+        EXPECT_NE(message([&] { getenv<int>(name, 1); }).find(expected), std::string::npos) << value;
+        EXPECT_NE(message([&] { getenv<unsigned long>(name); }).find(expected), std::string::npos) << value;
+        EXPECT_NE(message([&] { getenv<unsigned long>(name, 1UL); }).find(expected), std::string::npos) << value;
+        EXPECT_NE(message([&] { getenv<bool>(name, true); }).find(expected), std::string::npos) << value;
+
+        int i = 0;
+        EXPECT_NE(message([&] { try_getenv<int>(name, i); }).find(expected), std::string::npos) << value;
+        unsigned long ul = 0;
+        EXPECT_NE(message([&] { try_getenv<unsigned long>(name, ul); }).find(expected), std::string::npos) << value;
+    }
+}
+
+// Booleans are 1 or 0, as the documentation says; "true" is rejected with a message that says so.
+TEST(Getenv_Bool, Words_Are_Rejected_With_The_Accepted_Values)
+{
+    const std::string name = "RUNAI_STREAMER_TEST_" + random::string();
+
+    for (const std::string value : { "true", "false", "yes" })
+    {
+        temp::Env env(name, value);
+
+        for (const auto & read : std::vector<std::function<void()>>{
+                 [&] { getenv<bool>(name); },
+                 [&] { getenv<bool>(name, false); },
+                 [&] { bool b; try_getenv<bool>(name, b); } })
+        {
+            try
+            {
+                read();
+                ADD_FAILURE() << value << " was accepted";
+            }
+            catch (const std::invalid_argument & e)
+            {
+                EXPECT_EQ(std::string(e.what()), name + "=" + value + " is not a boolean (1 or 0)");
+            }
+        }
     }
 }
 
