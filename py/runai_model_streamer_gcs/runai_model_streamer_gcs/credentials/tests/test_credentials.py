@@ -52,7 +52,7 @@ class TestGCSCredentials(unittest.TestCase):
         self.assertEqual(GCSCredentials(CredentialType.SERVICE_ACCOUNT_JSON, "/sa.json").serialized_credentials(),
                          {GCS_CREDENTIAL_TYPE: "SERVICE_ACCOUNT_JSON", GCS_SA_KEY_PATH: "/sa.json"})
         self.assertEqual(GCSCredentials(CredentialType.DEFAULT_CREDENTIALS).serialized_credentials(),
-                         {GCS_CREDENTIAL_TYPE: "DEFAULT_CREDENTIALS", GCS_SA_KEY_PATH: None})
+                         {GCS_CREDENTIAL_TYPE: "DEFAULT_CREDENTIALS"})
 
     def test_key_file_requires_service_account_type(self):
         with self.assertRaises(AssertionError):

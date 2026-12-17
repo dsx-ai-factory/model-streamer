@@ -35,10 +35,10 @@ class GCSCredentials:
         self.sa_key_path = sa_key_file
 
     def serialized_credentials(self) -> Dict[str, str]:
-        return {
-            GCS_CREDENTIAL_TYPE: self.credential_type.name,
-            GCS_SA_KEY_PATH: self.sa_key_path,
-        }
+        serialized = {GCS_CREDENTIAL_TYPE: self.credential_type.name}
+        if self.sa_key_path:
+            serialized[GCS_SA_KEY_PATH] = self.sa_key_path
+        return serialized
 
     def gcp_credentials(self) -> google.auth.credentials.Credentials:
         credentials = None
