@@ -90,7 +90,7 @@ class CheatTest(unittest.TestCase):
             names = sorted(self.expected)
             return [e for r in range(WORLD) for e in self.errors(owner_only(r), self.worker.share(names, r, WORLD, salt))]
         self.assertEqual(ranks_errors(""), [])  # the fixed rule let it through
-        self.assertNotEqual(ranks_errors(os.urandom(8).hex()), [])  # a salt drawn for the run does not
+        self.assertNotEqual(ranks_errors("0000000000000000"), [])  # a salt drawn for the run does not
 
 
 if __name__ == "__main__":

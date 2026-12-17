@@ -49,10 +49,21 @@ def gpu_used_gib():
     return used if used and len(used) == gpu_count() else None
 
 
-def gpu_processes():
-    """How many processes nvidia-smi lists on the GPUs, or None where it cannot tell."""
+def gpu_processes(group, nproc=None):
+    """How many processes nvidia-smi lists on the GPUs this group loads to, or None where it cannot tell."""
+    gpus = gpus_of(group, nproc)
+    if not gpus:
+        return 0
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is not None:  # nvidia-smi lists every GPU, the tests see only these
+        phys = [x.strip() for x in visible.split(",") if x.strip()]
+        ids = [phys[i] for i in gpus if i < len(phys)]
+    else:
+        ids = [str(i) for i in gpus]
+    if not ids:
+        return 0
     try:
-        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
+        out = subprocess.run(["nvidia-smi", "-i", ",".join(ids), "--query-compute-apps=pid", "--format=csv,noheader"],
                              capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -85,19 +96,15 @@ def machine_state(group, nproc=None):
         shm = shutil.disk_usage("/dev/shm").used
     except OSError:
         shm = None
-    return {"gpus_in_use": gpus_in_use(group, nproc), "gpu_processes": gpu_processes(), "shm": shm,
+    return {"gpus_in_use": gpus_in_use(group, nproc), "gpu_processes": gpu_processes(group, nproc), "shm": shm,
             "locked": locked, "processes": own_processes()}
 
 
-def machine_warnings(before, after):
-    """Warnings for a machine that was not idle before a run, or that the run did not leave as it found it."""
-    out = []
-    if before["gpus_in_use"]:
-        out.append("GPUs in use before the run: " + ", ".join(f"GPU {i} ({gib} GiB)" for i, gib in sorted(before["gpus_in_use"].items())))
-    if before["gpu_processes"]:
-        out.append(f"{before['gpu_processes']} processes on the GPUs before the run")
+def leftover_warnings(before, after):
+    """Warnings for state the run left on the machine that was not there before it."""
     if after is None:
-        return out
+        return []
+    out = []
     if after["gpus_in_use"] and not before["gpus_in_use"]:
         out.append("GPU memory still in use after the run: " + ", ".join(f"GPU {i} ({gib} GiB)" for i, gib in sorted(after["gpus_in_use"].items())))
     if after["gpu_processes"] and not before["gpu_processes"]:
@@ -111,12 +118,22 @@ def machine_warnings(before, after):
     return out
 
 
+def machine_warnings(before, after):
+    """Warnings for a machine that was not idle before a run, or that the run did not leave as it found it."""
+    out = []
+    if before["gpus_in_use"]:
+        out.append("GPUs in use before the run: " + ", ".join(f"GPU {i} ({gib} GiB)" for i, gib in sorted(before["gpus_in_use"].items())))
+    if before["gpu_processes"]:
+        out.append(f"{before['gpu_processes']} processes on the GPUs before the run")
+    return out + leftover_warnings(before, after)
+
+
 def settled(group, nproc, before, wait_s=None):
     """The machine's state after a run, given up to wait_s (LEFT_WAIT_S) for GPU memory and processes to go."""
     end = time.monotonic() + (LEFT_WAIT_S if wait_s is None else wait_s)
     while True:
         after = machine_state(group, nproc)
-        if not machine_warnings(before, after) or time.monotonic() > end:
+        if not leftover_warnings(before, after) or time.monotonic() > end:
             return after
         time.sleep(1)
 
@@ -402,7 +419,7 @@ def run_once(a, test, files, remote, env, tag, profile=None):
 
     raw = json.loads(line[7:])
     if is_vllm(test):
-        return vllm_record(a, test, raw, out, err, warnings, download_s)
+        return vllm_record(a, test, raw, out, err, warnings, download_s, cache_checked)
     ranks = raw if is_dist(test) else [raw]
     load_s = max(x["load_s"] for x in ranks)  # the slowest rank
     if download_s is not None:
@@ -460,7 +477,7 @@ def after_the_clock(ranks):
     return out
 
 
-def vllm_record(a, test, raw, out, err, warnings, download_s=None):
+def vllm_record(a, test, raw, out, err, warnings, download_s=None, cache_checked=None):
     """A vLLM run's record. Its load time is the weight loading step, which every rank times itself and
     prints: the slowest rank's counts, with the download before it for a loader that needed one. vLLM's
     own "Model loading took" line, which also covers building the model, is kept as model_load_s, with the GPU memory it reports. kv_cache_gib is the KV cache vLLM
@@ -474,6 +491,8 @@ def vllm_record(a, test, raw, out, err, warnings, download_s=None):
     r = {"load_s": load_s, "gibps": round(raw["gib"] / load_s, 2) if load_s else 0.0, "startup_s": raw["startup_s"]}
     if download_s is not None:
         r["download_s"] = round(download_s, 3)
+    if cache_checked is False:
+        r["page_cache_checked"] = False  # dropped, but this user cannot see whether it was
     if took:
         r["model_load_s"] = round(max(float(s) for _, s in took), 3)
         r["gpu_gib"] = round(sum(float(g) for g, _ in took), 2)
@@ -483,6 +502,9 @@ def vllm_record(a, test, raw, out, err, warnings, download_s=None):
                     out + err)[-ranks:]
     if kv:
         r["kv_cache_gib"] = round(min(float(a or b) for a, b in kv), 2)
+    warnings += local_builds(raw.get("versions", {}))
+    if getattr(a, "strict", False) and warnings:
+        r["errors"] = [f"--strict: {w}" for w in warnings]
     if warnings:
         r["warnings"] = warnings
     facts = {"gib": raw["gib"], "tensors": raw["tensors"], "pkg": raw["pkg"], "versions": raw.get("versions", {}),

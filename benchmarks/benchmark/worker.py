@@ -42,11 +42,13 @@ def thread_names(tids):
 def quiet(threads_before, stats, wait_s=QUIET_S):
     """What goes on in the wait_s after the clock stopped, when a loader that finished in time does nothing:
     (bytes read from the disk meanwhile, by anyone, or None without stats; {thread id: name} of the threads
-    started during the load that are still alive; the CPU time of every thread and the time, at the clock's stop)."""
+    started during the load that were still alive at the clock's stop or after wait_s; the CPU time of every
+    thread and the time, at the clock's stop)."""
     cpu0, read0, since = thread_cpu(), disk_read(stats), time.monotonic()
+    left = thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before)
     time.sleep(wait_s)
     read1 = disk_read(stats)
-    left = thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before)
+    left.update(thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before and t not in left))
     return None if read0 is None else read1 - read0, left, (cpu0, since)
 
 

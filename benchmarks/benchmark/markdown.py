@@ -170,15 +170,22 @@ def _runs(out):
 
 def _page_cache(outs):
     """The page cache before the runs from local disk: evicted and checked before each. The runs that
-    started with part of the model still in it are counted, over every results file: the page must not
-    call them cold. An S3 model has no such check and no entry: the streamer does not read files, and the
-    other loaders load what they have just downloaded."""
+    started with part of the model still in it, or where eviction could not be verified, are reported over
+    every results file: the page must not call them cold. An S3 model has no such check and no entry: the
+    streamer does not read files, and the other loaders load what they have just downloaded."""
     local = [out for out in outs if not _on_s3(out)]
     if not local:
         return None
-    left = sum(any("still in the page cache" in w for w in run.get("warnings", []))
-               for out in local for s in out["results"] for run in s["runs"])
-    return f'not fully evicted before {left} run{"s" if left > 1 else ""}' if left else "cold before every run"
+    runs = [run for out in local for s in out["results"] for run in s["runs"]]
+    left = sum(any("still in the page cache" in w for w in run.get("warnings", [])) for run in runs)
+    unchecked = sum(run.get("page_cache_checked") is False for run in runs)
+    parts = []
+    if left:
+        parts.append(f'not fully evicted before {left} run{"s" if left > 1 else ""}')
+    if unchecked:
+        parts.append(f'not verified before {unchecked} run{"s" if unchecked > 1 else ""}'
+                     if left or unchecked < len(runs) else "evicted, not verified")
+    return "; ".join(parts) if parts else "cold before every run"
 
 
 def _settings(outs):
