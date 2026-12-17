@@ -103,6 +103,17 @@ class TestFilesToTensorsMetadata(unittest.TestCase):
             )
             list(streamer.get_tensors())
 
+    def test_keys_follow_the_given_order_and_sorted_order_when_distributed(self):
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([self.file_b, self.file_a])
+            self.assertEqual(self.names(streamer), {0: ["w4", "w3"], 1: ["w0", "w1", "w2"]})
+            list(streamer.get_tensors())
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([self.file_b, self.file_a], is_distributed=True)
+            self.assertEqual(self.names(streamer), {0: ["w0", "w1", "w2"], 1: ["w4", "w3"]})
+            list(streamer.get_tensors())
+
     def test_each_stream_files_call_replaces_the_previous_values(self):
         with SafetensorsStreamer() as streamer:
             streamer.stream_files([self.file_a, self.file_b])
