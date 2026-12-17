@@ -259,7 +259,13 @@ common::backend_api::ResponseCode_t obj_manager_get_client(
         return common::ResponseCode::UnknownError;
     }
 
-    auto owner = __managers.at(manager).get();
+    const auto found_manager = __managers.find(manager);
+    if (found_manager == __managers.end())
+    {
+        LOG(ERROR) << "S3 mock manager handle " << manager << " is unknown";
+        return common::ResponseCode::UnknownError;
+    }
+    auto owner = found_manager->second.get();
     if (owner->stopped)
     {
         return common::ResponseCode::FinishedError;
@@ -428,7 +434,13 @@ common::backend_api::ResponseCode_t obj_wait_for_completions(common::backend_api
     MockManager * owner;
     {
         const auto guard = std::unique_lock<std::mutex>(__mutex);
-        owner = __client_managers.at(client_handle);
+        const auto found = __client_managers.find(client_handle);
+        if (found == __client_managers.end())
+        {
+            LOG(ERROR) << "Mock client " << client_handle << " is not registered";
+            return common::ResponseCode::UnknownError;
+        }
+        owner = found->second;
     }
     {
         auto gate = std::unique_lock<std::mutex>(__gate_mutex);

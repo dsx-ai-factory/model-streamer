@@ -330,6 +330,24 @@ TEST_F(PluginRegistryTest, FailedManagerCreationClosesBackend)
     EXPECT_NO_THROW(BackendContext::make(ObjectPluginType::ObjStorageS3));
 }
 
+TEST_F(PluginRegistryTest, UnknownMockManagerReturnsError)
+{
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    common::backend_api::ObjectClientConfig_t config{};
+    common::backend_api::ObjectClientHandle_t client = nullptr;
+    EXPECT_EQ(context->api().manager_get_client(nullptr, context->backend_handle(), &config, &client),
+              ResponseCode::UnknownError);
+}
+
+TEST_F(PluginRegistryTest, UnknownMockClientReturnsError)
+{
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    common::backend_api::ObjectCompletionEvent_t event{};
+    unsigned count = 0;
+    EXPECT_EQ(context->api().wait_for_completions(nullptr, &event, 1, &count,
+              common::backend_api::OBJECT_WAIT_MODE_NON_BLOCKING), ResponseCode::UnknownError);
+}
+
 TEST_F(PluginRegistryTest, RemovedPluginEntryPointsAreNotExported)
 {
     for (const char * symbol : {"obj_create_client", "obj_remove_client", "obj_cancel_all_reads", "obj_remove_all_clients"})
