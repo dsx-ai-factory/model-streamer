@@ -1,6 +1,7 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -838,13 +839,23 @@ std::vector<std::pair<std::string, size_t>> Streamer::list_files(
             }
         };
 
-        if (is_recursive)
+        // A path that is not a directory, or a directory that cannot be read at any depth, fails the
+        // whole listing: a partial list would load a model with files missing.
+        try
         {
-            for (const auto & e : fs::recursive_directory_iterator(root)) process(e);
+            if (is_recursive)
+            {
+                for (const auto & e : fs::recursive_directory_iterator(root)) process(e);
+            }
+            else
+            {
+                for (const auto & e : fs::directory_iterator(root)) process(e);
+            }
         }
-        else
+        catch (const fs::filesystem_error & e)
         {
-            for (const auto & e : fs::directory_iterator(root)) process(e);
+            LOG(ERROR) << "Failed listing files in '" << prefix << "': " << e.what();
+            throw common::Exception(common::ResponseCode::FileAccessError);
         }
     }
 

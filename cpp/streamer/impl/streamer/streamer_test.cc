@@ -1,6 +1,7 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -18,6 +19,7 @@
 
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstring>
@@ -1507,6 +1509,75 @@ TEST(ListFiles, FilesystemNonExistentPathThrows)
     {
         EXPECT_EQ(e.error(), common::ResponseCode::FileAccessError);
     }
+}
+
+// A regular file is not a directory to list; it fails as a missing path does, not as an unknown error.
+TEST(ListFiles, FilesystemFilePathThrowsFileAccessError)
+{
+    Streamer streamer;
+
+    utils::temp::Dir dir;
+    utils::temp::File file(dir.path, "model.safetensors", utils::random::buffer(10));
+
+    for (const bool recursive : { true, false })
+    {
+        try
+        {
+            streamer.list_files(file.path, recursive, {}, {});
+            ADD_FAILURE() << "expected an exception for a file path, recursive=" << recursive;
+        }
+        catch (const common::Exception & e)
+        {
+            EXPECT_EQ(e.error(), common::ResponseCode::FileAccessError) << "recursive=" << recursive;
+        }
+    }
+}
+
+// An unreadable directory fails the listing rather than being skipped. Root reads any directory, so
+// the test needs an unprivileged user.
+TEST(ListFiles, FilesystemUnreadableDirectoryThrowsFileAccessError)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root ignores directory permissions";
+    }
+
+    Streamer streamer;
+
+    utils::temp::Dir dir;
+    utils::temp::File root_file(dir.path, "root.bin", utils::random::buffer(10));
+    utils::temp::Dir sub(dir.path, "subdir");
+    utils::temp::File nested(sub.path, "nested.bin", utils::random::buffer(10));
+
+    ASSERT_EQ(::chmod(sub.path.c_str(), 0), 0);
+
+    struct Restore
+    {
+        ~Restore() { ::chmod(path.c_str(), 0755); }
+        const std::string & path;
+    } restore{ sub.path };
+
+    const std::vector<std::pair<std::string, bool>> cases = {
+        { dir.path, true },    // the unreadable directory is below the root
+        { sub.path, true },    // the root itself is unreadable
+        { sub.path, false },
+    };
+
+    for (const auto & [path, recursive] : cases)
+    {
+        try
+        {
+            streamer.list_files(path, recursive, {}, {});
+            ADD_FAILURE() << "expected an exception for " << path << ", recursive=" << recursive;
+        }
+        catch (const common::Exception & e)
+        {
+            EXPECT_EQ(e.error(), common::ResponseCode::FileAccessError) << path << ", recursive=" << recursive;
+        }
+    }
+
+    // Not recursive, the unreadable subdirectory is not entered.
+    EXPECT_TRUE(paths_of(streamer.list_files(dir.path, false, {}, {})).count(root_file.path));
 }
 
 TEST(ListFiles, FilesystemEmptyDirectory)
