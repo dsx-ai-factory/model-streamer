@@ -113,7 +113,7 @@ TEST_F(S3WrappertTest, Cleanup)
 
     S3ClientWrapper::shutdown();
     EXPECT_EQ(verify_mock(), 0);
-    EXPECT_EQ(is_shutdown(), false); // backend handle is closed when the process exits
+    EXPECT_TRUE(is_shutdown()); // The SDK library remains loaded; the backend context is closed.
 }
 
 TEST_F(S3WrappertTest, Endpoint_Exists)
@@ -221,7 +221,6 @@ TEST_F(S3WrappertTest, Shutdown_Policy)
     auto set_shutdown_policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
     set_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN);
 
-    // backends that earlier tests left open (their plugin closes on process exit) are not this test's
     const size_t open_before = opens() - closes();
 
     EXPECT_EQ(verify_mock(), 0);
@@ -298,6 +297,47 @@ TEST_F(PluginRegistryTest, TwoContextsShareOneLibrary)
     EXPECT_EQ(opens(s3) - opened, closes(s3) - closed);
 }
 
+TEST_F(PluginRegistryTest, WindowsAndCancellationBelongToEachContext)
+{
+    auto window = s3->dlsym<void(*)(size_t)>("runai_mock_s3_set_inflight_window");
+    const S3ClientWrapper::Params params(std::make_shared<StorageUri>("s3://bucket/path"), Credentials(), 1024, 1);
+    auto first = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    auto second = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    window(1024);
+    S3ClientWrapper first_client(first, params);
+    window(4096);
+    S3ClientWrapper second_client(second, params);
+    EXPECT_EQ(first_client.max_inflight_bytes(), 1024u);
+    EXPECT_EQ(second_client.max_inflight_bytes(), 4096u);
+
+    first->stop();
+    EXPECT_EQ(first_client.async_read(params, 1, Range(), nullptr), ResponseCode::FinishedError);
+    EXPECT_EQ(second_client.async_read(params, 2, Range(), nullptr), ResponseCode::Success);
+    window(static_cast<size_t>(-1));
+}
+
+TEST_F(PluginRegistryTest, FailedManagerCreationClosesBackend)
+{
+    auto fail = s3->dlsym<void(*)(int)>("runai_mock_s3_set_create_manager_response");
+    const auto opened = opens(s3);
+    const auto closed = closes(s3);
+    fail(static_cast<int>(ResponseCode::UnknownError));
+    EXPECT_THROW(BackendContext::make(ObjectPluginType::ObjStorageS3), Exception);
+    EXPECT_EQ(opens(s3), opened + 1);
+    EXPECT_EQ(closes(s3), closed + 1);
+    EXPECT_EQ(loaded(), 0);
+    fail(static_cast<int>(ResponseCode::Success));
+    EXPECT_NO_THROW(BackendContext::make(ObjectPluginType::ObjStorageS3));
+}
+
+TEST_F(PluginRegistryTest, RemovedPluginEntryPointsAreNotExported)
+{
+    for (const char * symbol : {"obj_create_client", "obj_remove_client", "obj_cancel_all_reads", "obj_remove_all_clients"})
+    {
+        EXPECT_THROW(s3->dlsym<void(*)()>(symbol), std::exception);
+    }
+}
+
 TEST_F(PluginRegistryTest, LibraryUnloadsWhenTheLastContextGoes)
 {
     auto first = BackendContext::make(ObjectPluginType::ObjStorageS3);
@@ -318,7 +358,7 @@ TEST_F(PluginRegistryTest, LibraryStaysLoadedUntilProcessExit)
         auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
     }
     EXPECT_EQ(loaded(), 1);
-    EXPECT_EQ(closes(s3), closed);   // the backend is not closed either
+    EXPECT_EQ(closes(s3), closed + 1);
 
     // a streamer that comes later reuses the loaded library
     auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);

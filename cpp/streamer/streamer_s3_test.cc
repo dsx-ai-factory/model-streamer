@@ -238,7 +238,7 @@ TEST_F(StreamerTest, Async_Read)
     EXPECT_EQ(verify_mock(), 0);
 }
 
-// End-to-end: credentials set via runai_file_streamer_set_credentials must reach the plugin's obj_create_client as the
+// End-to-end: credentials set via runai_file_streamer_set_credentials must reach the plugin's obj_manager_get_client as the
 // client config (credentials -> initial_params, endpoint -> endpoint_url). The s3 mock records the config
 // of the last created client so we can assert the exact values arrived.
 TEST_F(StreamerTest, Credentials_Reach_Plugin)
@@ -266,7 +266,7 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
                     internal_sizes.data());
     EXPECT_EQ(res, static_cast<int>(common::ResponseCode::Success));
 
-    // drain all responses so the client is built (obj_create_client called) before we assert
+    // drain all responses so the client is built (obj_manager_get_client called) before we assert
     for (unsigned i = 0; i < num_expected_responses; ++i)
     {
         unsigned r = utils::random::number();
@@ -279,7 +279,7 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
         }
     }
 
-    // every credential applied via runai_file_streamer_set_credentials reached obj_create_client's client config; endpoint
+    // every credential applied via runai_file_streamer_set_credentials reached obj_manager_get_client's client config; endpoint
     // is carried as endpoint_url, the other fields as initial_params under their canonical keys
     auto expect_config = [&](const char * key, const char * value)
     {
@@ -626,7 +626,7 @@ TEST_F(StreamerTest, Stop_Before_Async_Read)
 {
     utils::Dylib dylib("libstreamers3.so");
     auto verify_mock = dylib.dlsym<int(*)(void)>("runai_mock_s3_clients");
-    auto stop_mock = dylib.dlsym<common::backend_api::ResponseCode_t(*)()>("obj_cancel_all_reads");
+    auto stop_mock = dylib.dlsym<void(*)()>("runai_mock_s3_stop");
     auto mock_cleanup = dylib.dlsym<void(*)()>("runai_mock_s3_cleanup");
     auto set_backend_shutdown_policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
     set_backend_shutdown_policy(utils::random::boolean() ? common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN : common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
@@ -680,7 +680,7 @@ TEST_F(StreamerTest, End_During_Async_Read)
 {
     utils::Dylib dylib("libstreamers3.so");
     auto verify_mock = dylib.dlsym<int(*)(void)>("runai_mock_s3_clients");
-    auto mock_cleanup = dylib.dlsym<common::backend_api::ResponseCode_t(*)()>("obj_remove_all_clients");
+    auto mock_cleanup = dylib.dlsym<void(*)()>("runai_mock_s3_cleanup");
     auto set_backend_shutdown_policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
     set_backend_shutdown_policy(utils::random::boolean() ? common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN : common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
@@ -769,6 +769,83 @@ TEST_F(StreamerTest, Multiple_Files)
 
     runai_file_streamer_end(streamer);
     EXPECT_EQ(verify_mock(), 0);
+}
+
+TEST(StreamerManagerTest, EndingOneStreamerLeavesTheOtherReading)
+{
+    utils::temp::Env concurrency("RUNAI_STREAMER_CONCURRENCY", 1);
+    utils::Dylib dylib("libstreamers3.so");
+    auto hold = dylib.dlsym<void(*)(bool)>("runai_mock_s3_hold_completions");
+    auto waiting = dylib.dlsym<unsigned(*)()>("runai_mock_s3_waiting_for_completions");
+    auto clients = dylib.dlsym<int(*)()>("runai_mock_s3_clients");
+    auto cleanup = dylib.dlsym<void(*)()>("runai_mock_s3_cleanup");
+    auto policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
+    const char * paths[] = {"s3://bucket/object"};
+    unsigned counts[] = {1};
+    size_t offsets[] = {0};
+    size_t sizes[] = {16};
+    char buffers[2][16] = {};
+    void * destinations[] = {buffers[0], buffers[1]};
+    auto request = [&](void * streamer, unsigned index)
+    {
+        SubmissionId id = 0;
+        return runai_file_streamer_request(streamer, &id, 1, paths, counts, offsets, sizes,
+                                          &destinations[index], RunaiFileStreamerDevice{});
+    };
+
+    for (auto shutdown_policy : {common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT,
+                                common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN})
+    {
+        for (unsigned ending : {0u, 1u})
+        {
+            cleanup();
+            policy(shutdown_policy);
+            hold(true);
+            void * streamers[2] = {};
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                EXPECT_EQ(runai_file_streamer_start(&streamers[i]), 0);
+                if (ending == 1)
+                {
+                    const char * keys[] = {"access_key_id", "secret_access_key", "region", "endpoint"};
+                    const char * values[] = {i == 0 ? "first" : "second", "secret",
+                        i == 0 ? "us-east-1" : "us-west-2", i == 0 ? "http://first" : "http://second"};
+                    EXPECT_EQ(runai_file_streamer_set_credentials(streamers[i], keys, values, 4), 0);
+                }
+                EXPECT_EQ(request(streamers[i], i), 0);
+            }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (waiting() < 2 && std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::yield();
+            }
+            EXPECT_EQ(waiting(), 2u);
+            void * listing = nullptr;
+            EXPECT_EQ(runai_file_streamer_start(&listing), 0);
+            EXPECT_EQ(runai_file_streamer_list_files(listing, "s3://bucket/models/", 1, nullptr, 0, nullptr, 0,
+                [](const char *, size_t, void *) {}, nullptr), 0);
+            runai_file_streamer_end(listing);
+            EXPECT_EQ(waiting(), 2u);
+            EXPECT_EQ(clients(), 2);
+            runai_file_streamer_end(streamers[ending]);
+            EXPECT_EQ(waiting(), 1u);
+            EXPECT_EQ(clients(), 1);
+            hold(false);
+            unsigned file = 0;
+            unsigned range = 0;
+            EXPECT_EQ(next_response(streamers[1 - ending], &file, &range), 0);
+            runai_file_streamer_end(streamers[1 - ending]);
+            EXPECT_EQ(clients(), 0);
+
+            void * fresh = nullptr;
+            EXPECT_EQ(runai_file_streamer_start(&fresh), 0);
+            EXPECT_EQ(request(fresh, 0), 0);
+            EXPECT_EQ(next_response(fresh, &file, &range), 0);
+            runai_file_streamer_end(fresh);
+            EXPECT_EQ(clients(), 0);
+        }
+    }
+    cleanup();
 }
 
 // Two streamers in one process on two plugins: an s3:// one and a gs:// one. libstreamergcs.so is a copy of the

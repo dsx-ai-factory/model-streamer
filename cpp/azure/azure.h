@@ -63,13 +63,16 @@ extern "C" common::backend_api::ResponseCode_t obj_get_backend_config(
 
 // --- Client API ---
 
-extern "C" common::backend_api::ResponseCode_t obj_create_client(
+extern "C" common::backend_api::ResponseCode_t obj_create_manager(common::backend_api::ObjectManagerHandle_t* out_manager);
+
+extern "C" common::backend_api::ResponseCode_t obj_manager_get_client(
+    common::backend_api::ObjectManagerHandle_t manager,
     common::backend_api::ObjectBackendHandle_t backend_handle,
     const common::backend_api::ObjectClientConfig_t* client_initial_config,
     common::backend_api::ObjectClientHandle_t* out_client_handle
 );
 
-extern "C" common::backend_api::ResponseCode_t obj_remove_client(
+extern "C" common::backend_api::ResponseCode_t obj_release_client(
     common::backend_api::ObjectClientHandle_t client_handle
 );
 
@@ -89,12 +92,9 @@ extern "C" common::backend_api::ResponseCode_t obj_wait_for_completions(
     common::backend_api::ObjectWaitMode_t wait_mode
 );
 
-// stop clients
-// Stops the responder of each client, in order to notify callers which sent a request and are waiting for a response
-extern "C" common::backend_api::ResponseCode_t obj_cancel_all_reads();
+extern "C" common::backend_api::ResponseCode_t obj_manager_stop(common::backend_api::ObjectManagerHandle_t manager);
 
-// release clients
-extern "C" common::backend_api::ResponseCode_t obj_remove_all_clients();
+extern "C" common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::ObjectManagerHandle_t manager);
 
 // list files
 extern "C" common::backend_api::ResponseCode_t obj_list_files(

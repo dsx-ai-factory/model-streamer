@@ -7,12 +7,13 @@
     global:
         obj_open_backend;
         obj_close_backend;
-        obj_create_client;
-        obj_remove_client;
+        obj_create_manager;
+        obj_manager_get_client;
+        obj_release_client;
         obj_request_read;
         obj_wait_for_completions;
-        obj_cancel_all_reads;
-        obj_remove_all_clients;
+        obj_manager_stop;
+        obj_destroy_manager;
         obj_get_backend_shutdown_policy;
         obj_get_backend_config;
         obj_list_files;
