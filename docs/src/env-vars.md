@@ -534,7 +534,7 @@ separately:
 |---|---|---|
 | Names accepted | `SPAM`, `DEBUG`, `INFO`, `WARNING`, `ERROR`, exactly as written | Level names Python's `logging` knows, such as `DEBUG` or `CRITICAL`; the standard names in any case. `SPAM` is used as `DEBUG` |
 | Unset or empty | `WARNING` | `INFO` |
-| Any other value | `WARNING`, silently | `INFO`, with a warning naming the value |
+| Any other value | `WARNING`, silently | `INFO`, with an error naming the value |
 
 To see either on stderr, set `RUNAI_STREAMER_LOG_TO_STDERR=1`.
 

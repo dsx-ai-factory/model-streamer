@@ -7,40 +7,14 @@ The native engine reads the same variable on its own, and knows SPAM; Python's l
 
 import importlib
 import logging
-import os
 import unittest
 from unittest.mock import patch
 
 from runai_model_streamer.log_level import log_level
-from runai_model_streamer.log_level.log_level import (
-    RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME,
-    SPAM,
-    set_level_from_env,
-)
+from runai_model_streamer.log_level.log_level import SPAM, get_log_level
 
 
-class TestSetLevelFromEnv(unittest.TestCase):
-    def setUp(self):
-        env = patch.dict(os.environ)
-        env.start()
-        self.addCleanup(env.stop)
-        os.environ.pop(RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME, None)
-        self.parent = logging.getLogger(f"{__name__}.{self.id()}")
-        self.target = self.parent.getChild("target")
-
-    def _level(self, value=None, default=logging.INFO):
-        if value is not None:
-            os.environ[RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME] = value
-        set_level_from_env(self.target, RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME, default)
-        return self.target.level
-
-    def test_unset_is_the_default(self):
-        self.assertEqual(self._level(default=logging.ERROR), logging.ERROR)
-
-    def test_empty_is_the_default(self):
-        """`RUNAI_STREAMER_LOG_LEVEL= cmd` sets the variable empty: no level, not an unknown one."""
-        self.assertEqual(self._level("", logging.ERROR), logging.ERROR)
-
+class TestGetLogLevel(unittest.TestCase):
     def test_level_names_in_any_case(self):
         for value, expected in [
             ("DEBUG", logging.DEBUG),
@@ -49,30 +23,16 @@ class TestSetLevelFromEnv(unittest.TestCase):
             ("critical", logging.CRITICAL),
         ]:
             with self.subTest(value=value):
-                self.assertEqual(self._level(value), expected)
+                self.assertEqual(get_log_level(value), expected)
 
     def test_spam_is_debug(self):
-        self.assertEqual(self._level(SPAM.lower()), logging.DEBUG)
+        self.assertEqual(get_log_level(SPAM.lower()), logging.DEBUG)
 
-    def test_an_unknown_value_warns_and_is_the_default(self):
-        with self.assertLogs(self.target, logging.WARNING) as logs:
-            level = self._level("verbose", logging.INFO)
-        self.assertEqual(level, logging.INFO)
-        self.assertEqual(
-            logs.output,
-            [f"WARNING:{self.target.name}:Unknown {RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME} 'verbose', using INFO"],
-        )
-
-    def test_the_warning_is_not_dropped_by_an_inherited_level(self):
-        """The target has no level of its own yet, so it inherits ERROR until the default is set."""
-        records = []
-        handler = logging.Handler()
-        handler.emit = records.append
-        self.parent.addHandler(handler)  # not assertLogs, which would replace the ERROR level under test
-        self.parent.propagate = False
-        self.parent.setLevel(logging.ERROR)
-        self._level("verbose")
-        self.assertEqual([record.levelno for record in records], [logging.WARNING])
+    def test_an_unknown_value_logs_an_error_and_is_the_default(self):
+        with self.assertLogs(log_level.logger, logging.ERROR) as logs:
+            level = get_log_level("verbose", logging.WARNING)
+        self.assertEqual(level, logging.WARNING)
+        self.assertEqual(logs.output, [f"ERROR:{log_level.logger.name}:Unknown log level 'verbose', using WARNING"])
 
 
 class TestPythonLevels(unittest.TestCase):

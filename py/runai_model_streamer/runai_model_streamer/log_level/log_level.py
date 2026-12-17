@@ -3,15 +3,16 @@
 
 from __future__ import annotations
 import logging
-import os
 from typing import Dict, Final
 
 RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME: Final[str] = "RUNAI_STREAMER_LOG_LEVEL"
 SPAM: Final[str] = "SPAM"
 
+logger = logging.getLogger(__name__)
+
 
 def _level_names() -> Dict[str, int]:
-    # logging.getLevelNamesMapping is Python 3.11+; _nameToLevel is the dict it returns a copy of.
+    # TODO: use only logging.getLevelNamesMapping (Python 3.11+) once Python 3.10 and older are no longer supported.
     if hasattr(logging, "getLevelNamesMapping"):
         return logging.getLevelNamesMapping()
     return dict(logging._nameToLevel)
@@ -25,11 +26,9 @@ PYTHON_LEVELS: Final[Dict[str, int]] = {
 }
 
 
-def set_level_from_env(target: logging.Logger, env_var: str, default: int = logging.INFO) -> None:
-    """Set target's level from env_var, a level name in any case; default when it is unset, empty or unknown."""
-    value = os.environ.get(env_var)
-    level = PYTHON_LEVELS.get(value.upper()) if value else default
-    target.setLevel(default if level is None else level)
-    # After setLevel: a level target inherited, such as ERROR, would otherwise drop the warning.
-    if level is None:
-        target.warning("Unknown %s %r, using %s", env_var, value, logging.getLevelName(default))
+def get_log_level(log_level: str, default: int = logging.INFO) -> int:
+    """The level for log_level, a level name in any case; default, with an error logged, when it is unknown."""
+    if (level := PYTHON_LEVELS.get(log_level.upper())) is None:
+        logger.error("Unknown log level %r, using %s", log_level, logging.getLevelName(default))
+        return default
+    return level

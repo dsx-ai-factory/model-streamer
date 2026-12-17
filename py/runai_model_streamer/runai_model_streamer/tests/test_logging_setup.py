@@ -61,23 +61,22 @@ class TestLoggingSetup(unittest.TestCase):
         self._import_expecting_no_warning(**{LOG_LEVEL: "spam"})
         self.assertEqual(self.logger.level, logging.DEBUG)
 
-    def test_unknown_level_warns_and_uses_info(self):
+    def test_unknown_level_logs_an_error_and_uses_info(self):
         with self.assertLogs(self.logger, logging.WARNING) as logs:
             self._import(**{LOG_LEVEL: "verbose"})
             level = self.logger.level  # read here: assertLogs restores the old level on exit
         self.assertEqual(level, logging.INFO)
         self.assertEqual(len(logs.records), 1)
-        self.assertEqual(logs.records[0].levelno, logging.WARNING)
+        self.assertEqual(logs.records[0].levelno, logging.ERROR)
         self.assertIn("'verbose'", logs.output[0])
-        self.assertIn(LOG_LEVEL, logs.output[0])
 
-    def test_unknown_level_warning_reaches_the_stderr_handler(self):
+    def test_unknown_level_error_reaches_the_stderr_handler(self):
         self.logger.handlers[:] = []
-        self.logger.setLevel(logging.ERROR)  # left by an earlier import; must not drop the warning
+        self.logger.setLevel(logging.ERROR)  # left by an earlier import; must not drop the error
         with patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self._import(**{LOG_LEVEL: "verbose", LOG_TO_STDERR: "1"})
         # The handler's format, not logging's lastResort output, which is the bare message.
-        self.assertRegex(stderr.getvalue(), r"\[WARNING\] Unknown RUNAI_STREAMER_LOG_LEVEL 'verbose', using INFO")
+        self.assertRegex(stderr.getvalue(), r"\[ERROR\] Unknown log level 'verbose', using INFO")
 
     def test_no_stderr_handler_without_the_flag(self):
         self.logger.handlers[:] = []
