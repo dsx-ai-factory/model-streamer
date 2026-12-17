@@ -1182,9 +1182,12 @@ TEST_F(StreamerTest, Failed_Load_Keeps_The_Streamer_On_Its_Plugin)
     // the plugin cannot be opened: the submission locks the pool to GCS and fails in the worker
     EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
                      num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
-    unsigned file_index = 0;
-    unsigned r = 0;
-    EXPECT_NE(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::Success));
+    for (unsigned i = 0; i < num_expected_responses; ++i)
+    {
+        unsigned file_index = 0;
+        unsigned r = 0;
+        EXPECT_EQ(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::FileAccessError));
+    }
 
     // the streamer still belongs to GCS
     ListFilesResult result;
@@ -1195,6 +1198,12 @@ TEST_F(StreamerTest, Failed_Load_Keeps_The_Streamer_On_Its_Plugin)
     force_open(-1);
     EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
                      num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    for (unsigned i = 0; i < num_expected_responses; ++i)
+    {
+        unsigned file_index = 0;
+        unsigned r = 0;
+        EXPECT_EQ(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::Success));
+    }
     runai_file_streamer_end(streamer);
 
     gcs_dylib.dlsym<void(*)()>("runai_mock_s3_cleanup")();
