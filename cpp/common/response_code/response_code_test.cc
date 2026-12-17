@@ -2,6 +2,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
  * SPDX-FileCopyrightText: Copyright (c) 2026 Sai Nivedh
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -10,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <map>
 #include <string>
@@ -17,6 +19,7 @@
 
 #include "utils/logging/logging.h"
 #include "utils/random/random.h"
+#include "utils/semver/semver.h"
 
 namespace runai::llm::streamer::common
 {
@@ -24,7 +27,7 @@ namespace runai::llm::streamer::common
 TEST(Response, Description)
 {
     constexpr std::array<const char *, static_cast<size_t>(ResponseCode::__Max)> __strings = {
-        "Request sent successfuly",
+        "Request sent successfully",
         "Finished all responses",
         "File access error",
         "End of file reached",
@@ -97,10 +100,43 @@ TEST(Description, FsAsyncEngineError)
         << "the message must say what happens next, since the caller can simply ask again";
 }
 
+TEST(Description, Success)
+{
+    EXPECT_STREQ(description(static_cast<int>(ResponseCode::Success)), "Request sent successfully");
+}
+
 TEST(Description, InternalRetryableFileAccessError)
 {
     EXPECT_STREQ(description(static_cast<int>(ResponseCode::RetryableFileAccessError)),
                  "Retryable object storage file access error");
+}
+
+// s3_wrapper reads the minimum glibc version out of this message.
+TEST(Description, GlibcPrerequisite_Parses_As_A_Version)
+{
+    const utils::Semver version(description(static_cast<int>(ResponseCode::GlibcPrerequisite)));
+    EXPECT_EQ(version, utils::Semver(2, 28));
+}
+
+TEST(ResponseCodeFrom, Every_Code_Round_Trips)
+{
+    for (int code = 0; code < static_cast<int>(ResponseCode::__Max); ++code)
+    {
+        EXPECT_EQ(response_code_from(code), static_cast<ResponseCode>(code));
+    }
+}
+
+TEST(ResponseCodeFrom, Out_Of_Range_Throws_Invalid_Argument)
+{
+    EXPECT_THROW(response_code_from(-1), std::invalid_argument);
+    EXPECT_THROW(response_code_from(static_cast<int>(ResponseCode::__Max)), std::invalid_argument);
+}
+
+TEST(Description, UnsupportedDeviceType_Names_Every_Served_Device)
+{
+    const std::string message = description(static_cast<int>(ResponseCode::UnsupportedDeviceType));
+    EXPECT_NE(message.find("RUNAI_FILE_STREAMER_DEVICE_CPU"), std::string::npos) << message;
+    EXPECT_NE(message.find("RUNAI_FILE_STREAMER_DEVICE_CUDA"), std::string::npos) << message;
 }
 
 }; // namespace runai::llm::streamer::common

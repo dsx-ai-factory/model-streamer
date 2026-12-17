@@ -2,6 +2,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
  * SPDX-FileCopyrightText: Copyright (c) 2026 Sai Nivedh
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -9,6 +10,7 @@
 #include "common/response_code/response_code.h"
 
 #include <array>
+#include <stdexcept>
 #include <string>
 
 #include "utils/logging/logging.h"
@@ -23,14 +25,14 @@ ResponseCode response_code_from(int value)
     if (value < 0 || value >= static_cast<int>(ResponseCode::__Max))
     {
         LOG(ERROR) << "Value " << value << " is not a valid response code";
-        throw;
+        throw std::invalid_argument("invalid response code " + std::to_string(value));
     }
 
     return static_cast<ResponseCode>(value);
 }
 
 constexpr std::array<const char *, static_cast<size_t>(ResponseCode::__Max)> __messages = {
-    "Request sent successfuly",
+    "Request sent successfully",
     "Finished all responses",
     "File access error",
     "End of file reached",
@@ -53,7 +55,7 @@ constexpr std::array<const char *, static_cast<size_t>(ResponseCode::__Max)> __m
     "The filesystem read strategy was already set to a different value; set RUNAI_STREAMER_FS_STRATEGY, or call runai_file_streamer_set_fs_strategy, once before the first request",
     "None of the filesystem read strategies in the list can be served on this host; add sync_buffered to the list to allow the synchronous reader",
     "The asynchronous filesystem reader for this mount failed and will not be used again; the storage itself is healthy, and re-requesting these ranges reads them through the synchronous reader",
-    "The requested device type is not supported by this build of the streamer; only RUNAI_FILE_STREAMER_DEVICE_CPU can be read into",
+    "The requested device type is not supported by this build of the streamer; only RUNAI_FILE_STREAMER_DEVICE_CPU and RUNAI_FILE_STREAMER_DEVICE_CUDA can be read into",
     "No usable device is present: the device driver could not be loaded, or it reports no devices",
     "There is no device with the requested ordinal",
     "An allocation on the device path was refused - device memory, or host memory to be pinned; ask for less, or release what is already held",
