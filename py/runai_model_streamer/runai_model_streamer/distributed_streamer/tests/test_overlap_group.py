@@ -723,6 +723,20 @@ class TestTheFirstSlotIsHandedOverBeforeTheGroup(unittest.TestCase):
         self.assertEqual(self.events, [("tensor", 4, 0, bytes([0, 1, 2])), ("tensor", 4, 1, bytes([3, 4])),
                                        "join", ("broadcast", False)])
 
+    def test_in_place_caller_mutation_with_owned_false_preserves_early_send_buffer(self):
+        for sends_directly in (True, False):
+            with self.subTest(sends_directly=sends_directly):
+                streamer = self.streamer(sends_directly=sends_directly)
+                streamer.owned = False
+                early = self.source.fills[0]
+                with self.patched():
+                    for file_id, index, tensor in streamer.get_chunks():
+                        self.events.append(("tensor", file_id, index, bytes(tensor.tolist())))
+                        tensor.fill_(0xFF)
+                self.assertEqual(early.memory.tolist(), [0, 1, 2, 3, 4])
+                self.assertEqual(self.events[:2], [("tensor", 4, 0, bytes([0, 1, 2])),
+                                                   ("tensor", 4, 1, bytes([3, 4]))])
+
 
 class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
     """Own slots are copied out while the group builds so ring slots refill; the last stays in the ring."""
@@ -817,6 +831,22 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
         self.assertEqual(self.handed_over(), [0, 1])
         self.assertEqual(self.events[2:], ["join", ("predicted", (fills[0],), (fills[0],))])
         self.assertEqual(self.source.ahead, [])
+
+    def test_in_place_caller_mutation_with_owned_false_preserves_copied_and_held_slots(self):
+        fills = [early_fill(0), early_fill(2)]
+        streamer = self.streamer(fills, copies=1, builder=FakeBuilder(polls_left=10))
+        streamer.owned = False
+        with self.patched():
+            for file_id, index, tensor in streamer.get_chunks():
+                self.events.append(("tensor", file_id, index, bytes(tensor.tolist())))
+                tensor.fill_(0xFF)
+
+        self.assertEqual(self.handed_over(), [0, 1, 2, 3])
+        early, outstanding = self.sent()
+        self.assertEqual(len(early), 2)
+        self.assertEqual(early[0].memory.tolist(), [0, 1, 2, 3, 4])
+        self.assertEqual(early[1].memory.tolist(), [0, 1, 2, 3, 4])
+        self.assertEqual(outstanding, (fills[1],))
 
     def test_a_lost_group_says_every_tensor_that_was_handed_over(self):
         fills = [early_fill(2 * i) for i in range(3)]

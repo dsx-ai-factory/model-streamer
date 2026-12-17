@@ -1766,9 +1766,15 @@ class _distributedStreamer:
                     if filled is None:
                         break
                     outstanding[0] = filled
+                    # Borrowed views read from the idle receive buffer so caller edits cannot corrupt filled.memory before broadcast.
+                    if self.owned:
+                        source_memory = filled.memory
+                    else:
+                        source_memory = received_buffer[:len(filled.memory)]
+                        source_memory.copy_(filled.memory)
                     for row in filled.ranges:
                         delivered.add((row.file_id, row.range_index))
-                        view = filled.memory[row.offset: row.offset + row.size]
+                        view = source_memory[row.offset: row.offset + row.size]
                         yield row.file_id, row.range_index, self.own(view) if self.owned else view
                     copied_out = (self.copy_out(filled, send_stream)
                                   if len(early) < copies and not builder.done() else None)

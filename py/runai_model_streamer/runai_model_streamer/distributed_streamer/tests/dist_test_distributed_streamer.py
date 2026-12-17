@@ -1320,6 +1320,41 @@ class TestDistributedStreamer(unittest.TestCase):
         if self.rank == 0:
             print(f"\n✅ Own tensors before the group verified on all {self.world_size} ranks.")
 
+    def test_2_overlap_owned_false_in_place_mutation_does_not_reach_peers(self):
+        file_specs = [{"size": 4000, "chunks": [1000] * 4},
+                      {"size": 3000, "chunks": [500] * 6},
+                      {"size": 2600, "chunks": [1300, 1300]}]
+        requests = self._prepare_file_requests(file_specs)
+        original = {}
+        for req in requests:
+            with open(req.path, "rb") as f:
+                original[req.id] = f.read()
+        received = {req.id: [None] * len(req.sizes) for req in requests}
+        handed_over = self.HandedOver()
+        with patch.dict(os.environ, self.OVERLAP_ENV), \
+                self.recorded_order(hold_group_until=handed_over) as order:
+            with DistributedStreamer() as streamer:
+                handed_over.inner = streamer.distributed_streamer
+                streamer.stream_files(requests, None, "cpu", True, owned=False)
+                handed_over.dispatched = True
+                self.assertTrue(streamer.is_distributed)
+                reads = streamer.distributed_streamer.reading_from_storage
+                for req_id, chunk_idx, tensor in streamer.get_chunks():
+                    if not handed_over.counts:
+                        order.append("tensor")
+                    handed_over.counts[(req_id, chunk_idx)] += 1
+                    received[req_id][chunk_idx] = tensor.cpu().numpy().tobytes()
+                    tensor.fill_(0xFF)
+        if self.world_size == 2:
+            self.assertTrue(reads, "the fixture gives both ranks a share")
+        self.assertEqual(order, ["read", "tensor", "create_group:builder"] if reads
+                         else ["create_group:builder", "tensor"])
+        self.assertEqual(set(handed_over.counts.values()), {1}, "a tensor came out twice")
+        for req_id, chunks in received.items():
+            self.assertEqual(original[req_id], b"".join(chunks))
+        if self.rank == 0:
+            print(f"\n✅ In-place caller mutation under owned=False isolated from peers on all {self.world_size} ranks.")
+
     def test_2_overlap_agrees_free_memory_over_the_discovery_group(self):
         streamer = DistributedStreamer()
         streamer.params.set_params([], True)
