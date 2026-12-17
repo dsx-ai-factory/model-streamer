@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 ARCH := $(shell uname -m)
@@ -22,11 +23,18 @@ FS_STRATEGY ?= sync_buffered
 # interpreter anyway - but a tripwire: on an interpreter old enough to resolve torch
 # below 2.6 (Python 3.8 got 2.4.1, whose gloo process-group destructor bug made
 # test-dist flaky), fail here instead of in a flaky distributed test.
+# An importable torch at or above the same floor is kept, so repeated runs download nothing.
+TORCH_OK = python3 -c 'import sys, torch; sys.exit(tuple(int(p) for p in torch.__version__.split(".")[:2]) < (2, 6))'
+
 install_dev_dep:
-	python3 -m pip download "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu --no-deps --dest ./dst && \
-	python3 -m pip install ./dst/torch-*.whl && \
-	python3 -m pip install -r requirements.dev && \
-	rm -rf ./dst
+	if $(TORCH_OK) 2>/dev/null; then \
+		echo "torch $$(python3 -c 'import torch; print(torch.__version__)') is installed, skipping the download"; \
+	else \
+		python3 -m pip download "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu --no-deps --dest ./dst && \
+		python3 -m pip install ./dst/torch-*.whl && \
+		rm -rf ./dst; \
+	fi && \
+	python3 -m pip install -r requirements.dev
 
 build:
 	python3 setup.py bdist_wheel --plat-name ${PLATFORM}
