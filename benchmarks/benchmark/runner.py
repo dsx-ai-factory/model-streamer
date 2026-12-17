@@ -13,8 +13,8 @@ import sys
 import tempfile
 import time
 
-from . import (ENTRY, GIB, GPU_IDLE_GIB, SCRATCH, SKIPPED, TESTS, TIMEOUT_S, group_of, is_dist, is_vllm,
-               loader_of)
+from . import (DISK_READ_MIN, ENTRY, GIB, GPU_IDLE_GIB, LEFT_MAX_BYTES, LEFT_WAIT_S, QUIET_READ_MAX, QUIET_S, SCRATCH, SKIPPED, TESTS,
+               TIMEOUT_S, group_of, is_dist, is_vllm, loader_of)
 from .files import describe, evict, is_remote, model_files
 from .profile import get_profile
 from .report import report
@@ -47,6 +47,78 @@ def gpu_used_gib():
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
         return None
     return used if used and len(used) == gpu_count() else None
+
+
+def gpu_processes():
+    """How many processes nvidia-smi lists on the GPUs, or None where it cannot tell."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return len(out.stdout.split()) if out.returncode == 0 else None
+
+
+def own_processes():
+    """{pid: name} of this user's live processes other than this one."""
+    out, uid = {}, os.getuid()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                status = dict(line.split(":", 1) for line in f.read().splitlines() if ":" in line)
+        except OSError:
+            continue
+        if int(status["Uid"].split()[0]) == uid and int(pid) != os.getpid() and not status["State"].strip().startswith("Z"):
+            out[int(pid)] = status["Name"].strip()
+    return out
+
+
+def machine_state(group, nproc=None):
+    """What others, or a run, may leave on the machine: GPU memory in use, GPU processes, /dev/shm, locked
+    memory and this user's processes."""
+    try:
+        with open("/proc/meminfo") as f:
+            locked = next(int(line.split()[1]) << 10 for line in f if line.startswith("Mlocked:"))
+    except (OSError, StopIteration):
+        locked = None
+    try:
+        shm = shutil.disk_usage("/dev/shm").used
+    except OSError:
+        shm = None
+    return {"gpus_in_use": gpus_in_use(group, nproc), "gpu_processes": gpu_processes(), "shm": shm,
+            "locked": locked, "processes": own_processes()}
+
+
+def machine_warnings(before, after):
+    """Warnings for a machine that was not idle before a run, or that the run did not leave as it found it."""
+    out = []
+    if before["gpus_in_use"]:
+        out.append("GPUs in use before the run: " + ", ".join(f"GPU {i} ({gib} GiB)" for i, gib in sorted(before["gpus_in_use"].items())))
+    if before["gpu_processes"]:
+        out.append(f"{before['gpu_processes']} processes on the GPUs before the run")
+    if after is None:
+        return out
+    if after["gpus_in_use"] and not before["gpus_in_use"]:
+        out.append("GPU memory still in use after the run: " + ", ".join(f"GPU {i} ({gib} GiB)" for i, gib in sorted(after["gpus_in_use"].items())))
+    if after["gpu_processes"] and not before["gpu_processes"]:
+        out.append(f"{after['gpu_processes']} processes still on the GPUs after the run")
+    for key, what in (("shm", "/dev/shm"), ("locked", "locked memory")):
+        if None not in (before[key], after[key]) and after[key] - before[key] > LEFT_MAX_BYTES:
+            out.append(f"{(after[key] - before[key]) / GIB:.2f} GiB more {what} in use after the run than before it")
+    left = {p: n for p, n in after["processes"].items() if p not in before["processes"]}
+    if left:
+        out.append("processes left by the run: " + ", ".join(f"{n} ({p})" for p, n in sorted(left.items())))
+    return out
+
+
+def settled(group, nproc, before, wait_s=None):
+    """The machine's state after a run, given up to wait_s (LEFT_WAIT_S) for GPU memory and processes to go."""
+    end = time.monotonic() + (LEFT_WAIT_S if wait_s is None else wait_s)
+    while True:
+        after = machine_state(group, nproc)
+        if not machine_warnings(before, after) or time.monotonic() > end:
+            return after
+        time.sleep(1)
 
 
 def place_of(group):
@@ -301,11 +373,13 @@ def run_once(a, test, files, remote, env, tag, profile=None):
             clear(a.scratch_dir)
             return {"failed": why}, None
         model_dir = a.scratch_dir
+    cache_checked = None
     if not remote:
         left = evict(files)
+        cache_checked = left is not None
         if left:
             warnings.append(f"{left / GIB:.1f} GiB still in the page cache before the run")
-    args = [ENTRY, model_dir, "--child", test]
+    args = [ENTRY, model_dir, "--child", test, "--validate", a.validate]
     if a.ref_dir and model_dir == a.model_dir:
         args += ["--ref-dir", a.ref_dir]
     if a.vllm_args and is_vllm(test):
@@ -313,7 +387,9 @@ def run_once(a, test, files, remote, env, tag, profile=None):
     cmd = [sys.executable]
     if is_dist(test):
         cmd += ["-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.nproc}"]
+    before = machine_state(group_of(test), a.nproc)
     out, err, killed = launch(cmd + args, env, TIMEOUT_S)
+    warnings += machine_warnings(before, settled(group_of(test), a.nproc, before))
     if download_s is not None:
         clear(a.scratch_dir)
         remove(extras)
@@ -335,12 +411,23 @@ def run_once(a, test, files, remote, env, tag, profile=None):
          "cpu_s": round(sum(x["cpu_s"] for x in ranks), 2), "peak_rss_gib": max(x["peak_rss_gib"] for x in ranks)}
     if download_s is not None:
         r["download_s"] = round(download_s, 3)
+    if cache_checked is False:
+        r["page_cache_checked"] = False  # dropped, but this user cannot see whether it was
     if is_dist(test):
         r["rank_s"] = [x["rank_s"] for x in ranks]
         r["peak_gpu_gib"] = max(x["peak_gpu_gib"] for x in ranks)
         if loader_of(test) == "streamer" and "[Distributed]" not in err + out:
             warnings.append("the streamer logged no [Distributed] line")
+    read = ranks[0].get("disk_read_gib")
+    if read is not None:
+        r["disk_read_gib"] = read
+        if not remote and download_s is None and read < DISK_READ_MIN * ranks[0]["gib"]:
+            warnings.append(f"only {read} GiB of the {ranks[0]['gib']} GiB model was read from disk: "
+                            "the rest came from memory, not from the disk")
+    warnings += after_the_clock(ranks) + local_builds(ranks[0].get("versions", {}))
     errors = [e for x in ranks for e in x["errors"]]
+    if getattr(a, "strict", False):
+        errors += [f"--strict: {w}" for w in warnings]
     if errors:
         r["errors"] = errors
     if warnings:
@@ -349,6 +436,28 @@ def run_once(a, test, files, remote, env, tag, profile=None):
              "versions": ranks[0].get("versions", {}), "gpus": ranks[0].get("gpus"),
              "fs_strategy": sorted(set(re.findall(r"Filesystem strategy: (\S+)", out + err)))}
     return r, facts
+
+
+def local_builds(versions, measured="runai-model-streamer"):
+    """A warning for each package other than the streamer under test that the measured process imported from
+    somewhere other than where pip installed it: a build put first on the path is not the version pip knows,
+    and could be anything, including another safetensors to validate against."""
+    return [f"{name} is a local build, not the installed {name}" for name, v in sorted(versions.items())
+            if v == "local build" and name != measured]
+
+
+def after_the_clock(ranks):
+    """Warnings for work a loader still did after the clock stopped: disk reads in the QUIET_S after it, or
+    threads it started that kept using CPU until the tensors were validated."""
+    out = []
+    quiet = ranks[0].get("quiet_read_gib")
+    if quiet is not None and quiet > max(1 / 16, QUIET_READ_MAX * ranks[0]["gib"]):
+        out.append(f"{quiet} GiB read from disk in the {QUIET_S:g} s after the clock stopped")
+    for x in ranks:
+        if x.get("threads_busy"):
+            where = f"rank {x['rank']}: " if "rank" in x else ""
+            out.append(f"{where}threads the load started were still working after the clock stopped: {', '.join(x['threads_busy'])}")
+    return out
 
 
 def vllm_record(a, test, raw, out, err, warnings, download_s=None):

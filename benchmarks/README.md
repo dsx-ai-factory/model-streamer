@@ -71,6 +71,8 @@ python3 benchmarks/bench.py /mnt/models/Qwen3-8B --tests streamer_cuda \
 | `--scratch-dir DIR` | `bench_scratch` | Where an S3 model is downloaded to |
 | `--profile FILE` | `machine_profile.json` | Machine profile made by `calibrate.py` |
 | `--no-calibrate` | off | Never calibrate; the ceiling columns are then empty |
+| `--validate N\|all` | 20 | Tensors compared byte for byte per run, or `all` of them |
+| `--strict` | off | A run with a warning (GPUs busy, the model not read from disk, work after the clock, a machine left unclean, a local build) fails, and bench.py exits nonzero |
 | `--repeats N` | 3 | Runs per test |
 | `--out FILE` | `bench_results.json` | Results file; the Markdown report gets the same name with `.md` |
 | `--log-dir DIR` | none | Keep each run's output |
