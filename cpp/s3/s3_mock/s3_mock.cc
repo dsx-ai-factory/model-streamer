@@ -32,8 +32,6 @@ namespace runai::llm::streamer::common::s3
 std::set<common::backend_api::ObjectClientHandle_t> __mock_clients;
 std::map<common::backend_api::ObjectClientHandle_t /* client */, std::set<common::backend_api::ObjectRequestId_t /* request id */>> __mock_client_requests;
 std::set<common::backend_api::ObjectClientHandle_t> __mock_unused;
-// config (credentials + endpoint) received by the last obj_manager_get_client; endpoint_url is stored under the
-// key "endpoint_url". Lets tests assert credentials arrive from runai_file_streamer_set_credentials all the way here.
 std::map<std::string, std::string> __mock_last_client_config;
 unsigned __mock_response_time_ms = 0;
 std::mutex __mutex;
@@ -647,10 +645,7 @@ void obj_free_file_list(common::backend_api::ObjectFileEntry_t* entries, unsigne
 
 const char* runai_mock_s3_last_client_config_value(const char* key)
 {
-    // Return a pointer into thread-local storage, not into __mock_last_client_config: the map is
-    // only stable while __mutex is held, so a raw pointer into it would dangle once the lock is
-    // released (a later obj_manager_get_client / cleanup could rehash or clear it). The copy is made
-    // under the lock and stays valid until this thread's next call.
+    // Keep the result valid until this thread's next call, independent of map updates.
     thread_local std::string value;
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);

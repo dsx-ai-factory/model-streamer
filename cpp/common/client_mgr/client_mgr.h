@@ -153,7 +153,6 @@ void ClientMgr<T, ClientType>::clear()
 
     const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-    // verify that all clients are unused
     unsigned count = _unused_clients.size();
 
     if (count != _clients.size())

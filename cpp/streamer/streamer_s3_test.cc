@@ -238,9 +238,7 @@ TEST_F(StreamerTest, Async_Read)
     EXPECT_EQ(verify_mock(), 0);
 }
 
-// End-to-end: credentials set via runai_file_streamer_set_credentials must reach the plugin's obj_manager_get_client as the
-// client config (credentials -> initial_params, endpoint -> endpoint_url). The s3 mock records the config
-// of the last created client so we can assert the exact values arrived.
+// Public credentials must reach the plugin's client configuration.
 TEST_F(StreamerTest, Credentials_Reach_Plugin)
 {
     utils::Dylib dylib("libstreamers3.so");
@@ -248,7 +246,6 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
     auto verify_mock = dylib.dlsym<int(*)(void)>("runai_mock_s3_clients");
     auto last_config = dylib.dlsym<const char*(*)(const char*)>("runai_mock_s3_last_client_config_value");
 
-    // known, fully-populated credentials so we can assert each value arrives at the plugin
     const common::s3::Credentials known("AKIAEXAMPLE", "secret-123", "token-456", "us-west-2", "https://s3.example.com");
 
     void * streamer;
@@ -266,7 +263,7 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
                     internal_sizes.data());
     EXPECT_EQ(res, static_cast<int>(common::ResponseCode::Success));
 
-    // drain all responses so the client is built (obj_manager_get_client called) before we assert
+    // Client creation runs on the workers; wait before inspecting the captured config.
     for (unsigned i = 0; i < num_expected_responses; ++i)
     {
         unsigned r = utils::random::number();
@@ -279,8 +276,6 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
         }
     }
 
-    // every credential applied via runai_file_streamer_set_credentials reached obj_manager_get_client's client config; endpoint
-    // is carried as endpoint_url, the other fields as initial_params under their canonical keys
     auto expect_config = [&](const char * key, const char * value)
     {
         const char * got = last_config(key);

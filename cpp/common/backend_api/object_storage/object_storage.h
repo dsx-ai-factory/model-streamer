@@ -87,14 +87,10 @@ struct ObjectCompletionEvent_t
  */
 ResponseCode_t obj_open_backend(ObjectBackendHandle_t* out_backend_handle);
 
-/**
- * Closes this backend instance after its manager is destroyed. SDK/library lifetime follows the shutdown policy.
- */
+/** Close the backend after destroying its manager; library lifetime follows the shutdown policy. */
 ResponseCode_t obj_close_backend(ObjectBackendHandle_t backend_handle);
 
-/**
- * Gets the library shutdown policy. Managers and backend instances are always closed at streamer teardown.
- */
+/** Library shutdown policy; managers and backend instances always close at streamer teardown. */
 ObjectShutdownPolicy_t obj_get_backend_shutdown_policy();
 
 /**

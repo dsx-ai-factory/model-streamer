@@ -253,7 +253,7 @@ Each object storage service (S3, Google cloud storage, Azure Blob Storage) is se
 
 A manager owns its clients. Workers and file-listing calls borrow clients from that manager and return them for reuse within the same streamer. Streamer teardown stops its manager, joins the workers, destroys the manager and its clients, then closes the backend context. A plugin with a process-exit shutdown policy keeps its library and SDK initialization loaded until process exit.
 
-The core and object storage plugin versions must match. The manager entry points are required when a plugin loads; a version mismatch reports `ObjPluginLoadError`, and the log identifies the missing symbol.
+Upgrade the core and all installed object storage plugins together. The manager entry points are required when a plugin loads; a plugin missing a required entry point reports `ObjPluginLoadError`, and the log identifies the missing symbol.
 
 #### Streaming from Azure Blob Storage
 

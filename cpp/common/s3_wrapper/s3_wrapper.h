@@ -143,8 +143,7 @@ struct PluginRegistry
    Loader _loader;
 };
 
-// One streamer's use of one plugin: a reference to the loaded library and the value that the plugin's
-// obj_open_backend returned. Created once per streamer and shared with every client wrapper the streamer builds.
+// Owns one streamer's backend and manager; client wrappers share the context.
 struct BackendContext
 {
    // Acquires the library from the registry and opens the backend. Throws Exception.

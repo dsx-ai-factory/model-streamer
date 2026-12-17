@@ -98,7 +98,7 @@ extern "C" size_t runai_mock_s3_max_events_per_wait();
 extern "C" void runai_mock_s3_set_append_finished_sentinel(bool enabled);
 extern "C" void runai_s3_mock_set_backend_shutdown_policy(common::backend_api::ObjectShutdownPolicy_t policy);
 extern "C" int runai_mock_s3_clients();
-// value of a config parameter (credential / endpoint_url) received by the last obj_manager_get_client, or nullptr
+// Values come from the last borrowed client's config; unknown keys return nullptr.
 extern "C" const char* runai_mock_s3_last_client_config_value(const char* key);
 extern "C" void runai_mock_s3_cleanup();
 extern "C" void runai_mock_s3_stop();
@@ -109,7 +109,7 @@ extern "C" size_t runai_mock_s3_backend_opens();
 extern "C" size_t runai_mock_s3_backend_closes();
 // forces the result of obj_open_backend in this library copy only; -1 removes the override
 extern "C" void runai_mock_s3_set_open_backend_response(int response_code);
-// while held, obj_wait_for_completions blocks until released or obj_manager_stop; no sleeps involved
+// Held completion waits wake on release or their manager stopping.
 extern "C" void runai_mock_s3_hold_completions(bool hold);
 // obj_wait_for_completions calls blocked by the hold now
 extern "C" unsigned runai_mock_s3_waiting_for_completions();
