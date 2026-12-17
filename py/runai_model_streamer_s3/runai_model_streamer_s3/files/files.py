@@ -1,19 +1,45 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Upbound Inc.
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Optional, List, Tuple
 from runai_model_streamer_s3.credentials.credentials import get_credentials, S3Credentials, RUNAI_STREAMER_S3_UNSIGNED_ENV_VAR
 import fnmatch
+import logging
 import os
+import queue
+import re
 import boto3
+from boto3.exceptions import RetriesExceededError
+from boto3.s3.transfer import TransferConfig, create_transfer_manager
 from botocore import UNSIGNED
 from botocore.config import Config
-from pathlib import Path
+from s3transfer.exceptions import RetriesExceededError as S3TransferRetriesExceededError
+from s3transfer.subscribers import BaseSubscriber
 import posixpath
 
+RUNAI_STREAMER_OBJ_CONCURRENCY_ENV_VAR = "RUNAI_STREAMER_OBJ_CONCURRENCY"
+RUNAI_STREAMER_CONCURRENCY_ENV_VAR = "RUNAI_STREAMER_CONCURRENCY"
+# Match the native object storage defaults in cpp/streamer/impl/config/config/config.h.
+DEFAULT_DOWNLOAD_CONCURRENCY = 8
+MAX_DOWNLOAD_CONCURRENCY = 1024
+# A single download_file call gets this many transfer threads by default.
+_BOTO3_TRANSFER_THREADS = TransferConfig().max_concurrency
+# What std::stoul accepts when the whole string must be consumed, as utils/env/env.cc parses these variables.
+_C_WHITESPACE = " \t\n\v\f\r"
+_STOUL = re.compile(r"[ \t\n\v\f\r]*\+?([0-9]+)")
+_ULONG_MAX = 2**64 - 1
+# A manager's download() blocks once 128 (CRT) or 1000 (classic) downloads are unfinished, and a failure that
+# arrives meanwhile waits unseen. pull_files waits for a slot itself instead, so it sees failures at once.
+_MAX_PENDING_DOWNLOADS = 128
 
-def _build_client_config() -> Optional[Config]:
+_logger = logging.getLogger(__name__)
+
+
+def _build_client_config(max_pool_connections: Optional[int] = None) -> Optional[Config]:
     config_kwargs = {}
+    if max_pool_connections is not None:
+        config_kwargs["max_pool_connections"] = max_pool_connections
     if os.getenv("RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING", "1") == "0":
         config_kwargs["s3"] = {"addressing_style": "path"}
     if os.getenv(RUNAI_STREAMER_S3_UNSIGNED_ENV_VAR, "0") == "1":
@@ -50,9 +76,9 @@ def _explicit_client_kwargs(credentials: Optional[S3Credentials]) -> dict:
         kwargs["region_name"] = credentials.region_name
     return kwargs
 
-def _build_s3_client(credentials: Optional[S3Credentials]):
+def _build_s3_client(credentials: Optional[S3Credentials], max_pool_connections: Optional[int] = None):
     session, _ = get_credentials(credentials)
-    client_config = _build_client_config()
+    client_config = _build_client_config(max_pool_connections)
     endpoint_url = _endpoint_url(credentials)
     if session is None:
         return boto3.client("s3", config=client_config, endpoint_url=endpoint_url,
@@ -73,7 +99,10 @@ def pull_files(model_path: str,
                 allow_pattern: Optional[List[str]] = None,
                 ignore_pattern: Optional[List[str]] = None,
                 credentials: Optional[S3Credentials] = None,) -> None:
-    s3 = _build_s3_client(credentials)
+    concurrency = max(_download_concurrency(), _BOTO3_TRANSFER_THREADS)
+    # The transfer manager's submission threads make HeadObject calls on the same pool as the request threads.
+    s3 = _build_s3_client(credentials,
+                          max_pool_connections=concurrency + TransferConfig().max_submission_concurrency)
 
     if not model_path.endswith("/"):
         model_path = model_path + "/"
@@ -85,11 +114,71 @@ def pull_files(model_path: str,
     if len(files) == 0:
         return
 
+    destinations = _destinations(dst, base_dir, files)
+    for directory in {os.path.dirname(destination_file) for _, destination_file in destinations}:
+        os.makedirs(directory, exist_ok=True)
+
+    done = queue.Queue()
+    pending = 0
+    with create_transfer_manager(s3, TransferConfig(max_concurrency=concurrency)) as manager:
+        for file, destination_file in destinations:
+            while pending == _MAX_PENDING_DOWNLOADS or not done.empty():
+                _result(done.get())
+                pending -= 1
+            manager.download(bucket_name, file, destination_file, subscribers=[_QueueWhenDone(done)])
+            pending += 1
+        for _ in range(pending):
+            _result(done.get())
+
+def _destinations(dst: str, base_dir: str, files: List[str]) -> List[Tuple[str, str]]:
+    """Return each key with its checked local path, before any download starts."""
+    destinations = []
+    keys_by_destination = {}
     for file in files:
         destination_file = _safe_destination_path(dst, base_dir, file)
-        local_dir = Path(destination_file).parent
-        os.makedirs(local_dir, exist_ok=True)
-        s3.download_file(bucket_name, file, destination_file)
+        if destination_file in keys_by_destination:
+            raise ValueError(f"object keys {keys_by_destination[destination_file]!r} and {file!r} "
+                             f"both map to {destination_file!r}")
+        keys_by_destination[destination_file] = file
+        destinations.append((file, destination_file))
+    return destinations
+
+def _result(future):
+    """Return the transfer's result, raising boto3's RetriesExceededError as download_file does."""
+    try:
+        return future.result()
+    except S3TransferRetriesExceededError as e:
+        raise RetriesExceededError(e.last_exception) from e
+
+class _QueueWhenDone(BaseSubscriber):
+    def __init__(self, done: queue.Queue):
+        self._done = done
+
+    def on_done(self, future, **kwargs):
+        self._done.put(future)
+
+def _download_concurrency() -> int:
+    """Return the object storage concurrency, resolved and checked as the native object storage reads do."""
+    for name in (RUNAI_STREAMER_OBJ_CONCURRENCY_ENV_VAR, RUNAI_STREAMER_CONCURRENCY_ENV_VAR):
+        raw = os.getenv(name)
+        if raw is not None:
+            return _to_concurrency(name, raw)
+    return DEFAULT_DOWNLOAD_CONCURRENCY
+
+def _to_concurrency(name: str, raw: str) -> int:
+    if raw.lstrip(_C_WHITESPACE).startswith("-"):
+        raise ValueError(f"{name}={raw} is negative, and must be a count")
+    match = _STOUL.fullmatch(raw)
+    if match is None or int(match.group(1)) > _ULONG_MAX:
+        raise ValueError(f"Failed parsing string '{raw}' as an integer")
+    value = int(match.group(1))
+    if value == 0:
+        raise ValueError("object storage concurrency must be a positive number")
+    if value > MAX_DOWNLOAD_CONCURRENCY:
+        _logger.warning("Value %d from %s is above the limit of %d and is capped to it. Each unit costs an OS "
+                        "thread and its own I/O resources", value, name, MAX_DOWNLOAD_CONCURRENCY)
+        return MAX_DOWNLOAD_CONCURRENCY
+    return value
 
 def list_files(
         s3,
