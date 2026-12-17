@@ -424,6 +424,30 @@ TEST_F(Creation, Register_Buffers_Denies_Nfs_By_Default)
     EXPECT_FALSE(config.registers_buffers("nfs4")) << "a prefix must cover the versioned name";
 }
 
+// The NFS descriptor count is clamped rather than rejected.
+TEST_F(Creation, Direct_Fds_Are_Clamped)
+{
+    {
+        const Config config;
+        EXPECT_EQ(config.fs_direct_fds, Config::default_fs_direct_fds);
+    }
+    {
+        const utils::temp::Env fds("RUNAI_STREAMER_FS_DIRECT_FDS", 16UL);
+        const Config config;
+        EXPECT_EQ(config.fs_direct_fds, 16u);
+    }
+    {
+        const utils::temp::Env fds("RUNAI_STREAMER_FS_DIRECT_FDS", 0UL);
+        const Config config;
+        EXPECT_EQ(config.fs_direct_fds, 1u) << "zero still reads through the one descriptor";
+    }
+    {
+        const utils::temp::Env fds("RUNAI_STREAMER_FS_DIRECT_FDS", 100000UL);
+        const Config config;
+        EXPECT_EQ(config.fs_direct_fds, static_cast<unsigned>(Config::max_fs_direct_fds));
+    }
+}
+
 // We have measured three file systems and a site may have a fourth, so the list is not a constant.
 TEST_F(Creation, Register_Buffers_Deny_List_Is_Configurable)
 {

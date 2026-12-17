@@ -114,7 +114,8 @@ struct Config
     static constexpr bool default_fs_register_buffers = true;
 
     // RUNAI_STREAMER_FS_DIRECT_ASYNC: kill switch, on by default. Off issues every direct read inline,
-    // as before. Which mounts use io-wq when on: AsyncIoConfig::async_direct. Buffered reads unaffected.
+    // as before, and leaves NFS reads unspread. Which mounts use io-wq when on: AsyncIoConfig::async_direct;
+    // which are spread: FsAsyncRouter::spreads_reads.
     static constexpr bool default_fs_direct_async = true;
 
     // 32 times smaller than the depth above, because here a concurrent read costs an OS thread rather
@@ -194,6 +195,16 @@ struct Config
 
     // See default_fs_direct_async.
     bool fs_direct_async;
+
+    // RUNAI_STREAMER_FS_DIRECT_FDS: direct descriptors per file on NFS, dealt in turn, while
+    // fs_direct_async is on (see FsAsyncRouter::spreads_reads). NFS keeps one lock context per open
+    // file and takes a reference on it for every page of a direct read, so io-wq workers sharing one
+    // descriptor contend on it. Measurements: docs/src/env-vars.md.
+    static constexpr unsigned long default_fs_direct_fds = 8;
+    static constexpr unsigned long max_fs_direct_fds = 64;
+    unsigned fs_direct_fds = resolve_fs_direct_fds();
+
+    static unsigned resolve_fs_direct_fds();
 
     // Whether reads on a mount of this type may use registered buffers. Prefix matched, so `nfs`
     // covers `nfs4`. An unknown or empty type registers - we deny what we have measured, not what we
