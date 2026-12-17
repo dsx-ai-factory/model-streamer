@@ -32,13 +32,13 @@ class GCSCredentials:
         self.credential_type = credential_type
         if sa_key_file:
             assert credential_type == CredentialType.SERVICE_ACCOUNT_JSON
-            self.sa_key_path = sa_key_file
+        self.sa_key_path = sa_key_file
 
     def serialized_credentials(self) -> Dict[str, str]:
-        return {
-            GCS_CREDENTIAL_TYPE: self.credential_type.value,
-            GCS_SA_KEY_PATH: self.sa_key_file,
-        }
+        serialized = {GCS_CREDENTIAL_TYPE: self.credential_type.name}
+        if self.sa_key_path:
+            serialized[GCS_SA_KEY_PATH] = self.sa_key_path
+        return serialized
 
     def gcp_credentials(self) -> google.auth.credentials.Credentials:
         credentials = None
