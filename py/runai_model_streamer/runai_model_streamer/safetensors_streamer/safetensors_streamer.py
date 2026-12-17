@@ -299,7 +299,7 @@ class SafetensorsStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
         """
-        # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
+        # None = no filter. str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.
         if isinstance(tensor_names, str):
             raise ValueError("tensor_names must be a collection of names, not a single str")

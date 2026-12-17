@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from runai_model_streamer.libstreamer import (
@@ -70,7 +71,6 @@ def runai_start() -> t_streamer:
     streamer = t_streamer(0)
     error_code = dll.fn_runai_start(ctypes.byref(streamer))
     if error_code != SUCCESS_ERROR_CODE:
-        # Changed from Exception to ValueError
         raise ValueError(
             f"Could not open streamer in libstreamer due to: {runai_response_str(error_code)}"
         )
