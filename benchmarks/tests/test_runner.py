@@ -391,7 +391,7 @@ class RunnerTest(unittest.TestCase):
             with mock.patch.object(runner.subprocess, "run", side_effect=OSError):  # no nvidia-smi: not told
                 self.assertIsNone(runner.gpu_used_gib())
                 self.assertIsNone(runner.misfit("cuda", 61.0))
-        with mock.patch.object(runner, "gpus_in_use", lambda group, nproc=None: {0: 40.0} if group == "cuda" else {}):
+        with mock.patch.object(runner, "gpus_in_use", lambda group, nproc=None, env=None: {0: 40.0} if group == "cuda" else {}):
             _, out = self.run_bench(gpus=1, repeats=1, tests="streamer_cuda")
         self.assertEqual(out["environment"]["gpus_in_use"], {"0": 40.0})
         with open(os.path.splitext(self.out)[0] + ".md") as f:
@@ -624,18 +624,25 @@ class RunnerTest(unittest.TestCase):
             stop.set()
             t.join()
         # a thread that exits during the quiet window itself is still seen
-        started = threading.Event()
+        started, release = threading.Event(), threading.Event()
 
         def short_lived():
             started.set()
-            time.sleep(0.02)
+            release.wait()
+
+        def exit_during_quiet(_wait_s):
+            release.set()
+            t2.join()
+
         t2 = threading.Thread(target=short_lived)
         t2.start()
         try:
             started.wait()
-            _, left2, cpu2 = worker.quiet(before, None, 0.1)
+            with mock.patch.object(worker.time, "sleep", side_effect=exit_during_quiet):
+                _, left2, cpu2 = worker.quiet(before, None, 0.1)
             self.assertEqual((len(left2), len(worker.busy(left2, cpu2))), (1, 1))
         finally:
+            release.set()
             t2.join()
 
     def test_a_machine_left_unclean_by_a_run_or_busy_before_it_is_a_warning(self):
@@ -651,7 +658,7 @@ class RunnerTest(unittest.TestCase):
             "1.00 GiB more /dev/shm in use after the run than before it",
             "1.00 GiB more locked memory in use after the run than before it", "processes left by the run: daemon (77)"])
         states = iter([left, clean])
-        with (mock.patch.object(runner, "machine_state", lambda group, nproc=None: next(states)),
+        with (mock.patch.object(runner, "machine_state", lambda group, nproc=None, env=None: next(states)),
               mock.patch.object(runner.time, "sleep")):
             self.assertEqual(runner.settled("dist", 2, clean, wait_s=60), clean)  # given time to go
         with (mock.patch.object(runner, "machine_state", return_value=busy),
@@ -659,7 +666,7 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(runner.settled("dist", 2, busy, wait_s=60), busy)  # pre-existing load: do not wait
             sleep.assert_not_called()
         states = iter([clean] + [left] * 9)
-        with (mock.patch.object(runner, "machine_state", lambda group, nproc=None: next(states)),
+        with (mock.patch.object(runner, "machine_state", lambda group, nproc=None, env=None: next(states)),
               mock.patch.object(runner, "LEFT_WAIT_S", 0)):
             _, out = self.run_bench(tests="streamer_cpu", repeats=1)
         self.assertIn("processes left by the run: daemon (77)", out["results"][0]["runs"][0]["warnings"])
@@ -680,6 +687,39 @@ class RunnerTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": ""}):
                 self.assertEqual(runner.gpu_processes("cuda"), 0)
                 run.assert_not_called()
+
+    def test_machine_checks_use_child_env_gpu_visibility(self):
+        child_env = {"CUDA_VISIBLE_DEVICES": "2"}
+        with (mock.patch.dict(os.environ, {}, clear=False),
+              mock.patch.object(runner, "gpu_memory_gib", return_value=[80.0, 80.0, 80.0])):
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            with mock.patch.object(runner.subprocess, "run",
+                                   return_value=mock.Mock(returncode=0, stdout="4\n4\n40960\n")) as run:
+                self.assertEqual(runner.gpus_in_use("cuda", env=child_env), {0: 40.0})
+                self.assertEqual(runner.gpus_in_use("cpu", env=child_env), {})
+                self.assertEqual(run.call_count, 1)  # CPU test did not query nvidia-smi
+            with mock.patch.object(runner.subprocess, "run",
+                                   return_value=mock.Mock(returncode=0, stdout="101\n")) as run:
+                self.assertEqual(runner.gpu_processes("cuda", env=child_env), 1)
+                self.assertEqual(run.call_args[0][0][:3], ["nvidia-smi", "-i", "2"])
+                run.reset_mock()
+                self.assertEqual(runner.gpu_processes("cpu", env=child_env), 0)
+                run.assert_not_called()
+
+    def test_failed_runs_retain_page_cache_state_and_warnings(self):
+        with mock.patch.object(runner, "evict", return_value=None):
+            code, out = self.run_bench(launch=lambda cmd: ("", "boom", "timed out after 3600 s"),
+                                       tests="streamer_cpu", repeats=1)
+        self.assertEqual(code, 1)
+        self.assertIs(out["results"][0]["runs"][0]["page_cache_checked"], False)
+        self.assertEqual(markdown._page_cache([out]), "evicted, not verified")
+        with mock.patch.object(runner, "evict", return_value=2 << 30):
+            code, out = self.run_bench(launch=lambda cmd: ('RESULT {"startup_s": 1, "gib": 1, "tensors": 1, '
+                                                           '"pkg": null, "errors": []}', "", None),
+                                       gpus=1, repeats=1, vllm=True, tests="vllm_streamer")
+        self.assertEqual(code, 1)
+        self.assertEqual(out["results"][0]["runs"][0]["warnings"], ["2.0 GiB still in the page cache before the run"])
+        self.assertEqual(markdown._page_cache([out]), "not fully evicted before 1 run")
 
     def test_a_local_build_of_anything_but_the_streamer_is_a_warning(self):
         self.assertEqual(runner.local_builds({"runai-model-streamer": "local build", "torch": "2.9.0"}), [])

@@ -108,9 +108,9 @@ def differs(got, want):
 
 
 def placement(tensors, device):
-    """Errors for the tensors, (name, tensor) pairs, that are not on device: one left in host memory, or
+    """Errors for the tensors, (name, tensor-or-device) pairs, that are not on device: one left in host memory, or
     mapped from the file, would only be read when it is validated, after the clock has stopped."""
-    bad = [(n, t.device) for n, t in tensors if t.device != device]
+    bad = [(n, getattr(x, "device", x)) for n, x in tensors if getattr(x, "device", x) != device]
     return [f"{bad[0][0]}: on {bad[0][1]}, not on {device} ({len(bad)} tensors)"] if bad else []
 
 
@@ -286,12 +286,12 @@ def distributed(a):
                   VALIDATE_MAX_MIB)
     loader = loader_of(a.child)
 
-    kept, seen, nbytes = {}, {}, 0
+    kept, seen, devices, nbytes = {}, {}, {}, 0
     torch.zeros(1, device="cuda")
     engine = dist.new_group(backend="nccl")  # stands for the engine's own communicator; never the loader's
+    stats = disk_stats(files[0]) if rank == 0 and not is_remote(a.model_dir) else None
     dist.barrier(group=engine)
     dist.barrier(group=lineup)
-    stats = disk_stats(files[0]) if rank == 0 and not is_remote(a.model_dir) else None
     torch.cuda.synchronize()
     ru0 = resource.getrusage(resource.RUSAGE_SELF)
     threads0 = set(os.listdir("/proc/self/task"))
@@ -299,6 +299,7 @@ def distributed(a):
     t0 = time.perf_counter()
     for name, t in load(loader, files, "cuda", distributed=True):
         seen[name] = facts(t)
+        devices[name] = t.device
         nbytes += seen[name][1]
         if name in keep:
             kept[name] = t
@@ -311,7 +312,7 @@ def distributed(a):
     after = quiet(threads0, stats)  # on every rank, so that no rank is validating (reading the files) meanwhile
     dist.barrier(group=lineup)
 
-    errors = placement(kept.items(), torch.device("cuda", local))
+    errors = placement(devices.items(), torch.device("cuda", local))
     errors += check(seen, {n: kept[n] for n in chosen if n in kept}, expected, where)
     kept_gib = sum(t.numel() * t.element_size() for t in kept.values()) / GIB
     r = {"rank": rank, "rank_s": round(t_rank, 3), "load_s": round(wall, 3), "gib": round(nbytes / GIB, 2),

@@ -40,8 +40,9 @@ class CheatTest(unittest.TestCase):
         """What a rank's validation says of a load: (name, tensor) pairs, of which it keeps keep (default: all)."""
         loaded = list(loaded)
         seen = {n: self.worker.facts(t) for n, t in loaded}
+        devices = {n: t.device for n, t in loaded}
         kept = {n: t for n, t in loaded if keep is None or n in keep}
-        return self.worker.placement(kept.items(), torch.device(device)) + self.worker.check(seen, kept, self.expected, self.where)
+        return self.worker.placement(devices.items(), torch.device(device)) + self.worker.check(seen, kept, self.expected, self.where)
 
     def honest(self):
         return [(n, t.clone()) for n, t in self.tensors.items()]
@@ -59,6 +60,16 @@ class CheatTest(unittest.TestCase):
         errors = self.errors(self.honest(), device="cuda:0")
         self.assertEqual(len(errors), 1)
         self.assertIn("not on cuda:0 (64 tensors)", errors[0])
+
+    def test_non_owned_misplaced_tensor_in_distributed_is_caught(self):
+        names = sorted(self.expected)
+        keep = self.worker.share(names, 0, WORLD, "0000000000000000")
+        non_owned = next(n for n in names if n not in keep)
+        devices = {n: torch.device("cpu") if n == non_owned else torch.device("cuda", 0) for n in names}
+        self.assertEqual(self.worker.placement(devices.items(), torch.device("cuda", 0)),
+                         [f"{non_owned}: on cpu, not on cuda:0 (1 tensors)"])
+        all_gpu = {n: torch.device("cuda", 0) for n in names}
+        self.assertEqual(self.worker.placement(all_gpu.items(), torch.device("cuda", 0)), [])
 
     def test_a_late_background_fill_is_caught(self):
         before = set(os.listdir("/proc/self/task"))

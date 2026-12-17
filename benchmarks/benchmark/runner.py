@@ -33,7 +33,7 @@ def gpu_count():
     return len(gpu_memory_gib())
 
 
-def gpu_used_gib():
+def gpu_used_gib(env=None):
     """The memory already in use on each GPU the tests can see, in GiB, as nvidia-smi reports it, or None
     where that cannot be told. Asked of nvidia-smi and not of torch, so that this process does not
     itself hold memory on the GPUs it is about to measure."""
@@ -41,20 +41,24 @@ def gpu_used_gib():
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=60)
         used = [float(x) / 1024 for x in out.stdout.split()]
-        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        visible = (os.environ if env is None else env).get("CUDA_VISIBLE_DEVICES")
         if visible is not None:  # nvidia-smi lists every GPU, the tests see only these
             used = [used[int(i)] for i in visible.split(",") if i.strip()]
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
         return None
-    return used if used and len(used) == gpu_count() else None
+    if not used:
+        return None
+    if env is not None and env.get("CUDA_VISIBLE_DEVICES") != os.environ.get("CUDA_VISIBLE_DEVICES"):
+        return used
+    return used if len(used) == gpu_count() else None
 
 
-def gpu_processes(group, nproc=None):
+def gpu_processes(group, nproc=None, env=None):
     """How many processes nvidia-smi lists on the GPUs this group loads to, or None where it cannot tell."""
     gpus = gpus_of(group, nproc)
     if not gpus:
         return 0
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+    visible = (os.environ if env is None else env).get("CUDA_VISIBLE_DEVICES")
     if visible is not None:  # nvidia-smi lists every GPU, the tests see only these
         phys = [x.strip() for x in visible.split(",") if x.strip()]
         ids = [phys[i] for i in gpus if i < len(phys)]
@@ -84,7 +88,7 @@ def own_processes():
     return out
 
 
-def machine_state(group, nproc=None):
+def machine_state(group, nproc=None, env=None):
     """What others, or a run, may leave on the machine: GPU memory in use, GPU processes, /dev/shm, locked
     memory and this user's processes."""
     try:
@@ -96,8 +100,8 @@ def machine_state(group, nproc=None):
         shm = shutil.disk_usage("/dev/shm").used
     except OSError:
         shm = None
-    return {"gpus_in_use": gpus_in_use(group, nproc), "gpu_processes": gpu_processes(group, nproc), "shm": shm,
-            "locked": locked, "processes": own_processes()}
+    return {"gpus_in_use": gpus_in_use(group, nproc, env), "gpu_processes": gpu_processes(group, nproc, env),
+            "shm": shm, "locked": locked, "processes": own_processes()}
 
 
 def leftover_warnings(before, after):
@@ -128,11 +132,11 @@ def machine_warnings(before, after):
     return out + leftover_warnings(before, after)
 
 
-def settled(group, nproc, before, wait_s=None):
+def settled(group, nproc, before, wait_s=None, env=None):
     """The machine's state after a run, given up to wait_s (LEFT_WAIT_S) for GPU memory and processes to go."""
     end = time.monotonic() + (LEFT_WAIT_S if wait_s is None else wait_s)
     while True:
-        after = machine_state(group, nproc)
+        after = machine_state(group, nproc, env)
         if not leftover_warnings(before, after) or time.monotonic() > end:
             return after
         time.sleep(1)
@@ -149,11 +153,14 @@ def gpus_of(group, nproc=None):
     return list(range(nproc or 0)) if group == "dist" else [0] if group == "cuda" else []
 
 
-def gpus_in_use(group, nproc=None):
+def gpus_in_use(group, nproc=None, env=None):
     """{GPU: GiB in use} for the GPUs a destination loads to that something else is already using.
     A GPU nobody uses still shows a few MiB, so a little is not counted."""
-    used = gpu_used_gib() or []
-    return {i: round(used[i], 1) for i in gpus_of(group, nproc) if i < len(used) and used[i] > GPU_IDLE_GIB}
+    gpus = gpus_of(group, nproc)
+    if not gpus:
+        return {}
+    used = gpu_used_gib(env) or []
+    return {i: round(used[i], 1) for i in gpus if i < len(used) and used[i] > GPU_IDLE_GIB}
 
 
 def host_memory_gib():
@@ -404,9 +411,9 @@ def run_once(a, test, files, remote, env, tag, profile=None):
     cmd = [sys.executable]
     if is_dist(test):
         cmd += ["-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.nproc}"]
-    before = machine_state(group_of(test), a.nproc)
+    before = machine_state(group_of(test), a.nproc, env)
     out, err, killed = launch(cmd + args, env, TIMEOUT_S)
-    warnings += machine_warnings(before, settled(group_of(test), a.nproc, before))
+    warnings += machine_warnings(before, settled(group_of(test), a.nproc, before, env=env))
     if download_s is not None:
         clear(a.scratch_dir)
         remove(extras)
@@ -415,7 +422,7 @@ def run_once(a, test, files, remote, env, tag, profile=None):
             f.write(out + "\n--- stderr ---\n" + err)
     line = next((l for l in out.splitlines() if l.startswith("RESULT ")), None)
     if killed or not line:
-        return {"failed": killed or (err or out)[-1500:]}, None
+        return failed_record(killed or (err or out)[-1500:], warnings, cache_checked)
 
     raw = json.loads(line[7:])
     if is_vllm(test):
@@ -477,6 +484,15 @@ def after_the_clock(ranks):
     return out
 
 
+def failed_record(reason, warnings, cache_checked):
+    r = {"failed": reason}
+    if cache_checked is False:
+        r["page_cache_checked"] = False
+    if warnings:
+        r["warnings"] = warnings
+    return r, None
+
+
 def vllm_record(a, test, raw, out, err, warnings, download_s=None, cache_checked=None):
     """A vLLM run's record. Its load time is the weight loading step, which every rank times itself and
     prints: the slowest rank's counts, with the download before it for a loader that needed one. vLLM's
@@ -485,7 +501,7 @@ def vllm_record(a, test, raw, out, err, warnings, download_s=None, cache_checked
     ranks = a.nproc if is_dist(test) else 1
     weights = [float(s) for s in re.findall(r"^WEIGHTS ([\d.]+)", out, re.M)]
     if len(weights) < ranks or not max(weights):
-        return {"failed": f"{len(weights)} of {ranks} ranks reported a weight loading time"}, None
+        return failed_record(f"{len(weights)} of {ranks} ranks reported a weight loading time", warnings, cache_checked)
     took = re.findall(r"Model loading took ([\d.]+) GiB memory and ([\d.]+) seconds", out + err)[-ranks:]
     load_s = round(max(weights) + (download_s or 0), 3)
     r = {"load_s": load_s, "gibps": round(raw["gib"] / load_s, 2) if load_s else 0.0, "startup_s": raw["startup_s"]}
@@ -578,7 +594,7 @@ def run(a, remote):
     environment = describe_machine(a, remote)
     busy = {}
     for name in names:
-        busy.update(gpus_in_use(group_of(name), a.nproc))
+        busy.update(gpus_in_use(group_of(name), a.nproc, env))
     if busy:  # the numbers are then not this machine's best, and the results have to say so
         environment["gpus_in_use"] = {str(i): gib for i, gib in sorted(busy.items())}
         print("warning: something else is using " + ", ".join(f"GPU {i} ({gib} GiB)" for i, gib in sorted(busy.items()))
