@@ -17,5 +17,6 @@
         obj_get_backend_config;
         obj_list_files;
         obj_free_file_list;
+        obj_write;
     local: *;
 };

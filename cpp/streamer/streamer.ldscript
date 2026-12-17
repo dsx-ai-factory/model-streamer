@@ -51,6 +51,7 @@ RUNAI_FILE_STREAMER_1.0 {
         runai_file_streamer_set_credentials;
         runai_file_streamer_set_fs_strategy;
         runai_file_streamer_request;
+        runai_file_streamer_write_request;
         runai_file_streamer_response;
         runai_file_streamer_response_str;
         runai_file_streamer_probe_direct_block_size;

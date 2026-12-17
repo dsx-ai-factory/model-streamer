@@ -149,6 +149,43 @@ int runai_file_streamer_request(
     RunaiFileStreamerDevice device
 );
 
+// Multi-request write: create objects in object storage from memory.
+//
+// A submission is a list of objects; each is written from an optional header in host memory followed
+// by its ranges, concatenated in the order given. A range is a (source pointer, size) on `device`.
+//
+// num_files    : number of objects to create
+// paths        : object storage URIs, one per object (e.g. "s3://bucket/key")
+// headers      : per object, bytes in HOST memory written before its ranges; may be NULL for none
+// header_sizes : per object, size of its header in bytes; may be NULL when headers is NULL
+// num_ranges   : number of ranges for each object
+// range_srcs   : flat array of sum(num_ranges) source pointers, grouped by object in the order of paths
+// range_sizes  : flat array of sum(num_ranges) range sizes in bytes
+// device       : where the range sources live - one device for the whole submission
+//
+// RESPONSE COUNT - a submission owes exactly num_files responses, one per object, with index 0,
+// delivered by runai_file_streamer_response. Success means the object exists in full; on any other
+// code it was not created.
+//
+// SOURCE LIFETIME - a header and the sources of an object must stay valid and UNCHANGED until that
+// object's response is delivered. For a device source, any work that produces its contents must have
+// completed before this call: the streamer copies on its own stream.
+//
+// An object with nothing to write (no header and no bytes in its ranges) returns
+// InvalidParameterError for the whole submission, and commits nothing.
+int runai_file_streamer_write_request(
+    void * streamer,
+    RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,
+    unsigned num_files,
+    const char ** paths,
+    const void ** headers,
+    size_t * header_sizes,
+    unsigned * num_ranges,
+    void ** range_srcs,
+    size_t * range_sizes,
+    RunaiFileStreamerDevice device
+);
+
 // Multi-request response. Returns the next ready range from any in-flight submission.
 //  out_submission_id : set to the owning submission's id (which submission this response is for).
 //  file_index, index : the file, and the index of the range within that file, as submitted.

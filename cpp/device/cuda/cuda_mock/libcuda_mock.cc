@@ -202,6 +202,12 @@ CUresult cuMemcpyDtoDAsync_v2(CUdeviceptr dst, CUdeviceptr src, size_t bytesize,
     return CUDA_SUCCESS;
 }
 
+CUresult cuMemcpyDtoHAsync_v2(void * dst, CUdeviceptr src, size_t bytesize, CUstream)
+{
+    std::memcpy(dst, reinterpret_cast<const void *>(src), bytesize);
+    return CUDA_SUCCESS;
+}
+
 CUresult cuMemsetD8Async(CUdeviceptr dst, unsigned char value, size_t bytesize, CUstream)
 {
     std::memset(reinterpret_cast<void *>(dst), value, bytesize);

@@ -111,6 +111,9 @@ struct S3ClientWrapper
          void (*free_file_list)(common::backend_api::ObjectFileEntry_t*, unsigned) = nullptr;
          common::backend_api::ObjectShutdownPolicy_t (*get_backend_shutdown_policy)() = nullptr;
          common::backend_api::ResponseCode_t (*get_backend_config)(common::backend_api::ObjectBackendHandle_t, const char*, char*, unsigned int*) = nullptr;
+
+         // Optional: null when the plugin cannot write objects.
+         common::backend_api::ResponseCode_t (*write)(common::backend_api::ObjectClientHandle_t, const char*, size_t, common::backend_api::ObjectWriteSource_t, void*) = nullptr;
       };
 
       struct BackendHandle
@@ -149,6 +152,9 @@ struct S3ClientWrapper
 
       common::ResponseCode async_read(const Params & params, backend_api::ObjectRequestId_t request_id, const Range & ranges, char * buffer);
       common::ResponseCode async_read_response(std::vector<backend_api::ObjectCompletionEvent_t> & event_buffer, unsigned max_events_to_retrieve);
+
+      // Blocking. InvalidParameterError when the plugin has no write support.
+      common::ResponseCode write(const std::string & uri, size_t total_size, backend_api::ObjectWriteSource_t source, void * context);
 
       // In-flight window (bytes) the backend advertises for submission throttling, via
       // obj_get_backend_config("max_inflight_bytes"). Returns SIZE_MAX (unbounded) when

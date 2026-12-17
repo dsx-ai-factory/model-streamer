@@ -93,6 +93,12 @@ class Device
     virtual common::ResponseCode memcpy_h2d_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) = 0;
     virtual common::ResponseCode memcpy_d2d_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) = 0;
 
+    // Device memory to host memory. Not every device can be read back, hence the default.
+    virtual common::ResponseCode memcpy_d2h_async(void * /* dst */, const void * /* src */, size_t /* bytesize */, StreamHandle /* stream */)
+    {
+        return common::ResponseCode::UnsupportedDeviceType;
+    }
+
     // Fills alignment padding without a round trip through the host.
     virtual common::ResponseCode memset_async(void * dst, unsigned char value, size_t bytesize, StreamHandle stream) = 0;
 

@@ -15,6 +15,7 @@ runai_cc_auto_library(
         "//streamer/impl/workload",
         "//streamer/impl/filesystem_worker",
         "//streamer/impl/object_storage_worker",
+        "//streamer/impl/object_writer",
         "//streamer/impl/request",
         "//streamer/impl/submissions:submissions_mgr",
         "//streamer/impl/pools:backend_pools",

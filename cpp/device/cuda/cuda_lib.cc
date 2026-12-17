@@ -73,6 +73,7 @@ bool load_symbols(void * handle, CudaLib & lib)
     // explicit stream, so the legacy names keep the meaning the signatures describe.
     ok &= resolve(handle, lib.cuMemcpyHtoDAsync,         "cuMemcpyHtoDAsync_v2", "cuMemcpyHtoDAsync");
     ok &= resolve(handle, lib.cuMemcpyDtoDAsync,         "cuMemcpyDtoDAsync_v2", "cuMemcpyDtoDAsync");
+    ok &= resolve(handle, lib.cuMemcpyDtoHAsync,         "cuMemcpyDtoHAsync_v2", "cuMemcpyDtoHAsync");
     ok &= resolve(handle, lib.cuMemsetD8Async,           "cuMemsetD8Async");
 
     return ok;

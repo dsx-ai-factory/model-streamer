@@ -549,6 +549,101 @@ common::ResponseCode Streamer::async_request(
     return common::ResponseCode::Success;
 }
 
+common::ResponseCode Streamer::async_write_request(
+    std::vector<FileWrite> & request,
+    common::Device device,
+    SubmissionId * out_submission_id)
+{
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = 0;
+    }
+
+    // Everything is checked before an id is minted, so a rejected submission owes no responses.
+    size_t total_bytes = 0;
+    std::vector<FileRanges> probe;
+    probe.reserve(request.size());
+    for (const auto & file : request)
+    {
+        if (try_parse_uri(file.path) == nullptr)
+        {
+            LOG(ERROR) << "Write destination is not an object storage URI: " << file.path;
+            return common::ResponseCode::InvalidParameterError;
+        }
+
+        if (file.header_size > 0 && file.header == nullptr)
+        {
+            LOG(ERROR) << "Header is null for " << file.path;
+            return common::ResponseCode::InvalidParameterError;
+        }
+
+        size_t file_bytes = file.header_size;
+        for (const auto & range : file.ranges)
+        {
+            if (range.size > 0 && range.src == nullptr)
+            {
+                LOG(ERROR) << "Source buffer is null for " << file.path;
+                return common::ResponseCode::InvalidParameterError;
+            }
+            file_bytes += range.size;
+        }
+
+        if (file_bytes == 0)
+        {
+            LOG(ERROR) << "Nothing to write to " << file.path;
+            return common::ResponseCode::InvalidParameterError;
+        }
+        total_bytes += file_bytes;
+
+        // lock_object_plugin classifies only files that carry ranges
+        probe.push_back(FileRanges{ file.path, { ReadRange{ 0, file_bytes, nullptr } } });
+    }
+
+    if (const auto ret = lock_object_plugin(probe); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    if (request.size() > std::numeric_limits<unsigned>::max())
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    const SubmissionId submission_id = _submissions.generate();
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = submission_id;
+    }
+
+    if (request.empty())
+    {
+        return common::ResponseCode::Success;
+    }
+
+    // fd limit, client stop and cleanup - the same one-time setup an object storage read does
+    handle_s3(0, request[0].path);
+
+    std::call_once(_object_writer_init_flag, [this]()
+    {
+        _object_writer = std::make_unique<ObjectWriter>(
+            ObjectWriter::Params{ _config->s3_concurrency, _config->s3_block_bytesize },
+            [state = _credentials_state]() { return state->get(); },
+            _device_writer,
+            _responder);
+    });
+
+    const auto expected_responses = static_cast<unsigned>(request.size());
+    _submissions.add(submission_id, expected_responses, total_bytes);
+    _responder->increment(expected_responses);
+
+    for (unsigned i = 0; i < expected_responses; ++i)
+    {
+        _object_writer->submit(submission_id, i, std::move(request[i]), device);
+    }
+
+    return common::ResponseCode::Success;
+}
+
 void Streamer::drain_undispatched(SubmissionId submission_id, std::vector<Workload> & workloads, size_t from)
 {
     LOG(ERROR) << "Submission " << submission_id << " failed to dispatch; draining undispatched workloads as errors";

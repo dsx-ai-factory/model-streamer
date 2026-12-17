@@ -144,6 +144,14 @@ void S3ClientWrapper::BackendHandle::resolve_api()
     require(api.free_file_list,              "obj_free_file_list");
     require(api.get_backend_shutdown_policy, "obj_get_backend_shutdown_policy");
     require(api.get_backend_config,          "obj_get_backend_config");
+
+    try
+    {
+        api.write = dylib_ptr->dlsym<decltype(api.write)>("obj_write");
+    }
+    catch (...)
+    {
+    }
 }
 
 S3ClientWrapper::BackendHandle::~BackendHandle()
@@ -332,6 +340,16 @@ common::ResponseCode S3ClientWrapper::async_read_response(std::vector<backend_ap
         event_buffer.resize(out_num_events_retrieved);
     }
     return ret;
+}
+
+common::ResponseCode S3ClientWrapper::write(const std::string & uri, size_t total_size, backend_api::ObjectWriteSource_t source, void * context)
+{
+    if (_backend_handle->api.write == nullptr)
+    {
+        LOG(ERROR) << "The object storage plugin for " << uri << " cannot write objects";
+        return common::ResponseCode::InvalidParameterError;
+    }
+    return _backend_handle->api.write(_s3_client, uri.c_str(), total_size, source, context);
 }
 
 common::ResponseCode S3ClientWrapper::list_files(

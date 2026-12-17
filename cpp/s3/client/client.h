@@ -84,6 +84,10 @@ struct S3Client : S3ClientBase
     common::ResponseCode list_files(const char* prefix, int is_recursive,
                                     std::vector<std::pair<std::string, size_t>>& results);
 
+    // Blocking. The CRT splits the object into parts and uploads them in parallel.
+    common::ResponseCode write(const char* path, size_t total_size,
+                               common::backend_api::ObjectWriteSource_t source, void* context);
+
     // Stop sending requests to the object store
     // Requests that were already sent cannot be cancelled, since the Aws S3CrtClient does not support aborting requests
     // The S3CrtClient d'tor will wait for response of all teh sent requests, which can take a while
