@@ -2,6 +2,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
  * SPDX-FileCopyrightText: Copyright (c) 2026 Sai Nivedh
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -17,6 +18,7 @@
 
 #include "utils/logging/logging.h"
 #include "utils/random/random.h"
+#include "utils/semver/semver.h"
 
 namespace runai::llm::streamer::common
 {
@@ -101,6 +103,21 @@ TEST(Description, InternalRetryableFileAccessError)
 {
     EXPECT_STREQ(description(static_cast<int>(ResponseCode::RetryableFileAccessError)),
                  "Retryable object storage file access error");
+}
+
+// s3_wrapper reads the minimum glibc version out of this message.
+TEST(Description, GlibcPrerequisite_Parses_As_A_Version)
+{
+    const utils::Semver version(description(static_cast<int>(ResponseCode::GlibcPrerequisite)));
+    EXPECT_EQ(version, utils::Semver(2, 28));
+}
+
+TEST(ResponseCodeFrom, Every_Code_Round_Trips)
+{
+    for (int code = 0; code < static_cast<int>(ResponseCode::__Max); ++code)
+    {
+        EXPECT_EQ(response_code_from(code), static_cast<ResponseCode>(code));
+    }
 }
 
 }; // namespace runai::llm::streamer::common
