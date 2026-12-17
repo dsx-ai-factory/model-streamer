@@ -125,7 +125,6 @@ class DirectDistributionSource:
         return True
 
     def settle(self) -> None:
-        """Join the read release_ahead() started, if any."""
         self.wait_ahead()
 
     def close(self) -> None:

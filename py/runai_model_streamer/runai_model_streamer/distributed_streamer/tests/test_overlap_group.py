@@ -85,7 +85,8 @@ class Job:
                                return_value=self.free_by_rank[self.my_rank])
         else:
             own = patch.object(DistributedStreamer, "get_device_free_memory", side_effect=own_reading)
-        with patch.object(module, "can_measure_device_memory", return_value=True), \
+        with patch.dict(os.environ, {"RUNAI_STREAMER_DIST_GLOBAL": "0"}), \
+                patch.object(module, "can_measure_device_memory", return_value=True), \
                 patch.object(module, "_group_cache", {("discovery",): self.discovery}), \
                 patch.object(module, "_caches_for_this_job", return_value=None), \
                 patch.object(module, "_distribution_is_lost", return_value=False), \
@@ -152,6 +153,47 @@ class TestTheDecisionLeavesTheGroupToTheBuilder(unittest.TestCase):
         self.assertFalse(streamer.is_distributed)
         job.events.create_group.assert_not_called()
         job.events.abandon_builder.assert_called_once_with()
+
+    def test_second_load_after_low_memory_fallback_uses_same_memory_check_path_on_every_node(self):
+        """After one node falls back for low memory and keeps its builder while another adopts its
+        group, a second load in the same context must still run the discovery gather on both."""
+        nodes = [[0, 1], [2, 3]]
+        first_free = [self.required + 10, self.required + 10, self.required + 10, self.required - 1]
+        second_free = [self.required + 10] * 4
+
+        job0 = Job(first_free, my_rank=0, groups_by_ranks=nodes)
+        job1 = Job(first_free, my_rank=2, groups_by_ranks=nodes)
+        node0 = job0.streamer()
+        node1 = job1.streamer()
+        node0.distributed_streamer.builder = MagicMock(name="builder0")
+        node1.distributed_streamer.builder = MagicMock(name="builder1")
+
+        # Load 1: node 0 distributes and adopts its group; node 1 falls back and keeps its builder.
+        with job0.patched():
+            node0.set_is_distributed(True, "cuda:0")
+        with job1.patched():
+            node1.set_is_distributed(True, "cuda:0")
+        self.assertTrue(node0.is_distributed)
+        self.assertFalse(node1.is_distributed)
+
+        node0.distributed_streamer.builder = None
+        node0.distributed_streamer.distribution_group = MagicMock(name="held_group")
+        node0.distributed_streamer.group_job = None
+
+        # Load 2 in the same context: Job.patched() asserts all_reduce is never called.
+        job0.free_by_rank = list(second_free)
+        job1.free_by_rank = list(second_free)
+        with job0.patched():
+            node0.set_is_distributed(True, "cuda:0")
+        with job1.patched():
+            node1.set_is_distributed(True, "cuda:0")
+
+        self.assertTrue(node0.is_distributed)
+        self.assertTrue(node1.is_distributed)
+        self.assertEqual(job0.events.all_gather.call_count, 2)
+        self.assertEqual(job1.events.all_gather.call_count, 2)
+        job0.events.create_group.assert_not_called()
+        job1.events.create_group.assert_not_called()
 
 
 class TestJoinGroup(unittest.TestCase):
@@ -222,8 +264,10 @@ class TestTheGroupBuilder(unittest.TestCase):
         self.events = []
         self.threads = []
         self.group = MagicMock(name="distribution_group")
-        for name in ("_group_cache", "_abandoned_builds"):
-            patcher = patch.object(module, name, {} if name == "_group_cache" else [])
+        for name, value in (("_group_cache", {}), ("_abandoned_builds", []),
+                            ("_distribution_lost_for_job", object()),
+                            ("_caches_for_this_job", lambda: "job")):
+            patcher = patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -261,16 +305,18 @@ class TestTheGroupBuilder(unittest.TestCase):
         self.assertEqual(target.group_job, "job")
         self.assertIsNone(builder._streamer.distribution_group, "the group has one holder")
 
-    def test_adopt_hands_over_the_group_and_raises_what_the_build_raised(self):
+    def test_adopt_hands_over_the_group_marks_distribution_lost_and_raises_warmup_error(self):
         target = _distributedStreamer(MagicMock())
-        with self.patched(all_reduce=RuntimeError("the first collective timed out")):
+        with self.patched(all_reduce=RuntimeError("the first collective timed out")), \
+                patch.object(module, "_lose_distribution") as lose:
             builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
             with self.assertRaisesRegex(RuntimeError, "timed out"):
                 builder.adopt(target)
+        lose.assert_called_once_with()
         self.assertRegex(str(builder.failure()), "timed out")
         self.assertIs(target.distribution_group, self.group, "the exit poisons and releases it")
 
-    def test_abandoning_a_build_in_progress_leaves_the_thread_to_retire_its_group(self):
+    def test_abandoning_an_uncached_device_build_destroys_it_on_the_caller_thread(self):
         hold = threading.Event()
         with self.patched(hold=hold), \
                 patch("torch.distributed.destroy_process_group") as destroy:
@@ -280,10 +326,77 @@ class TestTheGroupBuilder(unittest.TestCase):
             self.assertEqual(module._abandoned_builds, [builder], "the next load waits for it")
             hold.set()
             builder.wait()
+            destroy.assert_not_called()
+            self.assertNotIn(("retired",), module._group_cache)
+            self.assertIs(builder._streamer.distribution_group, self.group)
+
+            module._wait_for_abandoned_builds()
+            destroy.assert_called_once_with(group=self.group)
+        self.assertEqual(module._abandoned_builds, [])
+        self.assertIsNone(builder._streamer.distribution_group)
+        self.assertIsNone(builder.failure())
+
+    def test_abandoning_a_cached_gloo_build_retires_without_destroying(self):
+        hold = threading.Event()
+        module._group_cache[("local",)] = self.group
+        with self.patched(hold=hold), \
+                patch("torch.distributed.destroy_process_group") as destroy:
+            builder = _GroupBuilder(builder_params("gloo"), torch.device("cpu"))
+            builder.abandon()
+            hold.set()
+            builder.wait()
+            module._wait_for_abandoned_builds()
+        destroy.assert_not_called()
+        self.assertNotIn(("local",), module._group_cache)
+        self.assertIn(self.group, module._group_cache[("retired",)])
+        self.assertIsNone(builder._streamer.distribution_group)
+
+    def test_abandoned_device_group_is_destroyed_even_when_warmup_failed_and_distribution_is_lost(self):
+        hold = threading.Event()
+        with self.patched(hold=hold, all_reduce=RuntimeError("warmup timed out")), \
+                patch("torch.distributed.destroy_process_group") as destroy, \
+                patch.object(module, "_distribution_is_lost", return_value=True):
+            builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
+            builder.abandon()
+            hold.set()
+            builder.wait()
+            destroy.assert_not_called()
+
+            module._wait_for_abandoned_builds()
+            destroy.assert_called_once_with(group=self.group)
+        self.assertEqual(module._abandoned_builds, [])
+        self.assertIsNone(builder._streamer.distribution_group)
+
+    def test_abandoned_device_group_finishing_after_lost_early_return_is_destroyed_later(self):
+        hold = threading.Event()
+        with self.patched(hold=hold), \
+                patch("torch.distributed.destroy_process_group") as destroy, \
+                patch.object(module, "_distribution_is_lost", return_value=True):
+            builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
+            builder.abandon()
+            module._wait_for_abandoned_builds()
+            self.assertEqual(module._abandoned_builds, [builder])
+            destroy.assert_not_called()
+
+            hold.set()
+            builder.wait()
+            _distributedStreamer(MagicMock()).__exit__(None, None, None)
+            destroy.assert_called_once_with(group=self.group)
+        self.assertEqual(module._abandoned_builds, [])
+
+    def test_abandoned_device_group_from_dead_job_is_retired_not_destroyed(self):
+        hold = threading.Event()
+        with self.patched(hold=hold), \
+                patch("torch.distributed.destroy_process_group") as destroy:
+            builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
+            builder.abandon()
+            hold.set()
+            builder.wait()
+            with patch.object(module, "_caches_for_this_job", return_value="next_job"):
+                module._wait_for_abandoned_builds()
         destroy.assert_not_called()
         self.assertIn(self.group, module._group_cache[("retired",)])
         self.assertIsNone(builder._streamer.distribution_group)
-        self.assertIsNone(builder.failure())
 
 
 class TestTheExitTakesTheBuild(unittest.TestCase):
@@ -473,7 +586,6 @@ class TestTheOuterStream(unittest.TestCase):
 
     @staticmethod
     def building(streamer, failure=None):
-        """A build under way, or one that ended with `failure`."""
         streamer.distributed_streamer.builder = MagicMock(name="builder")
         streamer.distributed_streamer.builder.failure.return_value = failure
 
@@ -496,7 +608,6 @@ class FakeSource:
         self.released = []
         self.ahead = []
         self.settled = 0
-        # How many polls each read release_ahead() starts takes to finish.
         self.reads = reads
 
     def next_slot(self):
@@ -719,6 +830,81 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
         self.assertTrue(self.source.closed)
         self.assertEqual(self.source.released, [], "a release would have the ring read another slot")
         self.assertTrue(streamer.is_error)
+
+    def test_warmup_failure_after_early_handoff_raises_group_lost(self):
+        fills = [early_fill(2 * i) for i in range(3)]
+        world = object()
+        group = MagicMock(name="nccl_group")
+
+        def create_group(s, params):
+            s.distribution_group = group
+            s.group_is_cached = False
+            s.group_job = world
+            return group
+
+        fake_dist = MagicMock()
+        fake_dist.is_initialized.return_value = True
+        fake_dist.group.WORLD = world
+        fake_dist.all_reduce.side_effect = RuntimeError("nccl warmup timed out")
+
+        with patch.object(module, "dist", fake_dist), \
+                patch.object(module, "_cache_job", world), \
+                patch.object(module, "_distribution_lost_for_job", object()), \
+                patch.object(module, "_group_cache", {}), \
+                patch.object(_distributedStreamer, "create_group", create_group):
+            builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
+            builder.wait()
+            streamer = self.streamer(fills, copies=2, builder=builder)
+            staging = (torch.zeros(16, dtype=torch.uint8), torch.zeros(16, dtype=torch.uint8),
+                       torch.zeros(4, 4, dtype=torch.int64), torch.zeros(4, 4, dtype=torch.int64))
+            with patch.object(module, "allocate_dist_staging", return_value=staging), \
+                    patch.object(module, "DirectDistributionSource", return_value=self.source), \
+                    patch.object(module, "device_support", return_value=None):
+                with self.assertRaises(GroupLost) as caught:
+                    self.tensors(streamer)
+
+            self.assertTrue(module._distribution_is_lost())
+            self.assertEqual(caught.exception.delivered, {(4, 0), (4, 1)})
+            self.assertIs(streamer.distribution_group, group)
+            self.assertTrue(self.source.closed)
+            self.assertTrue(streamer.is_error)
+
+    def test_rank_placement_mismatch_after_early_handoff_still_raises_runtime_error(self):
+        fills = [early_fill(0)]
+        world = object()
+        group = MagicMock(name="nccl_group")
+
+        def create_group(s, params):
+            s.distribution_group = group
+            s.group_is_cached = False
+            s.group_job = world
+            return group
+
+        fake_dist = MagicMock()
+        fake_dist.is_initialized.return_value = True
+        fake_dist.group.WORLD = world
+        fake_dist.get_world_size.return_value = 2
+        fake_dist.get_rank.side_effect = lambda group=None: 1 if group is None else 0
+
+        with patch.object(module, "dist", fake_dist), \
+                patch.object(module, "_cache_job", world), \
+                patch.object(module, "_distribution_lost_for_job", object()), \
+                patch.object(module, "_group_cache", {}), \
+                patch.object(_distributedStreamer, "create_group", create_group):
+            builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
+            builder.wait()
+            streamer = self.streamer(fills, copies=0, builder=builder)
+            streamer.group_size, streamer.rank = 2, 1
+            staging = (torch.zeros(16, dtype=torch.uint8), torch.zeros(16, dtype=torch.uint8),
+                       torch.zeros(4, 4, dtype=torch.int64), torch.zeros(4, 4, dtype=torch.int64))
+            with patch.object(module, "allocate_dist_staging", return_value=staging), \
+                    patch.object(module, "DirectDistributionSource", return_value=self.source), \
+                    patch.object(module, "device_support", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "placed this rank at 0 of 2"):
+                    self.tensors(streamer)
+
+            self.assertFalse(module._distribution_is_lost())
+            self.assertTrue(self.source.closed)
 
     def test_the_stream_joins_a_read_still_running_on_the_way_out(self):
         fills = [early_fill(2 * i) for i in range(3)]

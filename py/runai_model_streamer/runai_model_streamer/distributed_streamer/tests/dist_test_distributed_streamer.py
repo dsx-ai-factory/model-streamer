@@ -1380,7 +1380,6 @@ class TestDistributedStreamer(unittest.TestCase):
     THREE_SLOTS = AgreedRing(2048, 3, 2)
 
     def test_2_overlap_direct_hands_over_its_hold_before_the_group(self):
-        # Cover streams both longer and shorter than the overlap hold.
         for sizes, longer in (([2048] * 24, [2048] * 16), True), (([2048] * 2, [2048]), False):
             with self.subTest(ranges=sum(map(len, sizes))):
                 self._direct_before_the_group(sizes, longer)

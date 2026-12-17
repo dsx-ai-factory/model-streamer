@@ -308,11 +308,17 @@ def _lose_distribution() -> None:
     new init_process_group is a new job: the token no longer matches, and streaming distributes
     again."""
     global _topology_cache, _distribution_lost_for_job
+    # Mark lost before popping discovery so concurrent readers never see discovery missing while lost is still False.
+    _distribution_lost_for_job = _cache_job
     discovery = _group_cache.pop(("discovery",), None)
     if discovery is not None:
         _retire(discovery)
     _topology_cache = None
-    _distribution_lost_for_job = _cache_job
+
+
+def _has_discovery_group() -> bool:
+    _caches_for_this_job()
+    return _group_cache.get(("discovery",)) is not None
 
 
 def _retire(entry: Any) -> None:
@@ -328,16 +334,31 @@ def _retire(entry: Any) -> None:
 _abandoned_builds: List[_GroupBuilder] = []
 
 
+def _reap_abandoned_builds() -> None:
+    """Release finished abandoned builds on the caller thread without blocking on running ones."""
+    still_running: List[_GroupBuilder] = []
+    while _abandoned_builds:
+        build = _abandoned_builds.pop(0)
+        if build.done():
+            build.release_abandoned()
+        else:
+            still_running.append(build)
+    _abandoned_builds.extend(still_running)
+
+
 def _wait_for_abandoned_builds() -> None:
-    """Wait for builds abandoned by failed loads so every rank creates groups in the same order."""
+    """Wait for abandoned builds so every rank creates groups in the same order, and destroy their device groups."""
+    _reap_abandoned_builds()
     if _distribution_is_lost():
         return
     while _abandoned_builds:
-        if not _abandoned_builds[0].done():
+        build = _abandoned_builds[0]
+        if not build.done():
             logger.info("[RunAI Streamer][Distributed] waiting for the group build of an earlier load "
                         "that failed, so every rank creates its groups in the same order")
-            _abandoned_builds[0].wait()
+            build.wait()
         _abandoned_builds.pop(0)
+        build.release_abandoned()
 
 
 def write_metadata_rows(metadata: torch.Tensor, ranges: List[SlotRange]) -> None:
@@ -465,7 +486,6 @@ class DistributedStreamer:
         self.distributed_streamer = _distributedStreamer(self.file_streamer)
         self.is_distributed = False
         self._ring_info: Optional[Tuple[int, int, int, str]] = None
-        # What get_chunks streams plainly when the group is lost after it handed tensors over.
         self._plain_request: Optional[Tuple[Any, ...]] = None
 
     def __enter__(self) -> DistributedStreamer:
@@ -675,8 +695,9 @@ class DistributedStreamer:
         # the JOB - there is nothing here for the ranks to agree at runtime.
         if self.is_distributed and can_measure_device_memory(device) and backend_name in ("nccl", "xccl"):
             try:
+                inner = self.distributed_streamer
                 free_memory = (self.agree_free_memory_before_the_group(device)
-                               if self.distributed_streamer.builder is not None
+                               if inner.builder is not None or (inner.holds_group() and _has_discovery_group())
                                else self.get_min_device_free_memory(device))
             except Exception:
                 # ONLY a recorded loss of distribution falls back here - the group could not be
@@ -757,6 +778,7 @@ class DistributedStreamer:
         # nothing rather than whatever the previous call left behind.
         self._ring_info = None
         self._plain_request = None
+        _reap_abandoned_builds()
 
         # A discovery failure must not fail the load. Discovery runs a collective, and its failure
         # - gloo missing, no interface, a peer that never joined - already ended distribution for
@@ -798,7 +820,6 @@ class DistributedStreamer:
                                                        memory_limit=memory_limit,
                                                        overlap=True)
             except Exception as error:
-                # Chain a concurrent group-build failure to the read error.
                 builder = self.distributed_streamer.builder
                 failure = builder.failure() if builder is not None else None
                 if failure is None:
@@ -809,7 +830,7 @@ class DistributedStreamer:
                                exc_info=failure)
                 raise
             else:
-                # Skip ring reporting when this rank had no partition share and never built a model ring.
+                # Empty-share ranks leave the metadata iterator on file_streamer, which is not a model ring.
                 built_ring = self.distributed_streamer.reading_from_storage
 
         requests_iterator = getattr(self.file_streamer, "requests_iterator", None)
@@ -1047,11 +1068,8 @@ class _distributedStreamer:
     # which is the safe answer: it is what a stream falls back to, and what any path that never
     # sized a ring to send from gets.
     predicted: Optional[List[List[List[SlotRange]]]] = None
-    # The group being built on a thread of its own, until taken.
     builder: Optional[_GroupBuilder] = None
-    # The params get_chunks joins the group with, once it has handed over this rank's first slots.
     _join_params: Optional[_distributedStreamerParams] = None
-    # Direct source of the active stream, which may have a background read in flight.
     reading_ahead: Optional[DirectDistributionSource] = None
 
     def __init__(self, file_streamer : FileStreamer) -> None:
@@ -1101,7 +1119,7 @@ class _distributedStreamer:
                              "the streamer was closing", exc_info=True)
         builder, self.builder = self.builder, None
         if builder is not None:
-            # Adopt on clean exit or finished build so exit barrier meets peers; unfinished failed builds are retired by the next load.
+            # Adopt on clean exit or finished build so exit barrier meets peers; unfinished failed builds are abandoned for caller-thread release.
             if exc_type is None or builder.done():
                 try:
                     builder.adopt(self)
@@ -1111,22 +1129,25 @@ class _distributedStreamer:
                                  "failed", exc_info=True)
             else:
                 builder.abandon()
-        if self.distribution_group:
-            # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
-            # next stream must not inherit it from the cache. The barrier's own failure counts -
-            # and so does is_error: a broadcast failure the CALLER caught inside the with block
-            # arrives here with exc_type None, yet the group's pairs are just as closed.
-            poisoned = exc_type is not None or self.is_error
-            try:
-                # Only attempt a barrier if there was no exception.
-                if not poisoned:
-                    torch.distributed.barrier(group=self.distribution_group)
-            except BaseException:
-                poisoned = True
-                raise
-            finally:
-                # ALWAYS let go of the group; evict and retire it only when it is poisoned.
-                self.release_group(poisoned=poisoned)
+        try:
+            if self.distribution_group:
+                # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
+                # next stream must not inherit it from the cache. The barrier's own failure counts -
+                # and so does is_error: a broadcast failure the CALLER caught inside the with block
+                # arrives here with exc_type None, yet the group's pairs are just as closed.
+                poisoned = exc_type is not None or self.is_error
+                try:
+                    # Only attempt a barrier if there was no exception.
+                    if not poisoned:
+                        torch.distributed.barrier(group=self.distribution_group)
+                except BaseException:
+                    poisoned = True
+                    raise
+                finally:
+                    # ALWAYS let go of the group; evict and retire it only when it is poisoned.
+                    self.release_group(poisoned=poisoned)
+        finally:
+            _reap_abandoned_builds()
         return
 
     def create_distribution_group(self) -> Optional[dist.ProcessGroup]:
@@ -2015,7 +2036,6 @@ class _distributedStreamer:
 
         posted = None
         pending_event = None
-        # True when this rank's last send used a ring slot that must be returned to the source.
         from_ring = False
         receives = 0
 
@@ -2259,13 +2279,13 @@ class _distributedStreamer:
             raise RuntimeError("No chunks to read")
 
 
-# What holding a distribution group consists of, as create_group sets it.
+# Must stay in sync with the attributes create_group sets.
 _GROUP_STATE = ("distribution_group", "group_job", "distribution_backend", "group_is_cached",
                 "local_group_global_ranks", "my_global_rank", "groups_by_ranks", "broadcast_timeout")
 
 
 class _GroupBuilder:
-    """Builds the distribution group on a background thread using a private _distributedStreamer."""
+    """Builds the distribution group on a private _distributedStreamer so the worker does not mutate the caller's instance."""
 
     def __init__(self, params: _distributedStreamerParams, device: torch.device) -> None:
         self._streamer = _distributedStreamer(None)
@@ -2290,6 +2310,7 @@ class _GroupBuilder:
                 dist.all_reduce(warm, group=group)
                 warm.item()
         except BaseException as error:
+            _lose_distribution()
             self._error = error
         with self._lock:
             self._finished = True
@@ -2319,15 +2340,28 @@ class _GroupBuilder:
                 self._abandoned = True
                 _abandoned_builds.append(self)
                 return
-        if self._streamer.distribution_group is not None:
-            self._streamer.release_group(poisoned=True)
+        self.release_abandoned()
+
+    def release_abandoned(self) -> None:
+        """Release an abandoned build's group on the caller thread after the worker finishes."""
+        self._thread.join()
+        if self._streamer.distribution_group is None:
+            return
+        if self._streamer.group_is_cached or self._streamer.holds_group():
+            try:
+                self._streamer.release_group(poisoned=True)
+            except Exception:
+                logger.warning("[RunAI Streamer][Distributed] failed to release abandoned "
+                               "distribution group", exc_info=True)
+        else:
+            # The torch job that owned this group is gone; destroying it would raise.
+            _retire(self._streamer.distribution_group)
+            self._streamer.distribution_group = None
 
     def _retire(self) -> None:
-        # Never destroy from this thread: mutates torch's global group state.
+        # Never destroy from this thread: mutates torch's global group state; uncached device groups
+        # stay held on self._streamer until release_abandoned() runs on the caller thread.
         if self._streamer.distribution_group is None:
             return
         if self._streamer.group_is_cached:
             self._streamer.release_group(poisoned=True)
-        else:
-            _retire(self._streamer.distribution_group)
-            self._streamer.distribution_group = None
