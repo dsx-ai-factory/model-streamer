@@ -24,7 +24,8 @@ FS_STRATEGY ?= sync_buffered
 # below 2.6 (Python 3.8 got 2.4.1, whose gloo process-group destructor bug made
 # test-dist flaky), fail here instead of in a flaky distributed test.
 # An importable torch at or above the same floor is kept, so repeated runs download nothing.
-TORCH_OK = python3 -c 'import sys, torch; sys.exit(tuple(int(p) for p in torch.__version__.split(".")[:2]) < (2, 6))'
+# torch.__version__ is a TorchVersion, which compares by PEP 440: 2.6.0.dev is below the floor.
+TORCH_OK = python3 -c 'import sys, torch; sys.exit(not torch.__version__ >= "2.6")'
 
 install_dev_dep:
 	if $(TORCH_OK) 2>/dev/null; then \
