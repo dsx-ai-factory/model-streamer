@@ -5,6 +5,7 @@
 
 #include <streamer/streamer.h>
 
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,8 +76,16 @@ int main(int argc, char ** argv)
     if (argc == 3)
     {
         char * end = NULL;
-        unsigned long value = strtoul(argv[2], &end, 10);
-        if (end == argv[2] || *end != '\0' || value == 0)
+        unsigned long value;
+        // strtoul accepts a leading minus sign and wraps the value, so only digits are allowed.
+        if (argv[2][0] < '0' || argv[2][0] > '9')
+        {
+            fprintf(stderr, "range_bytes must be a positive integer\n");
+            return 2;
+        }
+        errno = 0;
+        value = strtoul(argv[2], &end, 10);
+        if (end == argv[2] || *end != '\0' || value == 0 || errno == ERANGE)
         {
             fprintf(stderr, "range_bytes must be a positive integer\n");
             return 2;
