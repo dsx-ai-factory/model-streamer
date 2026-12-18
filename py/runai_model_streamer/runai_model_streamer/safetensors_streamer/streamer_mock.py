@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -189,7 +190,13 @@ class StreamerPatcher:
         def __init__(self, patcher: StreamerPatcher):
             self.patcher = patcher
             self.original_streamer = OriginalSafetensorsStreamer()
-            self.files_to_tensors_metadata = {}
+
+        # Attributes the shim does not define, such as files_to_tensors_metadata and total_size,
+        # are read from the real streamer, so they reflect whichever stream call ran last.
+        def __getattr__(self, name: str) -> Any:
+            if name == "original_streamer":
+                raise AttributeError(name)
+            return getattr(self.original_streamer, name)
 
         def __enter__(self) -> "MockSafetensorsStreamer":
             self.original_streamer.__enter__()
@@ -206,9 +213,8 @@ class StreamerPatcher:
                           owned: bool = True,
                           memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
-            self.files_to_tensors_metadata = {}
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
-            res = self.original_streamer.stream_file(
+            return self.original_streamer.stream_file(
                 rewritten_path,
                 s3_credentials=s3_credentials,
                 device=device,
@@ -217,8 +223,6 @@ class StreamerPatcher:
                 owned=owned,
                 memory_limit=memory_limit,
             )
-            self.files_to_tensors_metadata = self.original_streamer.files_to_tensors_metadata
-            return res
 
         def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,
                            device: Optional[str] = "cpu", is_distributed: bool = False,
