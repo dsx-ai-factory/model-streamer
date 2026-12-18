@@ -59,7 +59,6 @@ unsigned long parse_unsigned(const std::string & variable, const std::string & s
     return value;
 }
 
-// `expected` completes the message "<variable>=<value> is not ...".
 int parse_int(const std::string & variable, const std::string & s, const char * expected = "an integer")
 {
     std::string::size_type idx = 0;
@@ -82,7 +81,19 @@ int parse_int(const std::string & variable, const std::string & s, const char * 
     return value;
 }
 
-constexpr auto boolean = "a boolean (1 or 0)";
+bool parse_bool(const std::string & variable, const std::string & s)
+{
+    constexpr auto boolean = "a boolean (1 or 0)";
+
+    const int value = parse_int(variable, s, boolean);
+
+    if (value != 0 && value != 1)
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not " + boolean);
+    }
+
+    return value == 1;
+}
 
 } // namespace
 
@@ -137,7 +148,7 @@ bool try_getenv<bool>(const std::string & variable, /* out */ bool & b)
         return false;
     }
 
-    /* out */ b = static_cast<bool>(parse_int(variable, s, boolean));
+    /* out */ b = parse_bool(variable, s);
     return true;
 }
 
@@ -176,7 +187,7 @@ unsigned long getenv<unsigned long>(const std::string & variable)
 template <>
 bool getenv<bool>(const std::string & variable)
 {
-    return static_cast<bool>(parse_int(variable, getenv<std::string>(variable), boolean));
+    return parse_bool(variable, getenv<std::string>(variable));
 }
 
 template <>

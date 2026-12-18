@@ -285,12 +285,12 @@ TEST(Getenv, Parse_Errors_Name_The_Variable)
     }
 }
 
-// Booleans are 1 or 0, as the documentation says; "true" is rejected with a message that says so.
+// Booleans are 1 or 0, as the documentation says; anything else is rejected with a message that says so.
 TEST(Getenv_Bool, Words_Are_Rejected_With_The_Accepted_Values)
 {
     const std::string name = "RUNAI_STREAMER_TEST_" + random::string();
 
-    for (const std::string value : { "true", "false", "yes" })
+    for (const std::string value : { "true", "false", "yes", "2", "-1", "10" })
     {
         temp::Env env(name, value);
 
