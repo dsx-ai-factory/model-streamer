@@ -42,7 +42,6 @@ cc_test(
     deps = ["//streamer/api"],
 )
 
-# The example in examples/hello_streamer, built like c_api_so_test: as C99 against the shared object.
 cc_binary(
     name = "hello_streamer",
     srcs = ["examples/hello_streamer/main.c", "//streamer:libstreamer.so"],

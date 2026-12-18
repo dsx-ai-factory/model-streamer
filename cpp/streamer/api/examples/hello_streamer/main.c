@@ -3,14 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Reads a file through the public C API in fixed-size ranges, then checks the bytes against fread.
-//
-//   hello_streamer <path> [range_bytes]
-//
-// Exits 0 when every range was read and the bytes match, 1 on any error or mismatch, 2 on bad usage.
-
 #include <streamer/streamer.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,7 +91,21 @@ int main(int argc, char ** argv)
     }
 
     // An empty file is still sent as one zero-sized range, to show that it gets a response too.
-    num_ranges = size == 0 ? 1 : (unsigned)((size + range_bytes - 1) / range_bytes);
+    if (size == 0)
+    {
+        num_ranges = 1;
+    }
+    else
+    {
+        const size_t count = size / range_bytes + (size % range_bytes != 0);
+        if (count > UINT_MAX)
+        {
+            fprintf(stderr, "range_bytes %lu splits %s into more than %u ranges\n",
+                    (unsigned long)range_bytes, path, UINT_MAX);
+            return 2;
+        }
+        num_ranges = (unsigned)count;
+    }
 
     // One extra byte so that an empty file still gets valid, distinct buffers.
     streamed = malloc(size + 1);
