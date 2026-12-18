@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -19,6 +20,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 )
 
 from runai_model_streamer.safetensors_streamer.streamer_mock import StreamerPatcher
+from runai_model_streamer.safetensors_streamer.safetensors_streamer import SafetensorsStreamer as OriginalStreamer
 from runai_model_streamer.file_streamer.requests_iterator import RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME
 
 class TestSafetensorsStreamerMock(unittest.TestCase):
@@ -123,6 +125,33 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
                 for name, tensor in run_sf.get_tensors():
                     our[name] = tensor.clone()
             self.assertEqual(set(our.keys()), expected)
+
+    @patch(__name__ + '.SafetensorsStreamer')
+    def test_mock_exposes_metadata_and_total_size_like_the_real_streamer(self, mock_streamer_class):
+        """After stream_file or stream_files, files_to_tensors_metadata and total_size match the real streamer."""
+        fake_s3_path = f"s3://my-fake-bucket/{self.file_dir}/{self.file_name}"
+
+        def summary(streamer):
+            names = sorted(t.name for tensors in streamer.files_to_tensors_metadata.values() for t in tensors)
+            return names, streamer.total_size
+
+        with OriginalStreamer() as real:
+            real.stream_files([self.local_file_path, self.local_file_path], None, "cpu")
+            expected_files = summary(real)
+        with OriginalStreamer() as real:
+            real.stream_file(self.local_file_path, None, "cpu")
+            expected_file = summary(real)
+        self.assertGreater(expected_file[1], 0)
+
+        patcher = StreamerPatcher(local_bucket_path=self.local_dir)
+        mock_streamer_class.side_effect = patcher.create_mock_streamer
+
+        with SafetensorsStreamer() as run_sf:
+            run_sf.stream_files([fake_s3_path, fake_s3_path], None, "cpu")
+            self.assertEqual(summary(run_sf), expected_files)
+        with SafetensorsStreamer() as run_sf:
+            run_sf.stream_file(fake_s3_path, None, "cpu")
+            self.assertEqual(summary(run_sf), expected_file)
 
     @patch(__name__ + '.SafetensorsStreamer')
     def test_safetensors_streamer_GS_MOCK(self, mock_streamer_class):
