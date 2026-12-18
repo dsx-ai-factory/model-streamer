@@ -142,6 +142,8 @@ int main(int argc, char ** argv)
         expect_exit(argv[1], small, NULL, 0, " in 1 range(s)");      // smaller than the default range size
         expect_exit(argv[1], small, "18446744073709551615", 0, " in 1 range(s)");
         expect_exit(argv[1], sparse, "1", 2, NULL);                  // more than UINT_MAX ranges
+        expect_exit(argv[1], small, "-1", 2, NULL);                  // strtoul would wrap this
+        expect_exit(argv[1], small, "99999999999999999999999", 2, NULL); // beyond unsigned long
         expect_exit(argv[1], missing, NULL, 1, NULL);
     }
 
