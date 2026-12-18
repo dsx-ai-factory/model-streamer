@@ -11,17 +11,19 @@ Currently, the Streamer supports PyTorch applications only.
 ## Data flow
 
 What happens in one `SafetensorsStreamer` load, from `stream_files()` to the tensors `get_tensors()` yields. A load
-calls the native reader three times: twice for the safetensors headers and once for the tensor data.
+has three read phases: two for the safetensors headers, then one for the tensor data. Each phase submits one or
+more requests to the native reader; the data phase submits one per free buffer, so a model larger than its ring
+takes several.
 
 ```mermaid
 flowchart TD
     A["SafetensorsStreamer.stream_files(paths)"] --> B["1. Header size<br/>SafetensorsMetadata.from_files<br/>8 bytes per file, ring of 1 buffer"]
     B --> C["2. Header JSON<br/>SafetensorsMetadata.from_files<br/>header bytes per file, ring of 1 buffer"]
-    C --> D["3. Plan the data read<br/>one range per tensor (FileChunks)<br/>ring sized by _ring_sizing"]
+    C --> D["3. Plan the data read<br/>one range per tensor (FileChunks)<br/>host ring: _ring_sizing<br/>device ring: device_ring_sizing"]
     D --> E["4. Submit one request per free buffer<br/>FileStreamer._submit_while_buffers_free<br/>runai_file_streamer_request"]
     E --> F["5. Native read<br/>Streamer::async_request: Assigner splits the bytes<br/>across workers, which read into the buffer"]
     F --> G["6. Responses<br/>FileStreamer.get_chunks<br/>runai_file_streamer_response, one per range"]
-    G --> H["7. Tensors<br/>SafetensorsStreamer.get_tensors<br/>create_torch_tensor"]
+    G --> H["7. Tensors<br/>SafetensorsStreamer.get_tensors<br/>clone if misaligned, then create_torch_tensor"]
     G -- "buffer free again" --> E
     D -. "is_distributed=True" .-> I["Distributed<br/>_distributedStreamer.stream_files: each rank reads<br/>its partition, then broadcast() to the other ranks"]
     I -.-> H
@@ -39,6 +41,14 @@ flowchart TD
    `RUNAI_STREAMER_RING_BUFFERS` and the largest tensor: a tensor is never split between two buffers, so no buffer
    is smaller than the largest tensor. In distributed mode `rank_memory_limit` divides the limit between the ranks
    on the node. The ring is logged once per load at INFO by `SafetensorsStreamer._log_ring`.
+
+   That is the ring for a host destination. When `device` names a GPU the library can write into,
+   `FileStreamer.stream_files` builds the ring in device memory instead, sized by `device_ring_sizing` from the
+   device's free memory, [`RUNAI_STREAMER_DEVICE_MEMORY_FRACTION`](src/env-vars.md#runai_streamer_device_memory_fraction),
+   [`RUNAI_STREAMER_DEVICE_MEMORY_LIMIT`](src/env-vars.md#runai_streamer_device_memory_limit) and
+   [`RUNAI_STREAMER_DEVICE_RING_SLOTS`](src/env-vars.md#runai_streamer_device_ring_slots).
+   `RUNAI_STREAMER_MEMORY_LIMIT` and `RUNAI_STREAMER_RING_BUFFERS` do not size it. If no device ring fits, a
+   warning says so and the host ring above is used.
 4. **Submit.** `FileStreamer._submit_while_buffers_free` fills each free buffer with as many whole tensors as fit and
    submits it with `runai_request` (C: `runai_file_streamer_request`), passing the address of each tensor's place
    in the buffer.
@@ -50,7 +60,8 @@ flowchart TD
    returns one response per range as it completes. When every range of a submission has been handed on, its buffer
    is free and step 4 refills it with the next tensors, so reads continue while the caller consumes tensors.
 7. **Tensors.** `SafetensorsStreamer.get_tensors` turns each range into a tensor with `create_torch_tensor`, a view
-   with the tensor's dtype and shape. If the address does not suit the dtype, it copies the tensor first. Under the
+   with the tensor's dtype and shape. If the address does not suit the dtype, `get_tensors` first clones the range's
+   bytes, and `create_torch_tensor` makes the view of the copy. Under the
    default `owned=True` a host buffer that has been handed out is replaced by a new one rather than reused, so the
    tensors stay valid; with `owned=False` they are views into buffers that step 4 refills. See
    [Tensor ownership](src/usage.md#tensor-ownership-owned).
