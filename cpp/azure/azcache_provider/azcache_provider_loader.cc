@@ -5,10 +5,10 @@
 
 #include "azure/azcache_provider/azcache_provider_loader.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <filesystem>
-#include <algorithm>
 
 #include "common/exception/exception.h"
 #include "utils/dylib/dylib.h"
@@ -21,6 +21,7 @@ namespace runai::llm::streamer::impl::azure
 // Static members
 std::weak_ptr<CacheLibHandle> AzCacheProviderLoader::s_shared_handle;
 std::mutex AzCacheProviderLoader::s_handle_mutex;
+size_t AzCacheProviderLoader::s_exported_chunk_bytesize = 0;
 
 namespace
 {
@@ -30,6 +31,7 @@ constexpr const char* CACHE_PROVIDER_PACKAGE = "py_dacs_client";
 constexpr const char* CACHE_PROVIDER_LIB = "libStorageDirect.so";
 constexpr const char* DEFAULT_CACHE_PROVIDER_PATH =
     "/opt/cache-client/usr/local/lib/python3.10/dist-packages/py_dacs_client/libStorageDirect.so";
+constexpr const char* SI_STREAMING_CHUNK_SIZE_ENV = "SI_streamingChunkSize";
 
 /**
  * Use dladdr on a symbol known to live in libstreamerazure.so to locate
@@ -216,10 +218,11 @@ CacheLibHandle::~CacheLibHandle()
 
 // --- AzCacheProviderLoader implementation ---
 
-std::shared_ptr<AzCacheProviderLoader> AzCacheProviderLoader::from_env()
+std::shared_ptr<AzCacheProviderLoader> AzCacheProviderLoader::from_env(size_t chunk_bytesize)
 {
     CacheProviderConfig config;
     config.mode = CacheMode::Auto;
+    config.chunk_bytesize = chunk_bytesize;
 
     // Parse mode from RUNAI_STREAMER_EXPERIMENTAL_AZURE_CACHE_ENABLED
     std::string enabled_val;
@@ -307,6 +310,15 @@ AzCacheProviderLoader::AzCacheProviderLoader(const CacheProviderConfig& config)
     // Acquire or create the shared library handle
     {
         std::lock_guard<std::mutex> lock(s_handle_mutex);
+        if (config.chunk_bytesize > 0 &&
+            s_exported_chunk_bytesize != 0 &&
+            s_exported_chunk_bytesize != config.chunk_bytesize)
+        {
+            LOG(WARNING) << "AzCacheProvider: requested chunk size " << config.chunk_bytesize
+                         << " differs from already-exported " << SI_STREAMING_CHUNK_SIZE_ENV
+                         << "=" << s_exported_chunk_bytesize << "; keeping initial value";
+        }
+
         _handle = s_shared_handle.lock();
 
         if (_handle && _handle->lib_handle && _handle->lib_path == config.lib_path)
@@ -316,6 +328,38 @@ AzCacheProviderLoader::AzCacheProviderLoader(const CacheProviderConfig& config)
         }
         else
         {
+            if (config.chunk_bytesize > 0 && s_exported_chunk_bytesize == 0)
+            {
+                const char* existing = std::getenv(SI_STREAMING_CHUNK_SIZE_ENV);
+                if (existing != nullptr && existing[0] != '\0')
+                {
+                    LOG(DEBUG) << "AzCacheProvider: preserving existing "
+                               << SI_STREAMING_CHUNK_SIZE_ENV << "=" << existing;
+                }
+                else
+                {
+                    if (void* preloaded = ::dlopen(config.lib_path.c_str(), RTLD_NOW | RTLD_NOLOAD))
+                    {
+                        ::dlclose(preloaded);
+                        LOG(WARNING) << "AzCacheProvider: " << config.lib_path
+                                     << " was already loaded before exporting "
+                                     << SI_STREAMING_CHUNK_SIZE_ENV
+                                     << "; cache provider may ignore the exported chunk size";
+                    }
+
+                    const std::string val = std::to_string(config.chunk_bytesize);
+                    if (setenv(SI_STREAMING_CHUNK_SIZE_ENV, val.c_str(), 1) == 0)
+                    {
+                        s_exported_chunk_bytesize = config.chunk_bytesize;
+                        LOG(INFO) << "AzCacheProvider: exported " << SI_STREAMING_CHUNK_SIZE_ENV << "=" << val;
+                    }
+                    else
+                    {
+                        LOG(WARNING) << "AzCacheProvider: failed to export " << SI_STREAMING_CHUNK_SIZE_ENV;
+                    }
+                }
+            }
+
             // Create new handle (first loader or path changed)
             _handle = std::make_shared<CacheLibHandle>(config.lib_path, config.mode);
             s_shared_handle = _handle;

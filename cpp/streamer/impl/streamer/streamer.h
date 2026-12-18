@@ -167,6 +167,8 @@ struct Streamer
     // client creation, from credentials()); the batch params carry the URI, which is all the per-read path uses.
     common::s3::S3ClientWrapper::Params handle_s3(unsigned file_index, const std::string & path);
 
+    void make_backend_context(const std::shared_ptr<common::s3::StorageUri> & uri);
+
     // The streamer's credentials (empty Credentials if none set), read via _credentials_state (which locks
     // its own mutex). Called only at client-creation points (the worker's first client build, and list_files)
     // - never on the per-request path.
@@ -204,6 +206,10 @@ struct Streamer
         std::optional<common::s3::Credentials> _credentials;
     };
     std::shared_ptr<CredentialsState> _credentials_state = std::make_shared<CredentialsState>();
+
+    // The backend context of this streamer's object storage plugin. Shared with the workers' factory by value,
+    // like _credentials_state, so it outlives them whatever the destruction order.
+    std::shared_ptr<BackendSlot> _backend_slot = std::make_shared<BackendSlot>();
 
     // Declared BEFORE _pools, and that order is load-bearing: the async pool's factory is built from
     // worker_factory() while _pools is constructed.
