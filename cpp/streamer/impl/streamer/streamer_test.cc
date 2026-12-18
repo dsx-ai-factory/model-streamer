@@ -1548,6 +1548,7 @@ TEST(ListFiles, FilesystemUnreadableDirectoryThrowsFileAccessError)
     utils::temp::File root_file(dir.path, "root.bin", utils::random::buffer(10));
     utils::temp::Dir sub(dir.path, "subdir");
     utils::temp::File nested(sub.path, "nested.bin", utils::random::buffer(10));
+    utils::temp::Dir inner(sub.path, "inner");
 
     ASSERT_EQ(::chmod(sub.path.c_str(), 0), 0);
 
@@ -1561,6 +1562,8 @@ TEST(ListFiles, FilesystemUnreadableDirectoryThrowsFileAccessError)
         { dir.path, true },    // the unreadable directory is below the root
         { sub.path, true },    // the root itself is unreadable
         { sub.path, false },
+        { inner.path, true },  // a parent of the root cannot be searched
+        { inner.path, false },
     };
 
     for (const auto & [path, recursive] : cases)

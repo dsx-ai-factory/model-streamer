@@ -826,10 +826,6 @@ std::vector<std::pair<std::string, size_t>> Streamer::list_files(
     {
         namespace fs = std::filesystem;
         const fs::path root(prefix);
-        if (!fs::exists(root))
-        {
-            throw common::Exception(common::ResponseCode::FileAccessError);
-        }
 
         auto process = [&](const fs::directory_entry & entry)
         {
@@ -843,6 +839,11 @@ std::vector<std::pair<std::string, size_t>> Streamer::list_files(
         // whole listing: a partial list would load a model with files missing.
         try
         {
+            if (!fs::exists(root))
+            {
+                throw common::Exception(common::ResponseCode::FileAccessError);
+            }
+
             if (is_recursive)
             {
                 for (const auto & e : fs::recursive_directory_iterator(root)) process(e);
