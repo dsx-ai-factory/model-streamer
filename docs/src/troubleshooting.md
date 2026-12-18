@@ -79,8 +79,9 @@ Failed to read from file /tmp/missing.safetensors ; error:  response code: File 
 storage, so the log says which.
 
 1. Run again with `RUNAI_STREAMER_LOG_TO_STDERR=1 RUNAI_STREAMER_LOG_LEVEL=DEBUG`.
-2. For a local file, find `Failed to open <path> : <reason>`. A missing file and a directory both give
-   `File access error`.
+2. For a local file, find `Failed to access file <path> : <reason>` from the synchronous reader (`sync_buffered`,
+   and any file the strategy sends to it), or `Failed to open <path> : <reason>` from the asynchronous readers
+   (`io_uring` and `libaio`). A missing file and a directory both give `File access error`.
 3. For S3, find the line `Failed to download s3 object of request`. It has the exception name, the message from the
    server and `http_status`:
 
@@ -93,7 +94,7 @@ storage, so the log says which.
 | `http_status` and exception | Cause | What to check |
 |---|---|---|
 | `404` `NoSuchKey` or `NoSuchBucket` | The bucket or key in the path does not exist at the endpoint the streamer used. | The path, and the endpoint: at `DEBUG` the line `Using environment variable endpoint <url>` shows which one was used. |
-| `403` `InvalidAccessKeyId`, `SignatureDoesNotMatch` or `AccessDenied` | The credentials are wrong or missing. `AccessDenied` is what SeaweedFS answered when no credentials were set. | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as environment variables of the process that streams (#28). If the credentials are only reachable through boto3, for example an SSO or `credential_process` profile, set `RUNAI_STREAMER_NO_BOTO3_SESSION=0` (see [S3 authentication](usage.md#s3-authentication)). |
+| `403` `InvalidAccessKeyId`, `SignatureDoesNotMatch` or `AccessDenied` | The credentials are wrong or missing, or valid credentials lack permission. `AccessDenied` is what SeaweedFS answered when no credentials were set; AWS also returns it when an IAM policy or the bucket policy denies the read. | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` as environment variables of the process that streams (#28). If the credentials are only reachable through boto3, for example an SSO or `credential_process` profile, set `RUNAI_STREAMER_NO_BOTO3_SESSION=0` (see [S3 authentication](usage.md#s3-authentication)). If the same credentials can authenticate, check that the principal's IAM policy allows `s3:GetObject` on the objects and `s3:ListBucket` on the bucket, and that the bucket policy does not deny either. Without `s3:ListBucket`, AWS answers a missing key with `403` instead of `404`, and listing a directory fails. |
 | `403` from AWS when you meant another store | The requests went to AWS instead of your endpoint. | Set `AWS_ENDPOINT_URL`, or `AWS_ENDPOINT_URL_S3` when other AWS services must keep their own endpoint. In #39 the trace showed `Endpoint rules engine evaluated the endpoint: https://s3.us-east-1.amazonaws.com/...`; search the trace for `evaluated the endpoint`. The variable used in #39, `RUNAI_STREAMER_S3_ENDPOINT`, is no longer read. In #46 a global `AWS_ENDPOINT_URL` also redirected the STS call that gets web-identity credentials; `AWS_ENDPOINT_URL_S3` alone avoids that. |
 | `-1` with `socket connection refused` | Nothing listens at the endpoint's host and port. | The endpoint URL, its port, and `http` against `https`. |
 | `400` | The store rejected the request. In #46 and #69 the trace showed `Incoming response status: 400 (Bad Request)` and the cause was not found; the maintainers pointed at the storage backend. | Run with `RUNAI_STREAMER_S3_TRACE=1` and read the request and response in the trace. For an S3-compatible store, try the other addressing style: `RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0` sends path-style requests and `1`, the default, virtual-hosted ones (see [S3 compatible storage](usage.md#streaming-from-s3-compatible-storage)). In #81 the suggestion was to leave it at the default for a store whose own examples use virtual-hosted requests. |
@@ -159,7 +160,7 @@ These come from the Python package before or after the native read, not from the
 | `Corrupted File: '<path>' is truncated - header declares <n> total bytes but the file is only <m> bytes.` | The file is shorter than its header says: an interrupted download or copy. | Download the file again. |
 | `Corrupted File: Header in <path> is not valid UTF-8.` / `... is not valid JSON. ...` | The header is not a safetensors header. | Check that the file is safetensors. |
 | `Memory limit supplied: <n> cannot be smaller than: <m>` | `RUNAI_STREAMER_MEMORY_LIMIT` is below the largest read, here the largest tensor or header. | Raise it, or use `0` for one buffer the size of the largest tensor (see [CPU Memory Capping](usage.md#cpu-memory-capping)). |
-| `Cannot stream files from multiple source types in parallel` | One `stream_files` call mixed local paths with object storage, or two object storage types. | One call per storage type. |
+| `Cannot stream files from multiple source types in parallel` | One `stream_files` call mixed local paths with object storage, or two object storage types. | One call per storage type, and a separate `SafetensorsStreamer` for each object storage type: a streamer that has read from one object storage type fails on another (code 17 above). |
 | `tensor_names not found in checkpoint: [...]` | A requested name is in none of the files. | See [Loading a subset of tensors](usage.md#loading-a-subset-of-tensors-tensor_names). |
 
 ### Memory
