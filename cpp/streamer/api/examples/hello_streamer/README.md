@@ -23,7 +23,8 @@ bazel test //streamer/api:hello_streamer_test --config=$(uname -m)
 ```
 
 The test writes a file of four ranges with a short last one, an empty file and a file smaller than one range, runs
-the example on each and expects exit code `0`; for a missing file it expects `1`.
+the example on each and expects exit code `0`; for a missing file it expects `1`, and for a `range_bytes` that splits
+a file into more than `UINT_MAX` ranges it expects `2`.
 
 To run it on a file of your own:
 
