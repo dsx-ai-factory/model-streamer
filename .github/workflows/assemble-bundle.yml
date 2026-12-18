@@ -51,7 +51,7 @@ jobs:
     - name: Test bundle packaging
       run: python3 -B -m unittest discover -s .github/scripts -p 'test_release.py' -v
 
-    - name: Download both architectures
+    - name: Download Linux and Windows wheels
       uses: actions/download-artifact@v7
       with:
         pattern: ci-packages-*
