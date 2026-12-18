@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 load("//:rules.bzl", "runai_cc_auto_library")
@@ -39,4 +40,20 @@ cc_test(
     copts = ["-std=c99", "-Wall", "-Wextra", "-pedantic"],
     linkopts = ["-Wl,-rpath,$$ORIGIN/../../streamer"],
     deps = ["//streamer/api"],
+)
+
+cc_binary(
+    name = "hello_streamer",
+    srcs = ["examples/hello_streamer/main.c", "//streamer:libstreamer.so"],
+    copts = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic"],
+    linkopts = ["-Wl,-rpath,$$ORIGIN/../../streamer"],
+    deps = ["//streamer/api"],
+)
+
+cc_test(
+    name = "hello_streamer_test",
+    srcs = ["examples/hello_streamer/hello_streamer_test.c"],
+    args = ["$(rootpath :hello_streamer)"],
+    copts = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic"],
+    data = [":hello_streamer"],
 )
