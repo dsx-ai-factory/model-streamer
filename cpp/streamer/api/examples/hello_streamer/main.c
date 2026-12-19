@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,6 +91,13 @@ int main(int argc, char ** argv)
             fprintf(stderr, "range_bytes must be a positive integer\n");
             return 2;
         }
+#if ULONG_MAX > SIZE_MAX
+        if (value > SIZE_MAX)
+        {
+            fprintf(stderr, "range_bytes must be a positive integer\n");
+            return 2;
+        }
+#endif
         range_bytes = (size_t)value;
     }
 
