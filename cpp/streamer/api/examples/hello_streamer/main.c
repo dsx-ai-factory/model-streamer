@@ -162,8 +162,10 @@ int main(int argc, char ** argv)
         goto out;
     }
 
-    // Exactly one response per range, zero-sized ranges included. Read every one even after an
-    // error, so that no range is still being written when runai_file_streamer_end runs.
+    // Exactly one response per range, zero-sized ranges included. Keep reading after a per-range
+    // error, so that no range is still being written when runai_file_streamer_end runs. UnknownError
+    // aborts the whole load and may leave responses undelivered, so it ends the loop like teardown;
+    // the destinations stay allocated until after runai_file_streamer_end.
     for (i = 0; i < num_ranges; ++i)
     {
         RunaiFileStreamerSubmissionId id = 0;
@@ -175,6 +177,13 @@ int main(int argc, char ** argv)
         if (rc == RUNAI_FILE_STREAMER_RESPONSE_FINISHED_ERROR)
         {
             fprintf(stderr, "streamer finished with %u of %u responses\n", i, num_ranges);
+            failed = 1;
+            break;
+        }
+        if (rc == RUNAI_FILE_STREAMER_RESPONSE_UNKNOWN_ERROR)
+        {
+            fprintf(stderr, "range %u of %s: %s; stopping\n", range_index, path,
+                    runai_file_streamer_response_str(rc));
             failed = 1;
             break;
         }
