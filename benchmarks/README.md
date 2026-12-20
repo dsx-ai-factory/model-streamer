@@ -263,7 +263,8 @@ To calibrate or benchmark against Azure Blob Storage, pass `az://container/prefi
 with `azcopy` on `PATH` (using the same `AZURE_STORAGE_ACCOUNT_NAME` /
 `AZURE_STORAGE_SAS_TOKEN` / `AZURE_STORAGE_ACCOUNT_KEY` /
 `AZURE_STORAGE_CONNECTION_STRING` / Microsoft Entra ID conventions as
-`runai-model-streamer-azure`):
+`runai-model-streamer-azure`; on a VM using a system-assigned managed identity
+without `AZURE_CLIENT_ID`, also set `AZCOPY_AUTO_LOGIN_TYPE=MSI`):
 
 ```bash
 AZURE_STORAGE_ACCOUNT_NAME=myaccount \

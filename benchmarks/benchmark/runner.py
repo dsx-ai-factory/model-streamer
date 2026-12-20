@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """The benchmark itself: which tests to run, and one fresh measured process per run."""
 import importlib.util
@@ -15,7 +16,7 @@ import time
 
 from . import (ENTRY, GIB, GPU_IDLE_GIB, SCRATCH, SKIPPED, TESTS, TIMEOUT_S, group_of, is_dist, is_vllm,
                loader_of)
-from .files import describe, evict, model_files, remote_scheme
+from .files import describe, evict, model_files, remote_kind, remote_scheme
 from .profile import get_profile
 from .report import report
 
@@ -103,9 +104,9 @@ def misfit(group, size_gib, nproc=None):
 def has_config(model, remote):
     """Whether config.json is next to the weights, which vLLM needs. In remote storage it is looked for
     with s5cmd or azcopy; without the CLI it is taken to be there, and vLLM says so itself when it is not."""
-    if not remote:
+    scheme = remote_kind(remote, model)
+    if not scheme:
         return os.path.exists(os.path.join(model, "config.json"))
-    scheme = remote if remote in ("s3", "azure") else (remote_scheme(model) or "s3")
     if scheme == "azure":
         if not shutil.which("azcopy"):
             return True
@@ -127,14 +128,14 @@ def unavailable(a, test, remote=False):
             return f"vllm is not installed in this Python ({sys.executable}): pip install vllm"
         if not has_config(a.model_dir, remote):
             return f"the model's config.json is not in {a.model_dir}, next to the weights"
-    if remote and loader_of(test) != "streamer":
-        scheme = remote if remote in ("s3", "azure") else (remote_scheme(getattr(a, "model_dir", "")) or "s3")
-        if scheme == "azure":
-            if not shutil.which("azcopy"):
-                return ("it reads local files, and downloading the az:// model needs azcopy on PATH "
-                        "(https://aka.ms/downloadazcopy-v10-linux)")
-        elif not shutil.which("s5cmd"):
-            return "it reads local files, and downloading the s3:// model needs s5cmd on PATH (pip install s5cmd)"
+    scheme = remote_kind(remote, getattr(a, "model_dir", ""))
+    if scheme and loader_of(test) != "streamer":
+        tool, uri_label, install = (
+            ("azcopy", "az://", "https://aka.ms/downloadazcopy-v10-linux")
+            if scheme == "azure" else ("s5cmd", "s3://", "pip install s5cmd")
+        )
+        if not shutil.which(tool):
+            return f"it reads local files, and downloading the {uri_label} model needs {tool} on PATH ({install})"
     return None
 
 

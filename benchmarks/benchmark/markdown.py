@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """Results as a Markdown report: the test setting, then a table of load time, throughput and speedup per
 loader for the models on local disk, one for the loads inside vLLM and one for the models on S3. Several
@@ -253,8 +254,15 @@ def _download_note(group, source="s3"):
     tool, best_key = ("azcopy", "azure_best") if source == "azure" else ("s5cmd", "s3_best")
     best = next((b for b in (((o.get("calibration") or {}).get("params") or {}).get(best_key) for o in group)
                  if b), None)
-    how = (f', with the settings the calibration measured as fastest ({best["objects"]} files at once, '
-           f'{best["concurrency_per_object"]} parts of {best["part_mib"]} MiB each)') if best else ""
+    if not best:
+        how = ""
+    elif source == "azure":
+        total_parts = best["objects"] * best["concurrency_per_object"]
+        how = (f', with the aggregate concurrency the calibration measured as fastest '
+               f'({total_parts} parts of {best["part_mib"]} MiB in flight)')
+    else:
+        how = (f', with the settings the calibration measured as fastest ({best["objects"]} files at once, '
+               f'{best["concurrency_per_object"]} parts of {best["part_mib"]} MiB each)')
     return (f"\n\n{who} local files only. For {them} the model is first downloaded to local disk with "
             f"{tool}{how}, and then loaded as the download leaves it, in the page cache or not; the load time is the "
             "two together.")

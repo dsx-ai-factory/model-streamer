@@ -274,6 +274,37 @@ class CalibrationTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--block-size-mb") + 1], "32")
         self.assertEqual(env["AZCOPY_CONCURRENCY_VALUE"], "16")
 
+        # Listing commands pass --location Blob (required for Azurite IP URLs) and
+        # azure_has_object surfaces non-zero failures with redacted SAS instead of returning False.
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "myaccount", "AZURE_STORAGE_SAS_TOKEN": "sv=2022&sig=secret"}, clear=True):
+            with mock.patch.object(azure.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as run_ok:
+                self.assertFalse(azure.azure_has_object("az://models/qwen", "config.json"))
+            list_cmd = run_ok.call_args[0][0]
+            self.assertEqual(list_cmd[:2], ["azcopy", "list"])
+            self.assertEqual(list_cmd[list_cmd.index("--location") + 1], "Blob")
+
+            with mock.patch.object(azure.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="403 ?sig=secret")):
+                with self.assertRaises(RuntimeError) as err:
+                    azure.azure_has_object("az://models/qwen", "config.json")
+            self.assertNotIn("secret", str(err.exception))
+
+        # Explicit AZCOPY_AUTO_LOGIN_TYPE still maps AZURE_* credential aliases via setdefault
+        # without clobbering explicit AZCOPY_* overrides.
+        with tempfile.TemporaryDirectory() as td:
+            spn_env = {"AZCOPY_AUTO_LOGIN_TYPE": "SPN", "AZURE_CLIENT_ID": "cid",
+                       "AZURE_CLIENT_SECRET": "csec", "AZURE_TENANT_ID": "tid",
+                       "AZCOPY_SPA_APPLICATION_ID": "explicit-app"}
+            with mock.patch.dict(os.environ, spn_env, clear=True):
+                out_env = azure._azcopy_env(td, has_sas=False)
+            self.assertEqual(out_env["AZCOPY_SPA_APPLICATION_ID"], "explicit-app")
+            self.assertEqual(out_env["AZCOPY_SPA_CLIENT_SECRET"], "csec")
+            self.assertEqual(out_env["AZCOPY_TENANT_ID"], "tid")
+
+            msi_env = {"AZCOPY_AUTO_LOGIN_TYPE": "MSI", "AZURE_CLIENT_ID": "uami-id"}
+            with mock.patch.dict(os.environ, msi_env, clear=True):
+                out_env = azure._azcopy_env(td, has_sas=False)
+            self.assertEqual(out_env["AZCOPY_MSI_CLIENT_ID"], "uami-id")
+
 
 if __name__ == "__main__":
     unittest.main()

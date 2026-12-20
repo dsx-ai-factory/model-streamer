@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """The runner and the report with the measured processes stubbed out: no torch, GPU or Linux needed.
 
@@ -577,8 +578,8 @@ class RunnerTest(unittest.TestCase):
             page = f.read()
         self.assertIn("- Azure: 2 GiB/s parallel GET with azcopy", page)
         self.assertIn("## Test on Azure Blob Storage (2 GiB/s parallel GET with azcopy)", page)
-        self.assertIn("downloaded to local disk with azcopy, with the settings the calibration measured as fastest "
-                      "(5 files at once, 16 parts of 32 MiB each)", page)
+        self.assertIn("downloaded to local disk with azcopy, with the aggregate concurrency the calibration "
+                      "measured as fastest (80 parts of 32 MiB in flight)", page)
         self.assertIsNone(markdown._page_cache([out]))
 
 

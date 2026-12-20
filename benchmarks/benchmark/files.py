@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """The model's files, and their state in this machine's page cache."""
 import json
@@ -27,6 +28,13 @@ def remote_scheme(path):
     if path.startswith("az://"):
         return "azure"
     return None
+
+
+def remote_kind(remote, path=""):
+    """Normalize a remote indicator (``"s3"``, ``"azure"``, True, or False) using ``path`` as fallback."""
+    if remote in ("s3", "azure"):
+        return remote
+    return (remote_scheme(path) or "s3") if remote else None
 
 
 def is_remote(path):

@@ -32,33 +32,15 @@ def parse_azure_uri(uri):
     return parsed.netloc, parsed.path.lstrip("/").rstrip("/")
 
 
-def _parse_conn_str(conn):
-    return dict(item.split("=", 1) for item in conn.split(";") if "=" in item)
-
-
 def _account_sas(account, key, protocol="https", hours=2):
     """Generate a read+list Account SAS (sv=2022-11-02) from a SharedKey using stdlib only."""
     expiry = (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     version = "2022-11-02"
-    string_to_sign = (
-        f"{account}\n"
-        f"rl\n"          # signedpermissions: read + list
-        f"b\n"           # signedservice: blob
-        f"co\n"          # signedresourcetype: container + object
-        f"\n"            # signedstart
-        f"{expiry}\n"    # signedexpiry
-        f"\n"            # signedIP
-        f"{protocol}\n"  # signedProtocol
-        f"{version}\n"   # signedversion
-        f"\n"            # signedEncryptionScope
-    )
+    string_to_sign = f"{account}\nrl\nb\nco\n\n{expiry}\n\n{protocol}\n{version}\n\n"
     sig = base64.b64encode(
         hmac.new(base64.b64decode(key), string_to_sign.encode("utf-8"), hashlib.sha256).digest()
     ).decode("ascii")
-    return urlencode({
-        "sv": version, "ss": "b", "srt": "co", "sp": "rl",
-        "se": expiry, "spr": protocol, "sig": sig,
-    })
+    return urlencode({"sv": version, "ss": "b", "srt": "co", "sp": "rl", "se": expiry, "spr": protocol, "sig": sig})
 
 
 def _auth_config():
@@ -67,20 +49,18 @@ def _auth_config():
     ``sas_token`` is None when authenticating via Microsoft Entra ID / Managed Identity / Workload Identity.
     """
     if conn := os.environ.get("AZURE_STORAGE_CONNECTION_STRING"):
-        parts = _parse_conn_str(conn)
+        parts = dict(item.split("=", 1) for item in conn.split(";") if "=" in item)
         if endpoint := parts.get("BlobEndpoint"):
             endpoint = endpoint.rstrip("/")
         elif acct := parts.get("AccountName"):
             proto = parts.get("DefaultEndpointsProtocol", "https")
-            suffix = parts.get("EndpointSuffix", "core.windows.net")
-            endpoint = f"{proto}://{acct}.blob.{suffix}"
+            endpoint = f"{proto}://{acct}.blob.{parts.get('EndpointSuffix', 'core.windows.net')}"
         else:
             raise ValueError("AZURE_STORAGE_CONNECTION_STRING must include AccountName or BlobEndpoint")
         if sas := parts.get("SharedAccessSignature"):
             return endpoint, sas.lstrip("?")
         if (key := parts.get("AccountKey")) and (acct := parts.get("AccountName")):
-            proto = "https,http" if endpoint.startswith("http://") else "https"
-            return endpoint, _account_sas(acct, key, protocol=proto)
+            return endpoint, _account_sas(acct, key, protocol="https,http" if endpoint.startswith("http://") else "https")
         return endpoint, None
 
     account = os.environ.get("AZURE_STORAGE_ACCOUNT_NAME")
@@ -88,8 +68,7 @@ def _auth_config():
         raise ValueError(
             "set AZURE_STORAGE_ACCOUNT_NAME or AZURE_STORAGE_CONNECTION_STRING to calibrate Azure Blob Storage"
         )
-    suffix = os.environ.get("AZURE_STORAGE_ENDPOINT_SUFFIX", "blob.core.windows.net")
-    endpoint = f"https://{account}.{suffix}"
+    endpoint = f"https://{account}.{os.environ.get('AZURE_STORAGE_ENDPOINT_SUFFIX', 'blob.core.windows.net')}"
     if sas := os.environ.get("AZURE_STORAGE_SAS_TOKEN"):
         return endpoint, sas.lstrip("?")
     if key := os.environ.get("AZURE_STORAGE_ACCOUNT_KEY"):
@@ -105,15 +84,15 @@ def validate_env():
 def azure_endpoint():
     """Return the configured Azure Blob account URL (without credentials), or None."""
     try:
-        endpoint, _ = _auth_config()
-        return endpoint
+        return _auth_config()[0]
     except ValueError:
         return None
 
 
-def _blob_url(uri, trailing_wildcard=False):
+def _blob_url(uri, endpoint=None, sas=None, trailing_wildcard=False):
     """Build an HTTPS/HTTP blob URL (with SAS query string when configured) for an az:// URI."""
-    endpoint, sas = _auth_config()
+    if endpoint is None:
+        endpoint, sas = _auth_config()
     container, prefix = parse_azure_uri(uri)
     path = f"{container}/{quote(prefix, safe='/')}" if prefix else container
     if trailing_wildcard:
@@ -125,26 +104,47 @@ def _blob_url(uri, trailing_wildcard=False):
 def _azcopy_env(tmp_dir, concurrency=None, has_sas=False):
     """Environment for an isolated azcopy process (no ~/.azcopy contention or log sprawl)."""
     env = dict(os.environ)
-    log_dir = os.path.join(tmp_dir, "log")
-    plan_dir = os.path.join(tmp_dir, "plan")
-    os.makedirs(log_dir, exist_ok=True)
-    os.makedirs(plan_dir, exist_ok=True)
-    env["AZCOPY_LOG_LOCATION"] = log_dir
-    env["AZCOPY_JOB_PLAN_LOCATION"] = plan_dir
+    for key, sub in (("AZCOPY_LOG_LOCATION", "log"), ("AZCOPY_JOB_PLAN_LOCATION", "plan")):
+        d = os.path.join(tmp_dir, sub)
+        os.makedirs(d, exist_ok=True)
+        env[key] = d
     if concurrency is not None:
         env["AZCOPY_CONCURRENCY_VALUE"] = str(concurrency)
-    if not has_sas and not env.get("AZCOPY_AUTO_LOGIN_TYPE"):
+    if not has_sas:
+        cid, csec, tid = env.get("AZURE_CLIENT_ID"), env.get("AZURE_CLIENT_SECRET"), env.get("AZURE_TENANT_ID")
         if env.get("AZURE_FEDERATED_TOKEN_FILE"):
-            env["AZCOPY_AUTO_LOGIN_TYPE"] = "WORKLOAD"
-        elif env.get("AZURE_CLIENT_ID") and env.get("AZURE_CLIENT_SECRET") and env.get("AZURE_TENANT_ID"):
-            env["AZCOPY_AUTO_LOGIN_TYPE"] = "SPN"
-            env.setdefault("AZCOPY_SPA_APPLICATION_ID", env["AZURE_CLIENT_ID"])
-            env.setdefault("AZCOPY_SPA_CLIENT_SECRET", env["AZURE_CLIENT_SECRET"])
-            env.setdefault("AZCOPY_TENANT_ID", env["AZURE_TENANT_ID"])
-        elif env.get("AZURE_CLIENT_ID"):
-            env["AZCOPY_AUTO_LOGIN_TYPE"] = "MSI"
-            env.setdefault("AZCOPY_MSI_CLIENT_ID", env["AZURE_CLIENT_ID"])
+            env.setdefault("AZCOPY_AUTO_LOGIN_TYPE", "WORKLOAD")
+        elif cid and csec and tid:
+            env.setdefault("AZCOPY_AUTO_LOGIN_TYPE", "SPN")
+            env.setdefault("AZCOPY_SPA_APPLICATION_ID", cid)
+            env.setdefault("AZCOPY_SPA_CLIENT_SECRET", csec)
+            env.setdefault("AZCOPY_TENANT_ID", tid)
+        elif cid:
+            env.setdefault("AZCOPY_AUTO_LOGIN_TYPE", "MSI")
+            env.setdefault("AZCOPY_MSI_CLIENT_ID", cid)
     return env
+
+
+def _copy_cmd(url, dest, part_mib=None, extra=()):
+    cmd = ["azcopy", "copy", url, dest, "--from-to", "BlobLocal", "--check-md5", "NoCheck",
+           "--log-level", "NONE", "--output-level", "quiet"]
+    if part_mib:
+        cmd += ["--block-size-mb", str(part_mib)]
+    return cmd + list(extra)
+
+
+def _azcopy_list(uri):
+    """Run ``azcopy list --location Blob --machine-readable`` and return stdout; raise on failure."""
+    endpoint, sas = _auth_config()
+    url = _blob_url(uri, endpoint, sas)
+    with tempfile.TemporaryDirectory() as td:
+        p = subprocess.run(
+            ["azcopy", "list", url, "--location", "Blob", "--machine-readable"],
+            env=_azcopy_env(td, has_sas=bool(sas)), capture_output=True, text=True,
+        )
+    if p.returncode:
+        raise RuntimeError(f"azcopy list failed: {_redact((p.stderr or p.stdout)[-400:])}")
+    return p.stdout
 
 
 def _parse_list_output(output, container, prefix):
@@ -156,8 +156,7 @@ def _parse_list_output(output, container, prefix):
         if marker not in line:
             continue
         rel, _, size_str = line.rpartition(marker)
-        rel = rel.strip().lstrip("/")
-        size_str = size_str.strip()
+        rel, size_str = rel.strip().lstrip("/"), size_str.strip()
         if rel and not rel.endswith("/") and size_str.isdigit() and int(size_str) > 0:
             objs.append((f"{base}/{rel}", int(size_str)))
     return objs
@@ -166,53 +165,24 @@ def _parse_list_output(output, container, prefix):
 def azure_objects(uri):
     """(az://uri, size) of every object under the prefix; only *.safetensors when any exist."""
     container, prefix = parse_azure_uri(uri)
-    _, sas = _auth_config()
-    url = _blob_url(uri)
-    with tempfile.TemporaryDirectory() as td:
-        p = subprocess.run(
-            ["azcopy", "list", url, "--machine-readable"],
-            env=_azcopy_env(td, has_sas=bool(sas)),
-            capture_output=True,
-            text=True,
-        )
-    if p.returncode:
-        raise RuntimeError(f"azcopy list failed: {_redact((p.stderr or p.stdout)[-400:])}")
-    objs = _parse_list_output(p.stdout, container, prefix)
+    objs = _parse_list_output(_azcopy_list(uri), container, prefix)
     st = [o for o in objs if o[0].endswith(".safetensors")]
     return st or objs
 
 
 def azure_has_object(uri, filename):
     """True when ``filename`` exists directly under the ``az://`` prefix."""
-    _, sas = _auth_config()
-    target = f"{uri.rstrip('/')}/{filename.lstrip('/')}"
-    url = _blob_url(target)
-    with tempfile.TemporaryDirectory() as td:
-        p = subprocess.run(
-            ["azcopy", "list", url, "--machine-readable"],
-            env=_azcopy_env(td, has_sas=bool(sas)),
-            capture_output=True,
-            text=True,
-        )
-    return p.returncode == 0 and "; Content Length: " in p.stdout
+    return "; Content Length: " in _azcopy_list(f"{uri.rstrip('/')}/{filename.lstrip('/')}")
 
 
 def azure_read(objs, concurrency, part_mib):
     """Read every object at once with azcopy, ``concurrency`` parts of ``part_mib`` MiB each, into /dev/null."""
-    _, sas = _auth_config()
+    endpoint, sas = _auth_config()
     with tempfile.TemporaryDirectory() as td:
         procs = []
         try:
             for idx, (u, _) in enumerate(objs):
-                url = _blob_url(u)
-                cmd = [
-                    "azcopy", "copy", url, "/dev/null",
-                    "--from-to", "BlobLocal",
-                    "--check-md5", "NoCheck",
-                    "--block-size-mb", str(part_mib),
-                    "--log-level", "NONE",
-                    "--output-level", "quiet",
-                ]
+                cmd = _copy_cmd(_blob_url(u, endpoint, sas), "/dev/null", part_mib=part_mib)
                 env = _azcopy_env(os.path.join(td, f"p{idx}"), concurrency=concurrency, has_sas=bool(sas))
                 procs.append(subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
             for p in procs:
@@ -234,29 +204,16 @@ def azure_read(objs, concurrency, part_mib):
 
 def azure_download(uri, dest, concurrency=None, part_mib=None, include_pattern=None, exclude_pattern=None):
     """Download objects under ``uri`` into ``dest`` with azcopy; returns ``(returncode, stderr_tail)``."""
-    _, sas = _auth_config()
-    url = _blob_url(uri, trailing_wildcard=True)
-    cmd = [
-        "azcopy", "copy", url, dest.rstrip("/") + "/",
-        "--from-to", "BlobLocal",
-        "--check-md5", "NoCheck",
-        "--log-level", "NONE",
-        "--output-level", "quiet",
-    ]
-    if part_mib:
-        cmd += ["--block-size-mb", str(part_mib)]
+    endpoint, sas = _auth_config()
+    extra = []
     if include_pattern:
-        cmd += ["--include-pattern", include_pattern]
+        extra += ["--include-pattern", include_pattern]
     if exclude_pattern:
-        cmd += ["--exclude-pattern", exclude_pattern]
+        extra += ["--exclude-pattern", exclude_pattern]
+    cmd = _copy_cmd(_blob_url(uri, endpoint, sas, trailing_wildcard=True), dest.rstrip("/") + "/", part_mib, extra)
     with tempfile.TemporaryDirectory() as td:
-        p = subprocess.run(
-            cmd,
-            env=_azcopy_env(td, concurrency=concurrency, has_sas=bool(sas)),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
+        p = subprocess.run(cmd, env=_azcopy_env(td, concurrency=concurrency, has_sas=bool(sas)),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     return p.returncode, _redact(p.stderr[-800:])
 
 
