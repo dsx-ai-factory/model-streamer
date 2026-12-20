@@ -18,8 +18,17 @@ def _num(v, digits=1):
     return "n/a" if v is None else f"{v:.{digits}f}"
 
 
+def _source(out):
+    path = out["model"]["path"]
+    if path.startswith("s3://"):
+        return "s3"
+    if path.startswith("az://"):
+        return "azure"
+    return "local"
+
+
 def _on_s3(out):
-    return out["model"]["path"].startswith("s3://")
+    return _source(out) == "s3"
 
 
 def _model(out):
@@ -112,10 +121,17 @@ def _storage(out):
 
 
 def _s3(out):
-    if not _on_s3(out):
+    if _source(out) != "s3":
         return None
     rate = _rate(out, "s3_get_parallel")
     return f"{rate:.0f} GiB/s parallel GET with s5cmd" if rate else "not calibrated"
+
+
+def _azure(out):
+    if _source(out) != "azure":
+        return None
+    rate = _rate(out, "azure_get_parallel")
+    return f"{rate:.0f} GiB/s parallel GET with azcopy" if rate else "not calibrated"
 
 
 def _gpus_in_use(out):
@@ -171,9 +187,9 @@ def _runs(out):
 def _page_cache(outs):
     """The page cache before the runs from local disk: evicted and checked before each. The runs that
     started with part of the model still in it are counted, over every results file: the page must not
-    call them cold. An S3 model has no such check and no entry: the streamer does not read files, and the
-    other loaders load what they have just downloaded."""
-    local = [out for out in outs if not _on_s3(out)]
+    call them cold. A remote model has no such check and no entry: the streamer does not read files, and
+    the other loaders load what they have just downloaded."""
+    local = [out for out in outs if _source(out) == "local"]
     if not local:
         return None
     left = sum(any("still in the page cache" in w for w in run.get("warnings", []))
@@ -212,6 +228,7 @@ def setting(outs):
         ("Kernel", _each(outs, lambda o: o["environment"].get("kernel"))),
         ("Storage", _each(outs, _storage)),
         ("S3", _each(outs, _s3)),
+        ("Azure", _each(outs, _azure)),
         ("Runs", _each(outs, _runs)),
         ("Page cache, for the models on local disk", _page_cache(outs)),
         ("Settings", _settings(outs)),
@@ -225,42 +242,49 @@ def setting(outs):
     return "\n".join(f"- {k}: {v}" for k, v in rows if v)
 
 
-def _download_note(group):
-    """How the loaders that read only local files got an S3 model, when any of them ran."""
+def _download_note(group, source="s3"):
+    """How the loaders that read only local files got a remote model, when any of them ran."""
     names = list(dict.fromkeys(LOADERS["safetensors" if s["loader"].startswith("safetensors") else s["loader"]]
                                for out in group for s in out["results"] if "download_s" in s))
     if not names:
         return ""
     who = " and ".join(names) + (" read" if len(names) > 1 else " reads")
     them = "them" if len(names) > 1 else "it"
-    best = next((b for b in (((o.get("calibration") or {}).get("params") or {}).get("s3_best") for o in group)
+    tool, best_key = ("azcopy", "azure_best") if source == "azure" else ("s5cmd", "s3_best")
+    best = next((b for b in (((o.get("calibration") or {}).get("params") or {}).get(best_key) for o in group)
                  if b), None)
     how = (f', with the settings the calibration measured as fastest ({best["objects"]} files at once, '
            f'{best["concurrency_per_object"]} parts of {best["part_mib"]} MiB each)') if best else ""
     return (f"\n\n{who} local files only. For {them} the model is first downloaded to local disk with "
-            f"s5cmd{how}, and then loaded as the download leaves it, in the page cache or not; the load time is the "
+            f"{tool}{how}, and then loaded as the download leaves it, in the page cache or not; the load time is the "
             "two together.")
 
 
 def results(outs):
-    """The tables: one for the models read from local storage, one for the loads inside vLLM and one for
-    the models on S3, each under a heading that names the storage and the rate measured for it."""
+    """The tables: one for the models read from local storage, one for the loads inside vLLM, one for
+    the models on S3, and one for Azure Blob Storage, each under a heading that names the storage and
+    the rate measured for it."""
     parts = []
-    for on_s3, what, ceiling, how in ((False, "local disk", "disk_direct_read_parallel", "parallel direct read"),
-                                      (True, "S3", "s3_get_parallel", "parallel GET with s5cmd")):
-        group = [o for o in outs if _on_s3(o) == on_s3]
+    for source, what, ceiling, how in (
+        ("local", "local disk", "disk_direct_read_parallel", "parallel direct read"),
+        ("s3", "S3", "s3_get_parallel", "parallel GET with s5cmd"),
+        ("azure", "Azure Blob Storage", "azure_get_parallel", "parallel GET with azcopy"),
+    ):
+        group = [o for o in outs if _source(o) == source]
         if not group:
             continue
+        is_remote_src = source != "local"
         rates = [r for r in (_rate(o, ceiling) for o in group) if r]
         measured = f" ({min(rates):.0f} GiB/s {how})" if rates else ""
         if cases(group):
             alone = [dict(o, results=[s for s in o["results"] if not _in_vllm(s["group"])]) for o in group]
-            parts.append(f"## Test on {what}{measured}\n\n{table(group)}" + (_download_note(alone) if on_s3 else ""))
+            parts.append(f"## Test on {what}{measured}\n\n{table(group)}"
+                         + (_download_note(alone, source) if is_remote_src else ""))
         if cases(group, vllm=True):
             inside = [dict(o, results=[s for s in o["results"] if _in_vllm(s["group"])]) for o in group]
             parts.append(f"## Test in vLLM, from {what}{measured}\n\n{table(group, vllm=True)}\n\n"
                          "The load time is vLLM's weight loading step, on the slowest rank when there are several."
-                         + (_download_note(inside) if on_s3 else ""))
+                         + (_download_note(inside, source) if is_remote_src else ""))
     return "\n\n".join(parts)
 
 

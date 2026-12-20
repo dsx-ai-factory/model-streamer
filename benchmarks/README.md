@@ -199,8 +199,8 @@ three runs, in GiB/s:
 | `h2d_pinned`, `h2d_pageable` | Copy to GPU 0 from pinned and from pageable memory |
 | `s3_get_single` | One S3 object, one part in flight |
 | `s3_get_parallel` | Every object at once, the best of a sweep over parts in flight and part size |
-| `azure_get_single` | One Azure Blob Storage object, one chunk in flight |
-| `azure_get_parallel` | Every Azure Blob Storage object at once, the best of a sweep over concurrency and chunk size |
+| `azure_get_single` | One Azure Blob Storage object, one part in flight |
+| `azure_get_parallel` | Every Azure Blob Storage object at once, the best of a sweep over parts in flight and block size |
 
 The model's files are what the loaders read, but on storage that compresses
 or deduplicates they can read faster than new data would. To calibrate
@@ -219,6 +219,7 @@ Each test is scored against one ceiling:
 | Host tests and the distributed tests | `disk_direct_read_parallel` |
 | Single-process GPU tests | The lower of that and `h2d_pinned` |
 | Any test on S3 | `s3_get_parallel` in place of the disk |
+| Any test on Azure Blob Storage | `azure_get_parallel` in place of the disk |
 
 The table also names the nearest ceiling: the stage in the profile whose rate
 is closest to what the run achieved. It is a hint at what limited the run, not
@@ -258,11 +259,18 @@ pass the profile:
 python3 benchmarks/calibrate.py --path /mnt/scratch --s3-uri s3://bucket/Qwen3-32B --out machine_profile.json
 ```
 
-To calibrate Azure Blob Storage ceilings (using `azure-storage-blob`, plus `azure-identity` when authenticating with `DefaultAzureCredential` instead of `AZURE_STORAGE_CONNECTION_STRING` / `AZURE_STORAGE_SAS_TOKEN` / `AZURE_STORAGE_ACCOUNT_KEY`):
+To calibrate or benchmark against Azure Blob Storage, pass `az://container/prefix`
+with `azcopy` on `PATH` (using the same `AZURE_STORAGE_ACCOUNT_NAME` /
+`AZURE_STORAGE_SAS_TOKEN` / `AZURE_STORAGE_ACCOUNT_KEY` /
+`AZURE_STORAGE_CONNECTION_STRING` / Microsoft Entra ID conventions as
+`runai-model-streamer-azure`):
 
 ```bash
 AZURE_STORAGE_ACCOUNT_NAME=myaccount \
 python3 benchmarks/calibrate.py --skip disk,host,gpu --azure-uri az://models/Qwen3-32B --out machine_profile.json
+
+AZURE_STORAGE_ACCOUNT_NAME=myaccount \
+python3 benchmarks/bench.py az://models/Qwen3-32B --profile machine_profile.json
 ```
 
 A model on NFS or another network filesystem is benchmarked like a local one.

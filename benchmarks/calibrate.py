@@ -13,7 +13,7 @@ used for the host-to-GPU numbers when it is importable.
 access; where it has none, temporary files are created there and removed.
 Each ceiling is the median of --repeats runs, in GiB/s (2**30 bytes per second): disk reads, host memory
 first-touch and copy, host to GPU copy, with --s3-uri (needs s5cmd) S3 reads, and with --azure-uri
-(needs azure-storage-blob) Azure Blob Storage reads. The stages are described in README.md next to this script.
+(needs azcopy) Azure Blob Storage reads. The stages are described in README.md next to this script.
 """
 import argparse
 import os

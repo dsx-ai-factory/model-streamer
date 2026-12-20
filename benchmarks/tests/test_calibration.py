@@ -9,7 +9,6 @@ import os
 import sys
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -157,43 +156,31 @@ class CalibrationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 azure.parse_azure_uri(bad)
 
-        blobs = [
-            SimpleNamespace(name="qwen/config.json", size=256),
-            SimpleNamespace(name="qwen/part-0.safetensors", size=2 << 20),
-            SimpleNamespace(name="qwen/part-1.safetensors", size=4 << 20),
-            SimpleNamespace(name="qwen/subdir/", size=0),
+        list_out = (
+            "INFO: Authenticating to source using Azure AD\n"
+            "config.json; Content Length: 256\n"
+            "part-0.safetensors; Content Length: 2097152\n"
+            "part-1.safetensors; Content Length: 4194304\n"
+            "subdir/; Content Length: 0\n"
+        )
+        self.assertEqual(
+            azure._parse_list_output(list_out, "models", "qwen"),
+            [
+                ("az://models/qwen/config.json", 256),
+                ("az://models/qwen/part-0.safetensors", 2 << 20),
+                ("az://models/qwen/part-1.safetensors", 4 << 20),
+            ],
+        )
+
+        objs = [
+            ("az://models/qwen/part-0.safetensors", 2 << 20),
+            ("az://models/qwen/part-1.safetensors", 4 << 20),
         ]
         calls = []
 
-        class _FakeClient:
-            def __init__(self, part_mib):
-                self.part_mib = part_mib
-
-            def get_container_client(self, container):
-                part_mib = self.part_mib
-
-                class _CC:
-                    def list_blobs(self, name_starts_with=None):
-                        assert container == "models" and name_starts_with == "qwen/"
-                        return blobs
-
-                    def get_blob_client(self, name):
-                        size = next(b.size for b in blobs if b.name == name)
-
-                        class _BC:
-                            def download_blob(self, max_concurrency=1):
-                                calls.append((name, max_concurrency, part_mib))
-
-                                def _readinto(sink):
-                                    assert sink.seekable()
-                                    sink.seek(sink.tell())
-                                    return sink.write(b"x" * size)
-
-                                return SimpleNamespace(readinto=_readinto)
-
-                        return _BC()
-
-                return _CC()
+        def fake_read(target_objs, concurrency, part_mib):
+            calls.append(([u for u, _ in target_objs], concurrency, part_mib))
+            return sum(n for _, n in target_objs)
 
         meter = calibration.Meter(repeats=1)
         args = argparse.Namespace(
@@ -202,38 +189,90 @@ class CalibrationTest(unittest.TestCase):
             azure_concurrency="2,4",
             azure_part_mib="8,16",
         )
-        with mock.patch.object(azure, "make_client", side_effect=_FakeClient), \
+        with mock.patch.object(azure, "azure_objects", return_value=objs), \
+                mock.patch.object(azure, "azure_read", side_effect=fake_read), \
+                mock.patch.object(azure, "_azcopy_version", return_value="azcopy version 10.34.4"), \
                 mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "myaccount"}, clear=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             params, best = azure.measure(meter, args)
 
         self.assertEqual(params["endpoint"], "https://myaccount.blob.core.windows.net")
-        self.assertEqual(best["objects"], 2)  # only *.safetensors files are read
+        self.assertEqual(params["tool"], "azcopy version 10.34.4")
+        self.assertEqual(best["objects"], 2)
         self.assertIn("azure_first_run", meter.raw)
         self.assertIn("azure_get_single", meter.raw)
         self.assertIn("azure_get_parallel", meter.raw)
-        self.assertTrue(all(name.endswith(".safetensors") for name, _, _ in calls))
+        self.assertTrue(all(u.endswith(".safetensors") for us, _, _ in calls for u in us))
+        # Verify every configured (concurrency, part_mib) pair reaches azure_read
+        seen_pairs = {(c, p) for _, c, p in calls}
+        for pair in ((2, 8), (2, 16), (4, 8), (4, 16)):
+            self.assertIn(pair, seen_pairs)
 
-    def test_azure_preflight_and_lazy_identity(self):
-        # Missing parent package `azure` raises ModuleNotFoundError in find_spec;
-        # _has_module must convert it to False instead of leaking a traceback.
-        with mock.patch("importlib.util.find_spec", side_effect=ModuleNotFoundError("No module named 'azure'")):
-            self.assertFalse(calibration._has_module("azure.storage.blob"))
+    def test_azure_preflight_auth_and_azcopy_cmd(self):
+        # Fail-fast preflight catches bad URI, missing account env, and missing azcopy
+        # BEFORE disk/host/gpu stages run.
+        base_args = dict(
+            path=None, out="unused.json", repeats=1, size_gib=1, files=1, mem_gib=1,
+            threads=1, skip="disk,host,gpu", s3_uri=None, azure_uri="s3://wrong/scheme",
+            azure_max_gib=None, azure_concurrency="4", azure_part_mib="8",
+        )
+        with mock.patch.object(calibration.sys, "platform", "linux"):
+            with self.assertRaises(SystemExit) as stop:
+                calibration.run(argparse.Namespace(**base_args))
+            self.assertIn("invalid Azure Blob URI", str(stop.exception))
 
-        # Explicit credentials do not require azure.identity.
-        with mock.patch.dict(os.environ, {"AZURE_STORAGE_CONNECTION_STRING": "AccountName=a"}, clear=True):
-            self.assertFalse(azure.needs_azure_identity())
-        with mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "a"}, clear=True):
-            self.assertTrue(azure.needs_azure_identity())
+            with mock.patch.dict(os.environ, {}, clear=True):
+                with self.assertRaises(SystemExit) as stop:
+                    calibration.run(argparse.Namespace(**dict(base_args, azure_uri="az://models/qwen")))
+                self.assertIn("AZURE_STORAGE_ACCOUNT_NAME", str(stop.exception))
 
-        # _DiscardSink supports seekable writes used by readinto() with max_concurrency > 1.
-        sink = azure._DiscardSink()
-        self.assertTrue(sink.seekable())
-        self.assertTrue(sink.writable())
-        self.assertEqual(sink.seek(1024), 1024)
-        self.assertEqual(sink.write(b"abcd"), 4)
-        self.assertEqual(sink.tell(), 1028)
-        self.assertEqual(sink.written, 4)
+            with mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "myaccount"}, clear=True), \
+                    mock.patch.object(calibration.shutil, "which", return_value=None):
+                with self.assertRaises(SystemExit) as stop:
+                    calibration.run(argparse.Namespace(**dict(base_args, azure_uri="az://models/qwen")))
+                self.assertIn("azcopy", str(stop.exception))
+
+        # Azurite connection string mints an http-compatible Account SAS and strips creds from endpoint
+        azurite_conn = (
+            "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
+            "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
+            "BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"
+        )
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_CONNECTION_STRING": azurite_conn}, clear=True):
+            self.assertEqual(azure.azure_endpoint(), "http://127.0.0.1:10000/devstoreaccount1")
+            url = azure._blob_url("az://models/qwen/a.safetensors")
+            self.assertTrue(url.startswith("http://127.0.0.1:10000/devstoreaccount1/models/qwen/a.safetensors?"))
+            self.assertIn("sig=", url)
+            self.assertIn("spr=https%2Chttp", url)
+
+        # azure_read passes --from-to BlobLocal, --check-md5 NoCheck, --block-size-mb, and AZCOPY_CONCURRENCY_VALUE
+        launched = []
+
+        class _FakeProc:
+            returncode = 0
+            stderr = io.BytesIO(b"")
+
+            def communicate(self):
+                return b"", b""
+
+            def poll(self):
+                return 0
+
+        def fake_popen(cmd, env=None, **kwargs):
+            launched.append((cmd, env))
+            return _FakeProc()
+
+        with mock.patch.dict(os.environ, {"AZURE_STORAGE_ACCOUNT_NAME": "myaccount", "AZURE_STORAGE_SAS_TOKEN": "?sv=2022&sig=abc"}, clear=True), \
+                mock.patch.object(azure.subprocess, "Popen", side_effect=fake_popen):
+            total = azure.azure_read([("az://models/qwen/a.safetensors", 1024)], concurrency=16, part_mib=32)
+        self.assertEqual(total, 1024)
+        cmd, env = launched[0]
+        self.assertEqual(cmd[:2], ["azcopy", "copy"])
+        self.assertEqual(cmd[3], "/dev/null")
+        self.assertIn("--from-to", cmd)
+        self.assertEqual(cmd[cmd.index("--from-to") + 1], "BlobLocal")
+        self.assertEqual(cmd[cmd.index("--block-size-mb") + 1], "32")
+        self.assertEqual(env["AZCOPY_CONCURRENCY_VALUE"], "16")
 
 
 if __name__ == "__main__":

@@ -20,8 +20,17 @@ def safetensors_files(model_dir):
     return files
 
 
+def remote_scheme(path):
+    """Return ``"s3"`` or ``"azure"`` for a remote model URI, or None for a local directory."""
+    if path.startswith("s3://"):
+        return "s3"
+    if path.startswith("az://"):
+        return "azure"
+    return None
+
+
 def is_remote(path):
-    return path.startswith("s3://")
+    return remote_scheme(path) is not None
 
 
 def model_files(a):
@@ -30,7 +39,7 @@ def model_files(a):
         files = safetensors_files(a.model_dir)
         return files, files
     if not a.ref_dir:
-        sys.exit("--ref-dir is required when the model is s3://")
+        sys.exit("--ref-dir is required when the model is s3:// or az://")
     ref = safetensors_files(a.ref_dir)
     return [f"{a.model_dir.rstrip('/')}/{os.path.basename(f)}" for f in ref], ref
 

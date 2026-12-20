@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """Measure what this machine can physically do, one module per stage, into a machine profile."""
-import importlib.util
 import json
 import os
 import platform
@@ -52,13 +51,6 @@ class Meter:
         self.record(name, values)
 
 
-def _has_module(name):
-    try:
-        return importlib.util.find_spec(name) is not None
-    except ModuleNotFoundError:
-        return False
-
-
 def run(a):
     skip = set(filter(None, a.skip.split(",")))
     if not sys.platform.startswith("linux"):
@@ -72,14 +64,13 @@ def run(a):
     if a.s3_uri and not shutil.which("s5cmd"):
         sys.exit("--s3-uri needs s5cmd on PATH (pip install s5cmd)")
     if getattr(a, "azure_uri", None):
-        if not _has_module("azure.storage.blob"):
-            sys.exit("--azure-uri needs azure-storage-blob (pip install azure-storage-blob azure-identity)")
-        if azure.needs_azure_identity() and not _has_module("azure.identity"):
-            sys.exit(
-                "--azure-uri without explicit credentials needs azure-identity "
-                "(pip install azure-identity, or set AZURE_STORAGE_CONNECTION_STRING / "
-                "AZURE_STORAGE_SAS_TOKEN / AZURE_STORAGE_ACCOUNT_KEY)"
-            )
+        try:
+            azure.parse_azure_uri(a.azure_uri)
+            azure.validate_env()
+        except ValueError as exc:
+            sys.exit(str(exc))
+        if not shutil.which("azcopy"):
+            sys.exit("--azure-uri needs azcopy on PATH (https://aka.ms/downloadazcopy-v10-linux)")
 
     meter = Meter(a.repeats)
     disk_read = None
