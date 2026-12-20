@@ -321,6 +321,7 @@ class SafetensorsMetadata:
         mine = range(my_rank, len(filenames), world_size)
 
         # A failed reader must still join the gather so peers receive its error.
+        local_error = None
         try:
             fetched = SafetensorsMetadata._read_raw_headers(
                 fs, [filenames[i] for i in mine], s3_credentials,
@@ -328,6 +329,7 @@ class SafetensorsMetadata:
             )
             payload: Dict[Any, Any] = {i: fetched[k] for k, i in enumerate(mine)}
         except Exception as error:
+            local_error = error
             payload = {"__error__": str(error)}
 
         worker = fs.distributed_streamer
@@ -347,10 +349,21 @@ class SafetensorsMetadata:
                 "reading every header on this rank", exc_info=True)
             return None
 
+        # The failing rank still has the original exception, including its type and traceback.
+        if local_error is not None:
+            raise local_error
+
+        failures = [
+            (rank, part["__error__"])
+            for rank, part in enumerate(gathered)
+            if "__error__" in part
+        ]
+        if failures:
+            details = "; ".join(f"rank {rank}: {message}" for rank, message in failures)
+            raise ValueError(f"Safetensors header read failed on {details}")
+
         merged: Dict[int, Tuple[int, bytes]] = {}
         for part in gathered:
-            if "__error__" in part:
-                raise ValueError(part["__error__"])
             merged.update(part)
         return merged
 

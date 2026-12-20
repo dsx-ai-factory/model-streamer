@@ -276,6 +276,8 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         for rank, (exc_name, exc_msg) in self._run_two_ranks(_read_error).items():
             self.assertEqual(exc_name, "ValueError", f"Rank {rank} got {exc_name}: {exc_msg}")
             self.assertIn("simulated S3 header read error", exc_msg)
+            if rank != 1:
+                self.assertIn("rank 1", exc_msg)
 
     def _load_two_shards(self, scenario, *args):
         with tempfile.TemporaryDirectory() as directory:
