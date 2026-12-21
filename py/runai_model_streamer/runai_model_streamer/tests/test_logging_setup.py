@@ -61,6 +61,18 @@ class TestLoggingSetup(unittest.TestCase):
         self._import_expecting_no_warning(**{LOG_LEVEL: "spam"})
         self.assertEqual(self.logger.level, logging.DEBUG)
 
+    def test_logger_level_is_the_value_as_set(self):
+        for value, expected in [(None, "INFO"), ("", "INFO"), ("debug", "DEBUG"), ("warn", "WARN"), ("spam", "SPAM")]:
+            with self.subTest(value=value):
+                os.environ.pop(LOG_LEVEL, None)
+                self._import(**({} if value is None else {LOG_LEVEL: value}))
+                self.assertEqual(runai_model_streamer.logger_level, expected)
+
+    def test_logger_level_of_an_unknown_value_is_the_value_as_set(self):
+        with self.assertLogs(self.logger, logging.ERROR):
+            self._import(**{LOG_LEVEL: "verbose"})
+        self.assertEqual(runai_model_streamer.logger_level, "VERBOSE")
+
     def test_unknown_level_logs_an_error_and_uses_info(self):
         with self.assertLogs(self.logger, logging.WARNING) as logs:
             self._import(**{LOG_LEVEL: "verbose"})
