@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ SAFETENSORS_PATTERN = "*.safetensors"
 
 def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None) -> List[str]:
     """
-    List all safetensors files in the given path.
+    List all safetensors files in the given path, sorted.
     This function is not recursive.
     """
     if is_s3_path(path):
@@ -52,9 +54,12 @@ def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None)
     elif is_azure_path(path):
         files = azure_glob(path, [SAFETENSORS_PATTERN])
     else:
-        files = glob.glob(os.path.join(path, SAFETENSORS_PATTERN))
-    
-    return files
+        # A real directory is matched literally, so a name holding [ or ] is not read as a pattern.
+        # Anything else is left as a pattern, so a wildcard directory still expands.
+        directory = glob.escape(path) if os.path.isdir(path) else path
+        files = glob.glob(os.path.join(directory, SAFETENSORS_PATTERN))
+
+    return sorted(files)
 
 def pull_files(model_path: str,
                 dst: str,
@@ -124,6 +129,7 @@ class ObjectStorageModel:
         self._lock_path = self.dir + ".lock"
         self._sentinel = os.path.join(self.dir, self.SENTINEL_NAME)
         self._lock_file = None
+        os.makedirs(os.path.dirname(self.dir) or ".", exist_ok=True)
         self._lock_file = open(self._lock_path, "a")
         try:
             fcntl.flock(self._lock_file, fcntl.LOCK_SH)  # shared: fast path for already-downloaded
@@ -264,10 +270,10 @@ class SafetensorsStreamer:
             is_distributed: bool = False,
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
+            memory_limit: Optional[int] = None,
             exclude_tensor_names: Optional[Collection[str]] = None,
             tensor_slices: Optional[Dict[str, Tuple[int, int]]] = None,
             tensor_dsts: Optional[Dict[str, torch.Tensor]] = None,
-            memory_limit: Optional[int] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -278,10 +284,10 @@ class SafetensorsStreamer:
             is_distributed=is_distributed,
             tensor_names=tensor_names,
             owned=owned,
+            memory_limit=memory_limit,
             exclude_tensor_names=exclude_tensor_names,
             tensor_slices=tensor_slices,
             tensor_dsts=tensor_dsts,
-            memory_limit=memory_limit,
         )
 
 
@@ -330,12 +336,15 @@ class SafetensorsStreamer:
             is_distributed: bool = False,
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
+            memory_limit: Optional[int] = None,
             exclude_tensor_names: Optional[Collection[str]] = None,
             tensor_slices: Optional[Dict[str, Tuple[int, int]]] = None,
             tensor_dsts: Optional[Dict[str, torch.Tensor]] = None,
-            memory_limit: Optional[int] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
+
+        With is_distributed=True, every rank must supply the same paths, including
+        duplicates. The order may differ because the paths are sorted before loading.
 
         owned=True, the default, gives every yielded tensor to the caller: it stays valid for as
         long as the caller holds it, so there is no need to copy one in order to keep it.
@@ -354,11 +363,12 @@ class SafetensorsStreamer:
         and is_distributed=False). When tensor_names and exclude_tensor_names are both None,
         tensor_dsts implicitly selects tensor_dsts.keys().
 
-        memory_limit overrides RUNAI_STREAMER_MEMORY_LIMIT for a non-distributed host ring without
-        mutating os.environ.
-
         Alignment is not under this flag, and nor is a device destination without distributed
         streaming - see docs/src/usage.md.
+
+        memory_limit is the bytes of host ring for this process. It overrides
+        RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
+        largest tensor in the request. None keeps the environment variable or the default.
         """
         if tensor_names is not None and exclude_tensor_names is not None:
             raise ValueError("Cannot specify both tensor_names and exclude_tensor_names")
@@ -429,13 +439,15 @@ class SafetensorsStreamer:
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
         start_time = timer()
 
-        # metadata is created on cpu and each process reads it individually
-        prepare_kwargs: Dict[str, Any] = {"discover_ranks": is_distributed}
-        if memory_limit is not None:
-            prepare_kwargs["memory_limit"] = memory_limit
         safetensors_metadatas = safetensors_pytorch.prepare_request(
-            self.file_streamer, paths, s3_credentials, **prepare_kwargs
+            self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
+            memory_limit=memory_limit, device=device,
         )
+        prepare_elapsed = timer() - start_time
+        if prepare_elapsed >= 1.0:
+            logger.info(
+                f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
+            )
 
         # Every kept name, WITH duplicates - tracked whenever tensor_names or tensor_dsts is
         # given, because both require each streamed name to be unique across files.

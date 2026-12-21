@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Ishan
 # SPDX-FileCopyrightText: Copyright (c) 2026 Polisetty V R K Jyothendra Varma
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -108,6 +109,15 @@ The ranges inside are packed one after another, so whether one can be read as it
 from its own offset. A buffer starting at an odd address would make that follow from wherever torch
 allocated instead, and every range would be copied."""
 DEFAULT_BUFFER_MIN_BYTESIZE = 1024 * 1024 * 1024
+
+
+def host_memory_limit(memory_limit: Optional[int], max_chunk: int) -> Optional[int]:
+    """A caller's memory_limit for this process's host ring, floored at the largest range.
+
+    -1 (unlimited) and 0 (largest range) are modes and pass through unchanged."""
+    if memory_limit is None or memory_limit <= 0:
+        return memory_limit
+    return max(memory_limit, max_chunk or 0)
 
 
 def dist_buffer_bytesize(max_chunk: int) -> int:
@@ -252,7 +262,7 @@ def _distribution_is_lost() -> bool:
 
 
 def _lose_distribution() -> None:
-    """A discovery-machinery collective failed - a cache vote, or discovery itself. Distribution
+    """A discovery-group operation failed during discovery, a cache vote or a header exchange. Distribution
     stays OFF for the remainder of this job: set_is_distributed falls back to plain streaming,
     which posts no collectives and cannot hang.
 
@@ -407,6 +417,46 @@ def get_backend_for_device(device: str) -> Optional[str]:
     """The backend of the default process group that serves device, or None if no backend does."""
     return get_backends().get(str(device).split(":", 1)[0])
 
+
+class _BackendSelection(NamedTuple):
+    backend: Optional[str]
+    reason: Optional[str] = None
+
+
+def _distribution_backend(device: str, mode: str) -> _BackendSelection:
+    """Select a backend without creating groups or checking the tensor memory requirement."""
+    if mode not in ("auto", "1"):
+        return _BackendSelection(None)
+    backend = get_backend_for_device(device)
+    if backend is None:
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed has no backend for {device} device ({dist.get_backend_config()}) - fallback to non distributed streaming",
+        )
+    # Torch 2.0 can list NCCL under CPU even though it cannot broadcast CPU tensors.
+    if backend == "nccl" and device == "cpu":
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for CPU device - fallback to non distributed streaming",
+        )
+    if backend == "gloo" and device != "cpu":
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+        )
+    if backend == "xccl" and torch.device(device).type != "xpu":
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+        )
+    if mode == "auto" and backend not in ("nccl", "xccl"):
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported by default for distributed streaming - To allow this backend, set RUNAI_STREAMER_DIST to `1`",
+        )
+    return _BackendSelection(backend)
+
+
 class DistributedStreamer:
     def __init__(self) -> None:
         self.file_streamer = FileStreamer()
@@ -506,8 +556,6 @@ class DistributedStreamer:
             self.is_distributed = False
             return
 
-        # environment variable to override default distributed streaming
-        # by default, use distributed streaming only for the nccl backend
         enable_dist = os.environ.get("RUNAI_STREAMER_DIST", "auto")
         if enable_dist == "0":
             self.is_distributed = False
@@ -537,26 +585,13 @@ class DistributedStreamer:
             )
             self.is_distributed = False
 
-        # Do not distribute if backend type does not match device type
-        # In auto mode, do not distribute if backend is not nccl
         backend_name = None
         if self.is_distributed:
-            backend_name = get_backend_for_device(device)
+            selection = _distribution_backend(device=device, mode=enable_dist)
+            backend_name = selection.backend
             if backend_name is None:
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed has no backend for %s device (%s) - fallback to non distributed streaming", device, dist.get_backend_config())
-                self.is_distributed = False
-            elif backend_name == "nccl" and device == "cpu":
-                # torch 2.0 lists a plain nccl group under cpu as well, but nccl cannot broadcast CPU tensors
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported for CPU device - fallback to non distributed streaming", backend_name)
-                self.is_distributed = False
-            elif backend_name == "gloo" and device != "cpu":
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported for %s device - fallback to non distributed streaming", backend_name, device)
-                self.is_distributed = False
-            elif backend_name == "xccl" and torch.device(device).type != "xpu":
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported for %s device - fallback to non distributed streaming", backend_name, device)
-                self.is_distributed = False
-            elif enable_dist == "auto" and backend_name not in ("nccl", "xccl"):
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported by default for distributed streaming - To allow this backend, set RUNAI_STREAMER_DIST to `1`", backend_name)
+                if selection.reason is not None:
+                    logger.info("[RunAI Streamer][Distributed] %s", selection.reason)
                 self.is_distributed = False
 
         # The backend the distribution group will be created with - ALWAYS NAMED, never the default
@@ -623,7 +658,11 @@ class DistributedStreamer:
             memory_limit: Optional[int] = None,
     ) -> None:
         """discover_ranks=False skips the discovery of the local ranks, a collective over all the ranks of the process
-        group, for a read that runs without its peers. Distributed streaming discovers them regardless."""
+        group, for a read that runs without its peers. Distributed streaming discovers them regardless.
+
+        memory_limit is the bytes of host ring for THIS process. It overrides RUNAI_STREAMER_MEMORY_LIMIT, is
+        never divided between the ranks on the node, and is floored at the largest range in the request. None
+        keeps the environment variable or the default."""
 
         # Normalised HERE so no spelling of the host reaches a comparison against "cpu": those decide
         # whether a buffer is handed over and whether this host can broadcast, and None or
@@ -672,18 +711,15 @@ class DistributedStreamer:
             # Passed on as asked. Whether a device destination lets the ring be handed over is the
             # FileStreamer's to decide, because that is where the tensor is copied to the device.
             self.file_streamer.stream_files(
-                file_stream_requests,
-                credentials,
-                device,
-                memory_limit=memory_limit,
-                owned=owned,
-                ring_buffers=ring_buffers,
+                file_stream_requests, credentials, device, owned=owned, ring_buffers=ring_buffers,
+                memory_limit=host_memory_limit(memory_limit, self.params.max_chunk),
             )
             built_ring = True
         else:
             self.distributed_streamer.stream_files(file_stream_requests, credentials, device,
                                                    self.params, owned=owned,
-                                                   ring_buffers=ring_buffers)
+                                                   ring_buffers=ring_buffers,
+                                                   memory_limit=memory_limit)
             # A rank whose share of the partition is empty returns before building anything, leaving the
             # iterator from the safetensors metadata read in place. Reporting THAT as the model ring is
             # worse than reporting nothing: `1 x 8 Bytes` against the model's byte total reads exactly
@@ -933,6 +969,7 @@ class _distributedStreamer:
         self.broadcast_timeout = DEFAULT_BROADCAST_TIMEOUT
         self.num_processes_on_node = 1
         self.max_chunk = 0
+        self.memory_limit = None
         self.owned = True
 
     def __enter__(self) -> _distributedStreamer:
@@ -1161,6 +1198,7 @@ class _distributedStreamer:
             params : _distributedStreamerParams,
             owned: bool,
             ring_buffers: Optional[int] = None,
+            memory_limit: Optional[int] = None,
     ) -> None:
         """ring_buffers is the caller's depth. It reaches the HOST ring only.
 
@@ -1181,6 +1219,7 @@ class _distributedStreamer:
         self.is_error = False
         self.owned = owned
         self.max_chunk = params.max_chunk
+        self.memory_limit = memory_limit
         self.metadata_rows = params.metadata_rows
         # the ranks sharing this host: the divisor for the node-total memory limit (see rank_memory_limit)
         self.num_processes_on_node = params.num_processes_on_node
@@ -1411,7 +1450,12 @@ class _distributedStreamer:
 
         This replaces the previous forced -1. Unlimited sized the host buffer to the whole of this rank's
         share, which is the model-sized allocation the ring buffer exists to remove; the ring makes a
-        bounded limit cheap, so there is no longer a reason to opt out of one by default."""
+        bounded limit cheap, so there is no longer a reason to opt out of one by default.
+
+        A memory_limit passed to stream_files is already this rank's share: it replaces the variable and
+        is not divided."""
+        if self.memory_limit is not None:
+            return host_memory_limit(self.memory_limit, self.max_chunk)
         configured = os.environ.get(RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME)
         limit = int(configured) if configured is not None else int(DEFAULT_MEMORY_LIMIT_STRING)
         if limit <= 0:

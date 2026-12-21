@@ -762,4 +762,81 @@ uint32_t cache_abi_version(void) { return 1; }
     std::filesystem::remove_all(std::filesystem::path(path).parent_path());
 }
 
+// --- SI_streamingChunkSize export tests ---
+
+class SiStreamingChunkSizeExportTest : public CacheProviderEnvTest
+{
+protected:
+    std::optional<std::string> previous_si_chunk_size_;
+
+    void SetUp() override
+    {
+        CacheProviderEnvTest::SetUp();
+        if (const char* value = getenv("SI_streamingChunkSize"))
+        {
+            previous_si_chunk_size_ = value;
+        }
+        unsetenv("SI_streamingChunkSize");
+    }
+
+    void TearDown() override
+    {
+        restore_env("SI_streamingChunkSize", previous_si_chunk_size_);
+        CacheProviderEnvTest::TearDown();
+    }
+};
+
+TEST_F(SiStreamingChunkSizeExportTest, ExportsWhenCacheEnabled)
+{
+    ASSERT_TRUE(fs::exists(so_path_)) << "Test .so not found at: " << so_path_;
+
+    // Run in a child process so process-wide s_exported_chunk_bytesize stays isolated across --gtest_repeat.
+    EXPECT_EXIT(
+        {
+            // Explicit SI_streamingChunkSize override is preserved.
+            setenv(RUNAI_AZURE_CACHE_ENABLED_ENV, "auto", 1);
+            setenv(RUNAI_AZURE_CACHE_LIB_ENV, so_path_.c_str(), 1);
+            setenv("SI_streamingChunkSize", "16777216", 1);
+            EXPECT_TRUE(AzCacheProviderLoader::from_env(8 * 1024 * 1024)->is_enabled());
+            EXPECT_STREQ(std::getenv("SI_streamingChunkSize"), "16777216");
+
+            // Unset override: exports chunk size before loading library (warns since so_path_ is already loaded).
+            unsetenv("SI_streamingChunkSize");
+            auto loader1 = AzCacheProviderLoader::from_env(8 * 1024 * 1024);
+            EXPECT_TRUE(loader1->is_enabled());
+            EXPECT_STREQ(std::getenv("SI_streamingChunkSize"), "8388608");
+            EXPECT_NE(log_output().find("was already loaded before exporting SI_streamingChunkSize"),
+                      std::string::npos);
+
+            // Subsequent loader with a different chunk size keeps the initial value and logs a warning.
+            auto loader2 = AzCacheProviderLoader::from_env(5 * 1024 * 1024);
+            EXPECT_TRUE(loader2->is_enabled());
+            EXPECT_STREQ(std::getenv("SI_streamingChunkSize"), "8388608");
+            EXPECT_NE(log_output().find("differs from already-exported SI_streamingChunkSize=8388608"),
+                      std::string::npos);
+
+            _exit(::testing::Test::HasFailure() ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0),
+        "");
+}
+
+TEST_F(SiStreamingChunkSizeExportTest, SkipsWhenCacheDisabledOrUnavailable)
+{
+    ASSERT_TRUE(fs::exists(so_path_)) << "Test .so not found at: " << so_path_;
+    setenv(RUNAI_AZURE_CACHE_ENABLED_ENV, "0", 1);
+    setenv(RUNAI_AZURE_CACHE_LIB_ENV, so_path_.c_str(), 1);
+    EXPECT_FALSE(AzCacheProviderLoader::from_env(8 * 1024 * 1024)->is_enabled());
+    EXPECT_EQ(std::getenv("SI_streamingChunkSize"), nullptr);
+
+    setenv(RUNAI_AZURE_CACHE_ENABLED_ENV, "auto", 1);
+    setenv(RUNAI_AZURE_CACHE_LIB_ENV, "/nonexistent/path/libStorageDirect.so", 1);
+    if (AzCacheProviderLoader::from_env()->is_enabled())
+    {
+        GTEST_SKIP() << "A provider was auto-discovered; no-provider case is inapplicable";
+    }
+    EXPECT_FALSE(AzCacheProviderLoader::from_env(8 * 1024 * 1024)->is_enabled());
+    EXPECT_EQ(std::getenv("SI_streamingChunkSize"), nullptr);
+}
+
 } // namespace runai::llm::streamer::impl::azure::testing

@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -18,6 +19,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 )
 
 from runai_model_streamer.safetensors_streamer.streamer_mock import StreamerPatcher
+from runai_model_streamer.file_streamer.requests_iterator import RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME
 
 class TestSafetensorsStreamerMock(unittest.TestCase):
 
@@ -96,6 +98,31 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
                 our[name] = tensor.clone()
 
         self.assertEqual(set(our.keys()), {one_name})
+
+    @patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "16"})
+    @patch(__name__ + '.SafetensorsStreamer')
+    def test_safetensors_streamer_S3_MOCK_with_memory_limit(self, mock_streamer_class):
+        """The mock shim must forward memory_limit to the real streamer, not reject or drop it.
+
+        The variable alone is too small for the header, so each load succeeds only if the limit arrives."""
+        fake_s3_path = f"s3://my-fake-bucket/{self.file_dir}/{self.file_name}"
+
+        patcher = StreamerPatcher(local_bucket_path=self.local_dir)
+        mock_streamer_class.side_effect = patcher.create_mock_streamer
+
+        with safe_open(self.local_file_path, framework="pt", device="cpu") as f:
+            expected = set(f.keys())
+
+        for stream in (
+            lambda run_sf: run_sf.stream_file(fake_s3_path, None, "cpu", memory_limit=1 << 30),
+            lambda run_sf: run_sf.stream_files([fake_s3_path], None, "cpu", memory_limit=1 << 30),
+        ):
+            our = {}
+            with SafetensorsStreamer() as run_sf:
+                stream(run_sf)
+                for name, tensor in run_sf.get_tensors():
+                    our[name] = tensor.clone()
+            self.assertEqual(set(our.keys()), expected)
 
     @patch(__name__ + '.SafetensorsStreamer')
     def test_safetensors_streamer_GS_MOCK(self, mock_streamer_class):
@@ -348,6 +375,61 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
         finally:
             shutil.rmtree(dest_dir)
 
+    @patch(__name__ + '.SafetensorsStreamer')
+    def test_safetensors_streamer_AZ_MOCK(self, mock_streamer_class):
+        """Verifies streaming from a mocked az:// path reads the local file."""
+        fake_az_path = f"az://my-fake-container/{self.file_dir}/{self.file_name}"
+        patcher = StreamerPatcher(local_bucket_path=self.local_dir)
+        mock_streamer_class.side_effect = patcher.create_mock_streamer
+
+        our = {}
+        with SafetensorsStreamer() as run_sf:
+            run_sf.stream_file(fake_az_path, None, "cpu")
+            for name, tensor in run_sf.get_tensors():
+                our[name] = tensor.clone()
+
+        their = {}
+        with safe_open(self.local_file_path, framework="pt", device="cpu") as f:
+            for name in f.keys():
+                their[name] = f.get_tensor(name)
+
+        self.assertEqual(set(our.keys()), set(their.keys()))
+        for name, their_tensor in their.items():
+            self.assertTrue(torch.all(our[name].eq(their_tensor)))
+
+    @patch(__name__ + '.list_safetensors')
+    def test_list_safetensors_AZ_MOCK(self, mock_list_safetensors):
+        """Verifies list_safetensors shim logic with an az:// path."""
+        fake_az_path = f"az://my-fake-container/{self.file_dir}"
+        patcher = StreamerPatcher(local_bucket_path=self.local_dir)
+        mock_list_safetensors.side_effect = patcher.shim_list_safetensors
+
+        listed_files = list_safetensors(fake_az_path)
+
+        self.assertGreater(len(listed_files), 0)
+        self.assertTrue(any(f.endswith(self.file_name) for f in listed_files))
+        for f in listed_files:
+            self.assertTrue(f.startswith("az://my-fake-container/"))
+
+    @patch(__name__ + '.pull_files')
+    def test_pull_files_AZ_MOCK(self, mock_pull_files):
+        """Verifies pull_files shim logic with an az:// path."""
+        fake_az_path = f"az://my-fake-container/{self.file_dir}"
+        dest_dir = tempfile.mkdtemp()
+        try:
+            patcher = StreamerPatcher(local_bucket_path=self.local_dir)
+            mock_pull_files.side_effect = patcher.shim_pull_files
+            pull_files(
+                model_path=fake_az_path,
+                dst=dest_dir,
+                allow_pattern=["*.safetensors"],
+                ignore_pattern=["test_empty.*"],
+            )
+            self.assertTrue(os.path.exists(os.path.join(dest_dir, self.file_name)))
+            self.assertFalse(os.path.exists(os.path.join(dest_dir, "test_empty.safetensors")))
+        finally:
+            shutil.rmtree(dest_dir)
+
 # --- test shim_pull_files ---
 
 class TestShimPullFiles(unittest.TestCase):
@@ -460,6 +542,24 @@ class TestShimPullFiles(unittest.TestCase):
         # Assert: Destination should be empty
         # list(generator) evaluates it; boolean check works on the list
         self.assertFalse(list(self.destination.glob("**/*")))
+
+    def test_azure_recursive_copy_and_patterns(self):
+        """Verifies shim_pull_files supports az:// with nested paths and filters."""
+        bucket_path = self.mock_cloud_storage / "model"
+        (bucket_path / "subdir").mkdir(parents=True)
+        (bucket_path / "config.json").write_text("{}")
+        (bucket_path / "subdir" / "weights.safetensors").write_text("data")
+        (bucket_path / "skip.tmp").write_text("tmp")
+
+        self.patcher.shim_pull_files(
+            "az://my-container/model",
+            str(self.destination),
+            ignore_pattern=["*.tmp"],
+        )
+
+        self.assertTrue((self.destination / "config.json").exists())
+        self.assertTrue((self.destination / "subdir" / "weights.safetensors").exists())
+        self.assertFalse((self.destination / "skip.tmp").exists())
 
 if __name__ == "__main__":
     unittest.main()
