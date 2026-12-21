@@ -71,6 +71,7 @@ class _FakeHeaderFS:
 
 @contextmanager
 def _distributed(gather, mode="1", config="cpu:gloo", *, world_size=2, rank=0):
+    discovery = object()
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, {"RUNAI_STREAMER_DIST": mode}))
         stack.enter_context(patch.object(dist, "is_initialized", return_value=True))
@@ -78,9 +79,10 @@ def _distributed(gather, mode="1", config="cpu:gloo", *, world_size=2, rank=0):
         stack.enter_context(patch.object(dist, "get_rank", return_value=rank))
         stack.enter_context(patch.object(dist, "get_backend_config", return_value=config))
         exchange = stack.enter_context(patch.object(dist, "all_gather_object", side_effect=gather))
-        stack.enter_context(patch.object(dist_mod, "_group_cache", {("discovery",): object()}))
+        barrier = stack.enter_context(patch.object(dist, "barrier"))
+        stack.enter_context(patch.object(dist_mod, "_group_cache", {("discovery",): discovery}))
         stack.enter_context(patch.object(dist_mod, "_distribution_is_lost", return_value=False))
-        yield exchange
+        yield exchange, barrier, discovery
 
 
 def _worker(rank, world_size, store_path, scenario, args, out_q):
@@ -200,9 +202,10 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         for rank in (0, 63):
             with self.subTest(rank=rank):
                 fs = _FakeHeaderFS(headers)
-                with _distributed(None, world_size=64, rank=rank) as exchange:
+                with _distributed(None, world_size=64, rank=rank) as (exchange, barrier, _):
                     metas = sp.SafetensorsMetadata.from_files(fs, paths, None, memory_limit=8192)
                 exchange.assert_not_called()
+                barrier.assert_not_called()
                 self.assertEqual(fs.stream_calls, [paths, paths])
                 self.assertEqual(fs.memory_limits, [8192, 8192])
                 self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1"])
@@ -230,9 +233,13 @@ class TestDistributedHeaderSharding(unittest.TestCase):
                 fs = _FakeHeaderFS(headers)
                 streamer = SafetensorsStreamer()
                 streamer.file_streamer = fs
-                with _distributed(gather, mode, config) as exchange:
+                with _distributed(gather, mode, config) as (exchange, barrier, discovery):
                     streamer.stream_files(paths[::-1], device=device, is_distributed=True)
                 self.assertEqual(exchange.call_count, 1 if shard else 0)
+                if shard:
+                    barrier.assert_called_once_with(group=discovery)
+                else:
+                    barrier.assert_not_called()
                 self.assertEqual(fs.stream_calls, [paths[:1] if shard else paths] * 2)
                 self.assertEqual([t[0].name for t in streamer.files_to_tensors_metadata.values()], ["w0", "w1"])
 
@@ -305,7 +312,7 @@ class TestDistributedHeaderSharding(unittest.TestCase):
                         self.assertTrue(distributed)
                         self.assertFalse(lost)
                         self.assertTrue(held)
-                    self.assertEqual(votes, 1 if rank == 0 and not warm else 0)
+                    self.assertEqual(votes, 0)
                     for tensors, distributed, lost, held in fallback:
                         self.assertEqual(tensors, {"w0": 1, "w1": 2})
                         self.assertFalse(distributed)

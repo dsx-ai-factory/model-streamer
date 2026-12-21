@@ -340,9 +340,8 @@ class SafetensorsMetadata:
         gathered: List[Any] = [None] * world_size
         try:
             dist.all_gather_object(gathered, payload, group=group)
-            # A held group skips the cache vote that would detect a peer missing after the gather.
-            if reusing_group:
-                dist.barrier(group=group)
+            # Detect a rank that failed after sending its gather payload before entering device collectives.
+            dist.barrier(group=group)
         except Exception:
             _dist_mod._lose_distribution()
             if reusing_group:
