@@ -7,6 +7,7 @@
 
 #include <utility>
 
+#include "device/device_affinity.h"
 #include "utils/logging/logging.h"
 
 namespace runai::llm::streamer::impl
@@ -68,6 +69,9 @@ common::ResponseCode DeviceWriterClient::bind(common::Device device, const Devic
     {
         return code;
     }
+
+    // Before this thread pins anything for the device, so the buffers land on its node.
+    device::bind_thread_near(*opened);
 
     _bound = true;
     _bound_device = device;

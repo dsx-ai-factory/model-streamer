@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 
 #include "device/device.h"
 #include "device/cuda/cuda_lib.h"
@@ -28,6 +29,9 @@ enum class PinnedMode
 
 PinnedMode pinned_mode();
 
+// Parses the kernel's CPU list format ("0-47,96-143"). False when it is empty or malformed.
+bool parse_cpu_list(const std::string & text, cpu_set_t & cpus);
+
 // One device and its retained primary context.
 class CudaDevice : public Device
 {
@@ -36,6 +40,7 @@ class CudaDevice : public Device
     ~CudaDevice() override;
 
     common::ResponseCode bind_thread() override;
+    bool local_cpus(cpu_set_t & cpus) const override;
     common::ResponseCode get_attribute(Attribute attribute, int & value) const override;
     common::ResponseCode memory_info(size_t & free_bytes, size_t & total_bytes) const override;
 

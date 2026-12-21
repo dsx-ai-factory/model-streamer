@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <sched.h>
+
 #include <cstddef>
 #include <memory>
 
@@ -29,6 +31,11 @@ enum class Attribute
     // True where host and device share page tables. Pinning host memory can buy nothing there,
     // so it is worth knowing before paying for it.
     PageableAccessUsesHostPageTables,
+
+    // Where the device sits on the PCI bus. Together they name its sysfs entry.
+    PciDomainId,
+    PciBusId,
+    PciDeviceId,
 };
 
 // What a backend can do, answered once when it is opened.
@@ -52,6 +59,12 @@ class Device
 
     // A worker thread does not inherit the device context. Each one binds before its first call.
     virtual common::ResponseCode bind_thread() = 0;
+
+    // The CPUs closest to this device in the host's topology (the cores of its NUMA node), so a
+    // caller can keep the threads that feed it, and the pinned memory they allocate, next to it.
+    // False when the backend cannot tell, which is the answer on a host with no topology to speak
+    // of; `cpus` is then left untouched.
+    virtual bool local_cpus(cpu_set_t & cpus) const = 0;
 
     virtual common::ResponseCode get_attribute(Attribute attribute, int & value) const = 0;
 
