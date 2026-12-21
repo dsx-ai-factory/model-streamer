@@ -73,6 +73,11 @@ class TestLoggingSetup(unittest.TestCase):
             self._import(**{LOG_LEVEL: "verbose"})
         self.assertEqual(runai_model_streamer.logger_level, "VERBOSE")
 
+    def test_the_log_level_helpers_are_not_public_names_of_the_package(self):
+        for name in ("get_log_level", "RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(runai_model_streamer, name))
+
     def test_unknown_level_logs_an_error_and_uses_info(self):
         with self.assertLogs(self.logger, logging.WARNING) as logs:
             self._import(**{LOG_LEVEL: "verbose"})
