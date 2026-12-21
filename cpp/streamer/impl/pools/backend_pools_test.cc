@@ -69,8 +69,9 @@ std::unique_ptr<utils::Worker<Workload>> noop_factory()
 }
 } // namespace
 
-// One mount is ONE worker unless asked otherwise - one thread, one ring, one staging pool.
-TEST(BackendPools, OneWorkerPerMountByDefault)
+// One mount gets the default number of readers unless asked otherwise - each a thread, a ring and a
+// staging pool, sharing the mount's queue depth.
+TEST(BackendPools, DefaultWorkersPerMountByDefault)
 {
     utils::temp::UnsetEnv workers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"));
 
@@ -84,7 +85,7 @@ TEST(BackendPools, OneWorkerPerMountByDefault)
     BackendPools pools(run, counting, noop_factory, 2, 3);
     pools.push_async(makedev(8, 1), 0 /* block */, 512, true /* register buffers */, true /* async direct */, Workload{});
 
-    EXPECT_EQ(built.load(), 1u);
+    EXPECT_EQ(built.load(), Config::default_fs_workers_per_process);
 }
 
 // RUNAI_STREAMER_FS_WORKERS_PER_MOUNT gives ONE mount several readers. ThreadPool calls the factory
@@ -301,6 +302,8 @@ TEST(BackendPools, DefaultsToOneEngineForAllMounts)
 TEST(BackendPools, AConfiguredDepthSurvivesTheDiscoveryOrder)
 {
     utils::temp::UnsetEnv max_engines(std::string("RUNAI_STREAMER_FS_MAX_ENGINES"));
+    // These count engines and their binding, so they ask for one reader per mount.
+    utils::temp::Env one_reader(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
 
     std::vector<unsigned> built;
     auto recording = [&built](dev_t, size_t, unsigned depth, bool, bool) -> std::unique_ptr<utils::Worker<Workload>>
@@ -332,6 +335,8 @@ TEST(BackendPools, AConfiguredDepthSurvivesTheDiscoveryOrder)
 TEST(BackendPools, MountsThatDisagreeAboutRegistrationDoNotShareAnEngine)
 {
     utils::temp::UnsetEnv max_engines(std::string("RUNAI_STREAMER_FS_MAX_ENGINES"));
+    // These count engines and their binding, so they ask for one reader per mount.
+    utils::temp::Env one_reader(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
 
     std::vector<bool> built;
     auto recording = [&built](dev_t, size_t, unsigned, bool registers, bool) -> std::unique_ptr<utils::Worker<Workload>>
@@ -354,6 +359,8 @@ TEST(BackendPools, MountsThatDisagreeAboutRegistrationDoNotShareAnEngine)
 TEST(BackendPools, MountsThatDisagreeAboutIoWqDoNotShareAnEngine)
 {
     utils::temp::UnsetEnv max_engines(std::string("RUNAI_STREAMER_FS_MAX_ENGINES"));
+    // These count engines and their binding, so they ask for one reader per mount.
+    utils::temp::Env one_reader(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
 
     std::vector<bool> built;
     auto recording = [&built](dev_t, size_t, unsigned, bool, bool async_direct) -> std::unique_ptr<utils::Worker<Workload>>
@@ -378,6 +385,8 @@ TEST(BackendPools, MountsThatDisagreeAboutIoWqDoNotShareAnEngine)
 TEST(BackendPools, WorkloadsRunOnTheEngineOfTheirDepth)
 {
     utils::temp::UnsetEnv max_engines(std::string("RUNAI_STREAMER_FS_MAX_ENGINES"));
+    // These count engines and their binding, so they ask for one reader per mount.
+    utils::temp::Env one_reader(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
 
     struct CountingWorker : utils::Worker<Workload>
     {

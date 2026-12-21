@@ -117,7 +117,7 @@ TEST_F(Creation, WorkersPerMountIsAtLeastOne)
     }
     {
         utils::temp::UnsetEnv readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"));
-        EXPECT_EQ(Config::fs_workers_per_mount(), 1u);
+        EXPECT_GE(Config::fs_workers_per_mount(), 1u);
     }
 }
 
@@ -188,15 +188,41 @@ TEST_F(Creation, WorkersPerMountDividesByAGroupSizeWrittenAfterTheConfig)
         << "8 readers over 8 processes is one each, divided after the Config was built";
 }
 
-// The default is untouched by the division: one per process, whatever the parallelism.
-TEST_F(Creation, TheDefaultIsOnePerProcessAtEveryGroupSize)
+// The default is untouched by the division: two per process, whatever the parallelism.
+TEST_F(Creation, TheDefaultIsTwoPerProcessAtEveryGroupSize)
 {
     utils::temp::UnsetEnv readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"));
 
-    for (const unsigned processes : { 1u, 8u })
+    const Config config;
+    EXPECT_EQ(config.fs_workers_per_mount_node, 0u) << "unset uses the per-process default";
+
+    for (const unsigned processes : { 1u, 2u, 4u, 8u })
     {
         utils::temp::Env group(std::string("RUNAI_STREAMER_PROCESS_GROUP_SIZE"),
                                static_cast<unsigned long>(processes));
+        EXPECT_EQ(Config::fs_workers_per_mount(), Config::default_fs_workers_per_process);
+        EXPECT_EQ(Config::fs_workers_per_mount(), 2u);
+    }
+}
+
+// Explicit settings are node-wide and override the per-process default: "1" gives one reader per
+// process, and "2" over 8 processes divides down to one each (unlike unset, which stays two each).
+TEST_F(Creation, ExplicitWorkersPerMountOverridesTheUnsetDefault)
+{
+    {
+        utils::temp::Env readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
+        const Config config;
+        EXPECT_EQ(config.fs_workers_per_mount_node, 1u);
+        for (const unsigned processes : { 1u, 8u })
+        {
+            utils::temp::Env group(std::string("RUNAI_STREAMER_PROCESS_GROUP_SIZE"),
+                                   static_cast<unsigned long>(processes));
+            EXPECT_EQ(Config::fs_workers_per_mount(), 1u);
+        }
+    }
+    {
+        utils::temp::Env readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 2UL);
+        utils::temp::Env group(std::string("RUNAI_STREAMER_PROCESS_GROUP_SIZE"), 8UL);
         EXPECT_EQ(Config::fs_workers_per_mount(), 1u);
     }
 }
@@ -473,18 +499,18 @@ TEST_F(Creation, Register_Buffers_Can_Be_Switched_Off_Entirely)
     }
 }
 
-// RUNAI_STREAMER_FS_DIRECT_ASYNC is a kill switch: on unless set to a false value.
-TEST_F(Creation, Direct_Async_Is_On_Unless_Switched_Off)
+// RUNAI_STREAMER_FS_DIRECT_ASYNC is opt-in: off unless set to a true value.
+TEST_F(Creation, Direct_Async_Is_Off_Unless_Switched_On)
 {
     {
         const Config config;
-        EXPECT_TRUE(config.fs_direct_async) << "on by default";
+        EXPECT_FALSE(config.fs_direct_async) << "off by default";
     }
 
     {
-        const utils::temp::Env env("RUNAI_STREAMER_FS_DIRECT_ASYNC", "0");
+        const utils::temp::Env env("RUNAI_STREAMER_FS_DIRECT_ASYNC", "1");
         const Config config;
-        EXPECT_FALSE(config.fs_direct_async);
+        EXPECT_TRUE(config.fs_direct_async);
     }
 }
 

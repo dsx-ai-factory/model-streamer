@@ -104,9 +104,16 @@ bool Config::registers_buffers(const std::string & fs_type) const
 
 unsigned Config::fs_workers_per_mount()
 {
-    const unsigned configured = to_fs_workers_per_mount(
-        utils::getenv<unsigned long>("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT", 1UL),
-        "RUNAI_STREAMER_FS_WORKERS_PER_MOUNT");
+    unsigned long raw = 0;
+    if (!utils::try_getenv("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT", raw))
+    {
+        // Unset: the default is per process, not node-wide. The queue depth is still shared between
+        // the readers (BackendPools), and readers_within drops readers the depth cannot feed, so
+        // the in-flight and pinned budgets do not grow.
+        return default_fs_workers_per_process;
+    }
+
+    const unsigned configured = to_fs_workers_per_mount(raw, "RUNAI_STREAMER_FS_WORKERS_PER_MOUNT");
 
     // NODE WIDE, AND DIVIDED, exactly as the queue depth is. The readers of one mount all queue
     // against the same device, so what the storage sees is this number times the processes on the
@@ -117,8 +124,8 @@ unsigned Config::fs_workers_per_mount()
     // one reader only where an engine serves it.
     const unsigned processes = utils::getenv_positive<unsigned>("RUNAI_STREAMER_PROCESS_GROUP_SIZE", 1U);
 
-    // AT LEAST ONE: to_concurrency caps but does not floor, and the division can reach zero on its
-    // own. A mount with no readers is a pool with no threads, which reads nothing at all.
+    // AT LEAST ONE: to_fs_workers_per_mount caps but does not floor, and the division can reach
+    // zero on its own. A mount with no readers is a pool with no threads, which reads nothing at all.
     const unsigned each = std::max(1u, configured / processes);
     const unsigned node_total = each * processes;
 
@@ -126,13 +133,9 @@ unsigned Config::fs_workers_per_mount()
     // worse than one that is rejected. Covers both directions - the floor above raises a share of
     // zero, and the division drops any remainder.
     //
-    // ONLY WHERE SOMEBODY ASKED. Unset, this reads one, and one per process over N processes is N
-    // for the mount - a deviation from a number nobody named.
-    //
     // ONCE PER PROCESS, like the cap above: this resolves on every submission.
     static std::atomic<bool> deviation_reported(false);
-    if (utils::env_exists("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT") && node_total != configured &&
-        !deviation_reported.exchange(true))
+    if (node_total != configured && !deviation_reported.exchange(true))
     {
         LOG(WARNING) << "RUNAI_STREAMER_FS_WORKERS_PER_MOUNT=" << configured << " over " << processes
                      << " processes on this node is " << each << " each, so a mount is read by "
@@ -296,12 +299,23 @@ Config::Config(FsSettings fs, bool enforce_minimum) :
                                       default_fs_no_register_buffers),
            utils::getenv<bool>("RUNAI_STREAMER_FS_REGISTER_BUFFERS", default_fs_register_buffers),
            utils::getenv<bool>("RUNAI_STREAMER_FS_DIRECT_ASYNC", default_fs_direct_async),
-           utils::getenv_positive<unsigned>("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT", 1U))
+           utils::env_exists("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT")
+               ? utils::getenv_positive<unsigned>("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT", 1U)
+               : 0U)
 {}
 
 std::ostream & operator<<(std::ostream & os, const Config & config)
 {
-    return os << "Streamer concurrency " << config.concurrency << " ; s3 concurrency " << config.s3_concurrency << " ; s3 block size " << config.s3_block_bytesize << " bytes; " << " ; file system block size " << config.fs_sync_read_block_bytesize << " bytes; " << " ; file system chunk size " << config.fs_async_chunk_bytesize << " bytes; " << " ; file system queue depth " << config.fs_async_queue_depth << " (node-wide); " << " ; file system readers per mount " << config.fs_workers_per_mount_node << " (node-wide); " << " ; file system strategy " << config.fs_strategy_candidates << "; object storage retry timeout " << config.object_storage_retry_timeout.count() << " seconds; ";
+    os << "Streamer concurrency " << config.concurrency << " ; s3 concurrency " << config.s3_concurrency << " ; s3 block size " << config.s3_block_bytesize << " bytes; " << " ; file system block size " << config.fs_sync_read_block_bytesize << " bytes; " << " ; file system chunk size " << config.fs_async_chunk_bytesize << " bytes; " << " ; file system queue depth " << config.fs_async_queue_depth << " (node-wide); " << " ; file system readers per mount ";
+    if (config.fs_workers_per_mount_node == 0)
+    {
+        os << Config::default_fs_workers_per_process << " (per-process); ";
+    }
+    else
+    {
+        os << config.fs_workers_per_mount_node << " (node-wide); ";
+    }
+    return os << " ; file system strategy " << config.fs_strategy_candidates << "; object storage retry timeout " << config.object_storage_retry_timeout.count() << " seconds; ";
 }
 
 }; // namespace runai::llm::streamer::impl
