@@ -1012,5 +1012,100 @@ class TestALostGroupFallsBackWithoutHandingOverTwice(unittest.TestCase):
         self.assertIsNone(streamer._plain_request)
 
 
+class TestHeaderShardingAndGroupBuildOrdering(unittest.TestCase):
+    """Sharded header exchange finishes on the discovery group before background group creation starts."""
+
+    def test_sharded_headers_finish_discovery_exchange_before_starting_group_build(self):
+        from runai_model_streamer.safetensors_streamer import safetensors_pytorch as sp
+
+        events = []
+        raw = b'{"w0": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}'
+        paths = ["s3://bucket/shard-0.safetensors", "s3://bucket/shard-1.safetensors"]
+        discovery = object()
+
+        fs = MagicMock()
+        fs.params.discover_local_ranks = lambda: events.append("discover")
+        fs.params.get_broadcast_timeout.return_value = 600
+        fs.distributed_streamer.builder = None
+        fs.distributed_streamer.distribution_group = None
+        fs.start_group.side_effect = lambda device: events.append(("start_group", device))
+
+        def read_raw(fs, filenames, s3_credentials, discover_ranks=True, memory_limit=None):
+            events.append(("read_headers", list(filenames), discover_ranks))
+            return {0: (len(raw), raw)}
+
+        def gather(output, payload, group=None):
+            events.append(("gather", group))
+            output[:] = [payload, {1: (len(raw), raw)}]
+
+        def barrier(group=None):
+            events.append(("barrier", group))
+
+        real_build = sp.SafetensorsMetadata._build_metadata_from_raw
+
+        def build(path, header_size, raw_json):
+            events.append(("build", path))
+            return real_build(path, header_size, raw_json)
+
+        with patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "1"}), \
+                patch("torch.distributed.is_initialized", return_value=True), \
+                patch("torch.distributed.get_world_size", return_value=2), \
+                patch("torch.distributed.get_rank", return_value=0), \
+                patch("torch.distributed.get_backend_config", return_value="cpu:gloo"), \
+                patch("torch.distributed.all_gather_object", side_effect=gather), \
+                patch("torch.distributed.barrier", side_effect=barrier), \
+                patch.object(module, "_group_cache", {("discovery",): discovery}), \
+                patch.object(module, "_distribution_is_lost", return_value=False), \
+                patch.object(sp.SafetensorsMetadata, "_read_raw_headers", side_effect=read_raw), \
+                patch.object(sp.SafetensorsMetadata, "_build_metadata_from_raw", side_effect=build):
+            sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True, device="cpu")
+
+        self.assertEqual(events, [
+            "discover",
+            ("read_headers", [paths[0]], False),
+            ("gather", discovery),
+            ("barrier", discovery),
+            ("start_group", "cpu"),
+            ("build", paths[0]),
+            ("build", paths[1]),
+        ])
+
+    def test_local_headers_start_group_build_before_reading_headers(self):
+        from runai_model_streamer.safetensors_streamer import safetensors_pytorch as sp
+
+        events = []
+        raw = b'{"w0": {"dtype": "F32", "shape": [2], "data_offsets": [0, 8]}}'
+        paths = ["/tmp/shard-0.safetensors", "/tmp/shard-1.safetensors"]
+
+        fs = MagicMock()
+        fs.start_group.side_effect = lambda device: events.append(("start_group", device))
+
+        def read_raw(fs, filenames, s3_credentials, discover_ranks=True, memory_limit=None):
+            events.append(("read_headers", list(filenames), discover_ranks))
+            return {i: (len(raw), raw) for i in range(len(filenames))}
+
+        with patch.object(sp.SafetensorsMetadata, "_read_raw_headers", side_effect=read_raw), \
+                patch.object(sp, "_get_actual_file_size", return_value=None):
+            sp.SafetensorsMetadata.from_files(fs, paths, None, discover_ranks=True, device="cuda:0")
+
+        self.assertEqual(events, [
+            ("start_group", "cuda:0"),
+            ("read_headers", paths, True),
+        ])
+
+    def test_lost_distribution_in_set_is_distributed_cleans_up_builder_and_group(self):
+        streamer = DistributedStreamer()
+        streamer.distributed_streamer.abandon_builder = MagicMock()
+        streamer.distributed_streamer.release_group = MagicMock()
+        with patch.dict(os.environ, {"RUNAI_STREAMER_DIST": "1"}), \
+                patch("torch.distributed.is_initialized", return_value=True), \
+                patch("torch.distributed.get_world_size", return_value=2), \
+                patch.object(module, "_distribution_is_lost", return_value=True):
+            streamer.set_is_distributed(True, "cuda:0")
+        self.assertFalse(streamer.is_distributed)
+        streamer.distributed_streamer.abandon_builder.assert_called_once_with()
+        streamer.distributed_streamer.release_group.assert_called_once_with(poisoned=True)
+
+
 if __name__ == "__main__":
     unittest.main()

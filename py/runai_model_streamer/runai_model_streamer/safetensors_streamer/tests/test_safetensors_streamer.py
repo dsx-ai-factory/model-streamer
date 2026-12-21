@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -783,7 +784,7 @@ class TestDistributedPathOrder(unittest.TestCase):
         """The path list stream_files actually works from, captured before anything reads a file."""
         seen = []
 
-        def capture(_streamer, paths, _credentials, discover_ranks, memory_limit=None):
+        def capture(_streamer, paths, _credentials, discover_ranks, memory_limit=None, *, device):
             seen.extend(paths)
             raise RuntimeError("stop here - the order is all this test needs")
 

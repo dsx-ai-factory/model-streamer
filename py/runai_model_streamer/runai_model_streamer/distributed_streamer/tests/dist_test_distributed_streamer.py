@@ -1355,6 +1355,83 @@ class TestDistributedStreamer(unittest.TestCase):
         if self.rank == 0:
             print(f"\n✅ In-place caller mutation under owned=False isolated from peers on all {self.world_size} ranks.")
 
+    def test_2_overlap_sharded_safetensors_headers_exchange_before_group_build(self):
+        if self.world_size != 2:
+            self.skipTest("This test checks exact 2-rank header sharding and overlap ordering.")
+
+        from safetensors.torch import save_file
+        from runai_model_streamer.safetensors_streamer import safetensors_pytorch as sp
+        from runai_model_streamer.safetensors_streamer.safetensors_streamer import SafetensorsStreamer
+
+        paths = [os.path.join(self.temp_dir, f"shard-{i}.safetensors") for i in range(4)]
+        expected = {}
+        for i, path in enumerate(paths):
+            tensors = {
+                f"w{i}_a": torch.arange(i * 64, (i + 1) * 64, dtype=torch.float32),
+                f"w{i}_b": torch.arange((i + 10) * 64, (i + 11) * 64, dtype=torch.float32),
+            }
+            expected.update(tensors)
+            if self.rank == 0:
+                save_file(tensors, path)
+        dist.barrier()
+
+        caller_paths = paths[::-1] if self.rank == 1 else list(paths)
+        handed_over = self.HandedOver()
+        header_request_counts = []
+        real_gather_obj = dist.all_gather_object
+        real_barrier = dist.barrier
+        real_read = FileStreamer.stream_files
+
+        with patch.dict(os.environ, self.OVERLAP_ENV), \
+                patch.object(sp, "_is_object_storage_path", return_value=True), \
+                self.recorded_order(hold_group_until=handed_over) as order:
+            def tracked_read(fs_self, requests, *args, **kwargs):
+                header_request_counts.append(len(requests))
+                order.append("read")
+                return real_read(fs_self, requests, *args, **kwargs)
+
+            def tracked_gather_obj(output, payload, group=None):
+                if isinstance(payload, dict):
+                    order.append("header_gather")
+                return real_gather_obj(output, payload, group=group)
+
+            def tracked_barrier(group=None):
+                if group is not None and group is distributed_streamer_module._group_cache.get(("discovery",)):
+                    order.append("header_barrier")
+                return real_barrier(group=group)
+
+            with patch.object(FileStreamer, "stream_files", tracked_read), \
+                    patch.object(dist, "all_gather_object", tracked_gather_obj), \
+                    patch.object(dist, "barrier", tracked_barrier), \
+                    SafetensorsStreamer() as streamer:
+                handed_over.inner = streamer.file_streamer.distributed_streamer
+                streamer.stream_files(caller_paths, device="cpu", is_distributed=True)
+                handed_over.dispatched = True
+                self.assertTrue(streamer.file_streamer.is_distributed)
+                loaded = {}
+                for name, tensor in streamer.get_tensors():
+                    if not handed_over.counts:
+                        order.append("tensor")
+                    handed_over.counts[name] += 1
+                    loaded[name] = tensor.clone()
+
+        self.assertEqual(header_request_counts[:2], [2, 2], "each rank reads headers for only its 2 shards")
+        self.assertEqual(order, [
+            "read",
+            "read",
+            "header_gather",
+            "header_barrier",
+            "read",
+            "tensor",
+            "create_group:builder",
+        ])
+        self.assertEqual(set(handed_over.counts.values()), {1})
+        self.assertEqual(set(loaded.keys()), set(expected.keys()))
+        for name, exp in expected.items():
+            self.assertTrue(torch.equal(loaded[name], exp), f"Rank {self.rank}: mismatch on {name}")
+        if self.rank == 0:
+            print(f"\n✅ Sharded safetensors headers + background group build verified on all {self.world_size} ranks.")
+
     def test_2_overlap_agrees_free_memory_over_the_discovery_group(self):
         streamer = DistributedStreamer()
         streamer.params.set_params([], True)
