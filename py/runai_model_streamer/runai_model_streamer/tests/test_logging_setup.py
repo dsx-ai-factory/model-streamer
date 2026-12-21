@@ -85,7 +85,7 @@ class TestLoggingSetup(unittest.TestCase):
         self.assertEqual(level, logging.INFO)
         self.assertEqual(len(logs.records), 1)
         self.assertEqual(logs.records[0].levelno, logging.ERROR)
-        self.assertIn("'verbose'", logs.output[0])
+        self.assertIn(f"Unknown {LOG_LEVEL} 'verbose'", logs.output[0])
 
     def test_unknown_level_error_reaches_the_stderr_handler(self):
         self.logger.handlers[:] = []
@@ -93,7 +93,7 @@ class TestLoggingSetup(unittest.TestCase):
         with patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self._import(**{LOG_LEVEL: "verbose", LOG_TO_STDERR: "1"})
         # The handler's format, not logging's lastResort output, which is the bare message.
-        self.assertRegex(stderr.getvalue(), r"\[ERROR\] Unknown log level 'verbose', using INFO")
+        self.assertRegex(stderr.getvalue(), rf"\[ERROR\] Unknown {LOG_LEVEL} 'verbose', using INFO")
 
     def test_no_stderr_handler_without_the_flag(self):
         self.logger.handlers[:] = []

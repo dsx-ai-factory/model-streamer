@@ -41,6 +41,11 @@ class TestGetLogLevel(unittest.TestCase):
         self.assertEqual(level, logging.WARNING)
         self.assertEqual(logs.output, [f"ERROR:{log_level.logger.name}:Unknown log level 'verbose', using WARNING"])
 
+    def test_an_unknown_value_names_the_setting_it_came_from(self):
+        with self.assertLogs(log_level.logger, logging.ERROR) as logs:
+            get_log_level("verbose", name="SOME_LOG_LEVEL")
+        self.assertEqual(logs.output, [f"ERROR:{log_level.logger.name}:Unknown SOME_LOG_LEVEL 'verbose', using INFO"])
+
 
 class TestPythonLevels(unittest.TestCase):
     """PYTHON_LEVELS is built at import, so each test re-imports the module."""
