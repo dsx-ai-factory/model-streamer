@@ -190,10 +190,10 @@ class SafetensorsMetadata:
         # gives each range its own buffer - so 17 shards become 17 submissions, each a full round-trip
         # through the C++ layer to read 8 bytes. There is nothing to overlap here either way.
         fs.stream_files(
-            [FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))],
-            s3_credentials,
-            "cpu",
-            False,
+            file_stream_requests=[FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))],
+            credentials=s3_credentials,
+            device="cpu",
+            is_distributed=False,
             discover_ranks=discover_ranks,
             ring_buffers=1,
             memory_limit=memory_limit,
@@ -226,13 +226,13 @@ class SafetensorsMetadata:
         # 2. Read the JSON Header Body
         raw_headers: Dict[int, Tuple[int, bytes]] = {}
         fs.stream_files(
-            [
+            file_stream_requests=[
                 FileChunks.contiguous(i, filenames[i], SAFETENSORS_HEADER_BUFFER_SIZE, [header_size])
                 for i, header_size in header_sizes.items()
             ],
-            s3_credentials,
-            "cpu",
-            False,
+            credentials=s3_credentials,
+            device="cpu",
+            is_distributed=False,
             discover_ranks=discover_ranks,
             ring_buffers=1,
             memory_limit=memory_limit,
@@ -295,7 +295,7 @@ class SafetensorsMetadata:
             and dist.get_world_size() > 1
             and hasattr(params, "discover_local_ranks")
             and not _dist_mod._distribution_is_lost()
-            and _dist_mod._distribution_backend(host_or_device(device), mode) is not None
+            and _dist_mod._distribution_backend(device=host_or_device(device), mode=mode).backend is not None
         ):
             return None
 
@@ -324,8 +324,11 @@ class SafetensorsMetadata:
         local_error = None
         try:
             fetched = SafetensorsMetadata._read_raw_headers(
-                fs, [filenames[i] for i in mine], s3_credentials,
-                discover_ranks=False, memory_limit=memory_limit,
+                fs=fs,
+                filenames=[filenames[i] for i in mine],
+                s3_credentials=s3_credentials,
+                discover_ranks=False,
+                memory_limit=memory_limit,
             )
             payload: Dict[Any, Any] = {i: fetched[k] for k, i in enumerate(mine)}
         except Exception as error:
@@ -379,14 +382,22 @@ class SafetensorsMetadata:
     ) -> List["SafetensorsMetadata"]:
         raw_headers = (
             SafetensorsMetadata._sharded_raw_headers(
-                fs, filenames, s3_credentials, memory_limit=memory_limit, device=device,
+                fs=fs,
+                filenames=filenames,
+                s3_credentials=s3_credentials,
+                memory_limit=memory_limit,
+                device=device,
             )
             if discover_ranks else None
         )
         if raw_headers is None:
             # a distributed load discovers in its first read, because that read fixes the queue depth of the CPP layer
             raw_headers = SafetensorsMetadata._read_raw_headers(
-                fs, filenames, s3_credentials, discover_ranks=discover_ranks, memory_limit=memory_limit,
+                fs=fs,
+                filenames=filenames,
+                s3_credentials=s3_credentials,
+                discover_ranks=discover_ranks,
+                memory_limit=memory_limit,
             )
 
         return [
@@ -483,7 +494,12 @@ def prepare_request(
     device: Optional[str] = "cpu",
 ) -> List[Tuple[int, List[SafetensorMetadata], List[int]]]:
     safetensors_metadatas = SafetensorsMetadata.from_files(
-        fs, paths, s3_credentials, discover_ranks, memory_limit, device=device,
+        fs=fs,
+        filenames=paths,
+        s3_credentials=s3_credentials,
+        discover_ranks=discover_ranks,
+        memory_limit=memory_limit,
+        device=device,
     )
     return [(
         safetensors_metadata.offset,

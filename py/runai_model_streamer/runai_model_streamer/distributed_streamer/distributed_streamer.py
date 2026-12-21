@@ -418,21 +418,43 @@ def get_backend_for_device(device: str) -> Optional[str]:
     return get_backends().get(str(device).split(":", 1)[0])
 
 
-def _distribution_backend(device: str, mode: str) -> Optional[str]:
+class _BackendSelection(NamedTuple):
+    backend: Optional[str]
+    reason: Optional[str] = None
+
+
+def _distribution_backend(device: str, mode: str) -> _BackendSelection:
     """Select a backend without creating groups or checking the tensor memory requirement."""
     if mode not in ("auto", "1"):
-        return None
+        return _BackendSelection(None)
     backend = get_backend_for_device(device)
-    if mode == "auto" and backend not in ("nccl", "xccl"):
-        return None
+    if backend is None:
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed has no backend for {device} device ({dist.get_backend_config()}) - fallback to non distributed streaming",
+        )
     # Torch 2.0 can list NCCL under CPU even though it cannot broadcast CPU tensors.
     if backend == "nccl" and device == "cpu":
-        return None
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for CPU device - fallback to non distributed streaming",
+        )
     if backend == "gloo" and device != "cpu":
-        return None
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+        )
     if backend == "xccl" and torch.device(device).type != "xpu":
-        return None
-    return backend
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+        )
+    if mode == "auto" and backend not in ("nccl", "xccl"):
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported by default for distributed streaming - To allow this backend, set RUNAI_STREAMER_DIST to `1`",
+        )
+    return _BackendSelection(backend)
 
 
 class DistributedStreamer:
@@ -565,13 +587,11 @@ class DistributedStreamer:
 
         backend_name = None
         if self.is_distributed:
-            backend_name = _distribution_backend(device, enable_dist)
+            selection = _distribution_backend(device=device, mode=enable_dist)
+            backend_name = selection.backend
             if backend_name is None:
-                logger.info(
-                    "[RunAI Streamer][Distributed] No eligible backend for %s with RUNAI_STREAMER_DIST=%s "
-                    "(%s) - fallback to non distributed streaming",
-                    device, enable_dist, dist.get_backend_config(),
-                )
+                if selection.reason is not None:
+                    logger.info("[RunAI Streamer][Distributed] %s", selection.reason)
                 self.is_distributed = False
 
         # The backend the distribution group will be created with - ALWAYS NAMED, never the default

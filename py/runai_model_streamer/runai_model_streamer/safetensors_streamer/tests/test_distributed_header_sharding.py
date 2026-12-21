@@ -49,13 +49,13 @@ class _FakeHeaderFS:
             )
         )
 
-    def stream_files(self, reqs, *_args, memory_limit=None, **_kwargs):
+    def stream_files(self, file_stream_requests, *_args, memory_limit=None, **_kwargs):
         if _kwargs.get("is_distributed"):
             return
-        self.stream_calls.append([r.path for r in reqs])
+        self.stream_calls.append([r.path for r in file_stream_requests])
         self.memory_limits.append(memory_limit)
         self._pending = []
-        for r in reqs:
+        for r in file_stream_requests:
             if r.path in self._fail_paths:
                 raise RuntimeError(f"simulated S3 header read error for {r.path}")
             raw = self._headers_by_path[r.path]
