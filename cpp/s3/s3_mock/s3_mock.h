@@ -99,5 +99,14 @@ extern "C" int runai_mock_s3_clients();
 extern "C" const char* runai_mock_s3_last_client_config_value(const char* key);
 extern "C" void runai_mock_s3_cleanup();
 extern "C" bool runai_mock_s3_is_shutdown();
+// obj_open_backend and obj_close_backend calls that succeeded in this library copy
+extern "C" size_t runai_mock_s3_backend_opens();
+extern "C" size_t runai_mock_s3_backend_closes();
+// forces the result of obj_open_backend in this library copy only; -1 removes the override
+extern "C" void runai_mock_s3_set_open_backend_response(int response_code);
+// while held, obj_wait_for_completions blocks until released or obj_cancel_all_reads; no sleeps involved
+extern "C" void runai_mock_s3_hold_completions(bool hold);
+// obj_wait_for_completions calls blocked by the hold now
+extern "C" unsigned runai_mock_s3_waiting_for_completions();
 
 }; //namespace runai::llm::streamer::common::s3
