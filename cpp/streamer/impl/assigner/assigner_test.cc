@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -743,6 +744,106 @@ TEST_F(AssignerTest, Only_Zero_Size_Ranges)
     // no bytes to read, so everything lands on a single worker
     ASSERT_EQ(worker_indices.size(), 1);
     ASSERT_EQ(assigner.num_workloads(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Balance
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+
+std::vector<size_t> bytes_per_workload(const Assigner & assigner)
+{
+    std::vector<size_t> shares(assigner.num_workloads(), 0);
+    for (const auto & transfer : assigner.transfers())
+    {
+        for (const auto & task : transfer.tasks)
+        {
+            shares.at(task.workload_index) += task.size;
+        }
+    }
+    return shares;
+}
+
+} // namespace
+
+// NO WORKLOAD CARRIES MORE THAN ONE BLOCK OVER ANY OTHER, whatever the block count, the worker count
+// or the partial block at the end - and the partial block goes to the last workload.
+TEST_F(AssignerTest, Shares_Differ_By_At_Most_One_Block)
+{
+    struct Case { size_t blocks; size_t tail_divisor; unsigned workers; };
+    const std::vector<Case> cases = {
+        { 31, 0, 16 },    // blocks fewer than twice the workers
+        { 5, 0, 16 },     // blocks fewer than workers
+        { 5, 3, 16 },     // fewer than workers, with a tail
+        { 16, 0, 16 },    // blocks equal to workers
+        { 16, 2, 16 },    // equal, with a tail
+        { 100, 2, 16 },   // many blocks, with a tail
+        { 47, 5, 7 },
+        { 1, 0, 1 },
+    };
+
+    for (bool is_object_storage : {false, true})
+    {
+        for (const auto & c : cases)
+        {
+            if (is_object_storage)
+            {
+                config->s3_concurrency = c.workers;
+            }
+            else
+            {
+                config->concurrency = c.workers;
+            }
+            const size_t block = is_object_storage ? config->s3_block_bytesize : config->fs_sync_read_block_bytesize;
+            const size_t tail = c.tail_divisor == 0 ? 0 : block / c.tail_divisor;
+            const size_t total = c.blocks * block + tail;
+
+            std::vector<FileRanges> request;
+            request.push_back(contiguous_file(is_object_storage ? "s3://bucket/a" : "/a", 0, { total }, fake_base()));
+
+            const Assigner assigner(request, config);
+            const auto shares = bytes_per_workload(assigner);
+
+            SCOPED_TRACE(::testing::Message() << (is_object_storage ? "object storage" : "filesystem")
+                         << " blocks " << c.blocks << " tail " << tail << " workers " << c.workers);
+
+            ASSERT_EQ(shares.size(), std::min<size_t>(c.blocks, c.workers));
+
+            const auto [min, max] = std::minmax_element(shares.begin(), shares.end());
+            EXPECT_LE(*max - *min, block);
+
+            size_t sum = 0;
+            for (const auto share : shares)
+            {
+                sum += share;
+            }
+            EXPECT_EQ(sum, total);
+            EXPECT_EQ(shares.back() % block, tail);
+        }
+    }
+}
+
+// A single 62 MiB read over 16 workers and 2 MiB blocks: fifteen workloads read two blocks and the
+// last reads one.
+TEST_F(AssignerTest, Small_Read_Is_Spread_Evenly)
+{
+    config->concurrency = 16;
+    config->fs_sync_read_block_bytesize = 2 << 20;
+    const size_t block = config->fs_sync_read_block_bytesize;
+
+    std::vector<FileRanges> request;
+    request.push_back(contiguous_file("/a", 0, { 31 * block }, fake_base()));
+
+    const Assigner assigner(request, config);
+    const auto shares = bytes_per_workload(assigner);
+
+    ASSERT_EQ(shares.size(), 16u);
+    for (size_t i = 0; i < 15; ++i)
+    {
+        EXPECT_EQ(shares[i], 2 * block) << "workload " << i;
+    }
+    EXPECT_EQ(shares[15], block);
 }
 
 }  // namespace runai::llm::streamer::impl

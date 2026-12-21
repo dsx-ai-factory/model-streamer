@@ -57,6 +57,9 @@ struct Credentials
     static const char * const SESSION_TOKEN_KEY;
     static const char * const REGION_KEY;
     static const char * const ENDPOINT_KEY;
+    // "1" for virtual-hosted requests, "0" for path-style requests; overrides
+    // RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING for the streamer that sets it
+    static const char * const USE_VIRTUAL_ADDRESSING_KEY;
 
  private:
     std::map<std::string, std::string> _params;

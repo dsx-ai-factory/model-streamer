@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Questions use the "Question" form; blank issues stay off so every issue arrives with the fields triage needs.
+# The chooser's security entry comes from SECURITY.md, so no contact link is needed for it.
+blank_issues_enabled: false

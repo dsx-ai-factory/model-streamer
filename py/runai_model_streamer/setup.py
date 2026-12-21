@@ -47,7 +47,8 @@ setup(
     name="runai-model-streamer",
     version=VERSION,
     # attribution: ships NOTICE (third-party notices, kept current by the Renovate pipeline)
-    license_files=("LICENSE", "NOTICE"),
+    # SOURCE_OFFER.txt: where the corresponding source of the LGPL components is (a copy of the repository's)
+    license_files=("LICENSE", "NOTICE", "SOURCE_OFFER.txt"),
     packages=find_packages(),
     package_data={"runai_model_streamer": [LIB]},
     install_requires=["torch>=2.0.0, <3.0.0", "humanize", "numpy"],

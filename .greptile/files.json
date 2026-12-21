@@ -1,0 +1,6 @@
+{
+  "files": [
+    { "path": "AGENTS.md", "description": "Repository instructions: scope, code comment rules, DCO sign-off" },
+    { "path": "CONTRIBUTING.md", "description": "Build, test, SPDX header, and pull request conventions" }
+  ]
+}

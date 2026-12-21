@@ -261,6 +261,30 @@ The page cache is dropped on this machine only, so a cache on the file server
 can still make a repeated run faster than a truly cold load. Drop the server's
 cache between runs when you need server-cold numbers.
 
+## Tuning the streamer
+
+The best settings depend on your storage and on the number of GPUs that read
+at the same time. Start with the defaults. Then change one setting at a time
+with `--env` and measure again, against the same machine profile:
+
+```bash
+python3 benchmarks/bench.py s3://bucket/Qwen3-32B --env RUNAI_STREAMER_OBJ_CONCURRENCY=16
+```
+
+On a file system, `RUNAI_STREAMER_FS_STRATEGY` chooses the reader, for example
+`--env RUNAI_STREAMER_FS_STRATEGY=io_uring_buffered`. The results file records
+the reader each test used under `fs_strategy`.
+
+| Setting | Use |
+|---|---|
+| `RUNAI_STREAMER_OBJ_CONCURRENCY` | Object storage. One unit is one client that targets 10 Gbit/s. Default 8. |
+| `RUNAI_STREAMER_FS_QUEUE_DEPTH` | File systems, including NFS. The number of reads in flight. Default 64. |
+| `RUNAI_STREAMER_FS_WORKERS_PER_MOUNT` | File systems that answer many requests at once, such as a scale-out filer or a striped local array. The number of reader threads per mount, for the whole node. Default 1. |
+| `RUNAI_STREAMER_FS_STRATEGY` | File systems only; object storage ignores it. An ordered list of readers, best first. The first one this host can serve is used. Put `io_uring_buffered` or `sync_buffered` first to read through the page cache. Default `io_uring_direct,libaio_direct,sync_buffered`. |
+| `RUNAI_STREAMER_MEMORY_LIMIT` | Loads into host memory, and containers with a memory limit. |
+
+See [Environment variables](../docs/src/env-vars.md) for all settings.
+
 ## Results
 
 The results and the machine profile are written to the directory you run the
@@ -296,7 +320,7 @@ comes one entry per test:
   "gibps_max": 5.3,
   "cpu_s_per_gib": 0.21,
   "peak_rss_gib": 3.4,
-  "fs_strategy": ["io_uring"],
+  "fs_strategy": ["io_uring_direct"],
   "speedup": 3.61,
   "ceiling": {"name": "h2d_pinned", "gibps": 6.0, "pct": 86.8, "nearest": "h2d_pinned"},
   "runs": [

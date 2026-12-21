@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from runai_model_streamer import (
 from runai_model_streamer.s3_utils.s3_utils import (
     is_s3_path,
     is_gs_path,
+    is_azure_path,
     S3Credentials,
     filter_allow,
     filter_ignore,
@@ -31,7 +33,7 @@ logger = logging.getLogger(__name__)
 class StreamerPatcher:
     """
     Generates mock objects for runai_model_streamer that redirect
-    S3/GS paths to a local filesystem path.
+    S3/GS/Azure paths to a local filesystem path.
     """
 
     def __init__(self, local_bucket_path: str):
@@ -87,9 +89,9 @@ class StreamerPatcher:
         return remote_uri
 
 
-    def is_remote_path(self, path: str) -> bool:            
-        """Helper to check if a path is S3 or GS."""
-        return is_s3_path(path) or is_gs_path(path)
+    def is_remote_path(self, path: str) -> bool:
+        """Helper to check if a path is S3, GS, or Azure."""
+        return is_s3_path(path) or is_gs_path(path) or is_azure_path(path)
         
 
     # === Shim for list_safetensors ===
@@ -201,7 +203,8 @@ class StreamerPatcher:
         def stream_file(self, path: str, s3_credentials: Optional[S3Credentials] = None,
                           device: Optional[str] = "cpu", is_distributed: bool = False,
                           tensor_names: Optional[Collection[str]] = None,
-                          owned: bool = True) -> None:
+                          owned: bool = True,
+                          memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
             self.files_to_tensors_metadata = {}
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
@@ -212,6 +215,7 @@ class StreamerPatcher:
                 is_distributed=is_distributed,
                 tensor_names=tensor_names,
                 owned=owned,
+                memory_limit=memory_limit,
             )
             self.files_to_tensors_metadata = self.original_streamer.files_to_tensors_metadata
             return res
@@ -219,7 +223,8 @@ class StreamerPatcher:
         def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,
                            device: Optional[str] = "cpu", is_distributed: bool = False,
                            tensor_names: Optional[Collection[str]] = None,
-                           owned: bool = True) -> None:
+                           owned: bool = True,
+                           memory_limit: Optional[int] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
@@ -229,6 +234,7 @@ class StreamerPatcher:
                 is_distributed=is_distributed,
                 tensor_names=tensor_names,
                 owned=owned,
+                memory_limit=memory_limit,
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:

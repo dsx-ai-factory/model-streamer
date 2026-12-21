@@ -2,7 +2,7 @@
 
 ### Streaming
 
-Start streaming models by creating a `SafetensorsStreamer` object that will serve as a context manager. The `SafetensorsStreamer` object opens OS threads that will read the tensors from the Safetensor file to the CPU memory. Closing the object destroys the threads. You can control the number of concurrent threads with the environment variable `RUNAI_STREAMER_CONCURRENCY`.
+Start streaming models by creating a `SafetensorsStreamer` object that will serve as a context manager. The `SafetensorsStreamer` object opens the readers that read the tensors from the Safetensors file to the CPU memory. Closing the object releases them. You can control how many reads run at once with the environment variable `RUNAI_STREAMER_FS_QUEUE_DEPTH` for a file system and `RUNAI_STREAMER_OBJ_CONCURRENCY` for object storage. `RUNAI_STREAMER_CONCURRENCY` supplies either one when it is unset. See [the environment variables](env-vars.md).
 
 #### Streaming from a file system
 
@@ -66,6 +66,30 @@ with SafetensorsStreamer() as streamer:
 A name that does not exist in the checkpoint raises an error. A corrupted file is rejected even if the corrupted tensor is excluded by the filter - validation runs against the whole file regardless of what is requested.
 
 When streaming from multiple files, a requested name that exists in more than one file also raises an error - which file it should come from would be ambiguous. This only applies when `tensor_names` is used; loading a whole checkpoint with a name duplicated across files (`tensor_names=None`) is unaffected.
+
+#### Tensor count and total size (files_to_tensors_metadata, total_size)
+
+`stream_file()` and `stream_files()` read the header of every file before they return. Once they return, and before `get_tensors()` yields anything, two attributes describe what will be streamed:
+
+- `files_to_tensors_metadata` is a `dict`. Each key is the index of a file in the `paths` list (`0`, `1`, ...). With `is_distributed=True` the paths are sorted first, so the index is the file's position in `sorted(paths)`. Each value is a `list` with one entry per tensor that will be streamed from that file, in the order the tensors are stored in the file. An entry has the tensor's `name`, `shape` and `dtype`.
+- `total_size` is the number of bytes of all those tensors.
+
+Both reflect `tensor_names`: only requested tensors are listed and counted. A file with no requested tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
+
+For two files, the first with 3 tensors and the second with 2, `files_to_tensors_metadata` is `{0: [t0, t1, t2], 1: [t3, t4]}`. So `get_tensors()` will yield 5 tensors.
+
+vLLM and SGLang use this to set the length of their loading progress bar, and lmdeploy reads `total_size`. Code outside this project may rely on both attributes, with the shape described here:
+
+```python
+from runai_model_streamer import SafetensorsStreamer
+from tqdm import tqdm
+
+with SafetensorsStreamer() as streamer:
+    streamer.stream_files(file_paths)
+    total_tensors = sum(len(tensors) for tensors in streamer.files_to_tensors_metadata.values())
+    for name, tensor in tqdm(streamer.get_tensors(), total=total_tensors):
+        ...
+```
 
 #### Tensor ownership (owned)
 
@@ -218,6 +242,15 @@ export RUNAI_STREAMER_S3_UNSIGNED=1
 
 This configures the boto3 client to send unsigned (anonymous) requests, bypassing credential resolution entirely.
 
+#### Using several object storage services in one process
+
+Each object storage service (S3, Google cloud storage, Azure Blob Storage) is served by its own plugin library, loaded when a streamer first reads from that service.
+
+* Streamers that read from different services can run in the same process, for example one streamer on `s3://` paths and another on `gs://` paths. Each loads its own plugin, and ending one does not affect the other.
+* One streamer reads from one service. A submission that mixes services, for example `s3://` and `gs://` paths, fails with `UnsupportedBackendMix`.
+* A streamer has one set of credentials, one region and one endpoint, which apply to all of its object storage reads. Setting a different set on the same streamer fails with `CredentialsAlreadySet`. To read with different credentials, regions or endpoints, use a separate streamer for each.
+* Streamers that read from the same service share that service's plugin library. Stopping or ending one of them cancels reads in flight on the others that use the same service.
+
 #### Streaming from Azure Blob Storage
 
 > **Note:** Streaming models from Azure Blob Storage requires the installation of the streamer Azure package, as can be found [here](#azureCapabilityInstallation).
@@ -332,7 +365,7 @@ extern "C" ssize_t blob_read(
 
 The cache provider has full control over how data is served and cached. The cache provider is responsible for serving data and managing its own cache lifecycle. How data is cached, populated, and evicted is entirely up to the cache provider implementation.
 
-The full API contract is defined in [`cpp/azure/azcache_provider/runai_azcache_provider.h`](../cpp/azure/azcache_provider/runai_azcache_provider.h). A test reference implementation is available at [`cpp/azure/azcache_provider/simple_file_cache_test.cc`](../cpp/azure/azcache_provider/simple_file_cache_test.cc).
+The full API contract is defined in [`cpp/azure/azcache_provider/runai_azcache_provider.h`](../../cpp/azure/azcache_provider/runai_azcache_provider.h). A test reference implementation is available at [`cpp/azure/azcache_provider/simple_file_cache_test.cc`](../../cpp/azure/azcache_provider/simple_file_cache_test.cc).
 
 ###### Debugging
 
@@ -431,13 +464,29 @@ The streamer supports GCS URLs when using HMAC authentication
 
 #### Streaming from S3 compatible storage
 
-To load tensors from S3 compatible object store, define the following environment variables
+> **Note:** Streaming from S3 compatible storage requires the installation of the streamer S3 package, as can be found [here](installation.md#installation).
 
-`RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0 AWS_ENDPOINT_URL="your_S3_endpoint" AWS_EC2_METADATA_DISABLED=true`
+To load tensors from S3 compatible object store, define the following environment variables:
+
+```bash
+export AWS_ENDPOINT_URL="https://your-s3-endpoint.example.com"
+export AWS_EC2_METADATA_DISABLED=true
+export RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0
+```
 
 Setting the environment variable `AWS_ENDPOINT_URL` is mandatory. Alternatively set `AWS_ENDPOINT_URL_S3`, which applies to S3 only and takes precedence over `AWS_ENDPOINT_URL` - use it when other AWS services (e.g. STS for IRSA credentials) must keep their own endpoint
 
 Setting the environment variable `AWS_EC2_METADATA_DISABLED` is needed in order to avoid a delay of few seconds, which happens only when the aws s3 sdk is used for compatible storage as explained [here](https://github.com/aws/aws-sdk-cpp/issues/1410)   
+
+`RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0` is the recommended setting for S3 compatible stores. It sends path-style requests (`https://<endpoint>/<bucket>/<key>`) instead of the virtual-hosted requests (`https://<bucket>.<endpoint>/<key>`) of the AWS S3 default `1`.
+
+Credentials can be set via `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or any other method described in [S3 authentication](#s3-authentication).
+
+Then replace the file path in the code above with your S3 path, e.g.:
+
+```python
+file_path = "s3://my-bucket/my/file/path.safetensors"
+```
 
 ####  Troubleshooting
 

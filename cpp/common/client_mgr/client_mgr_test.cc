@@ -11,6 +11,7 @@
 
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -64,6 +65,9 @@ struct Helper : IClient
     }
 
     bool verify_credentials(const common::backend_api::ObjectClientConfig_t& other) const {
+        if (throw_on_verify) {
+            throw std::runtime_error("invalid configuration");
+        }
         if (endpoint_url != to_optional(other.endpoint_url)) {
             return false;
         }
@@ -84,6 +88,7 @@ struct Helper : IClient
     const OptionalString endpoint_url;
     const std::vector<Param> initial_params;
     static size_t global_counter;
+    static bool throw_on_verify;
     const size_t counter;
 
     const size_t id;
@@ -94,6 +99,7 @@ inline constexpr char HelperName[] = "Helper";
 using ClientMgrHelper = ClientMgr<Helper, HelperName>;
 
 size_t Helper::global_counter = 0;
+bool Helper::throw_on_verify = false;
 
 struct ClientMgrTest : ::testing::Test
 {
@@ -148,6 +154,29 @@ TEST_F(ClientMgrTest, Create_Client)
     ClientMgrHelper::push(helper);
     ClientMgrHelper::clear();
     EXPECT_EQ(ClientMgrHelper::size(), 0);
+}
+
+// A configuration that cannot be compared must not take an idle client out of the pool.
+TEST_F(ClientMgrTest, Idle_Client_Survives_Failed_Verification)
+{
+    std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+
+    Helper * helper = ClientMgrHelper::pop(config);
+    ClientMgrHelper::push(helper);
+    EXPECT_EQ(ClientMgrHelper::size(), 1);
+    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+
+    Helper::throw_on_verify = true;
+    EXPECT_THROW(ClientMgrHelper::pop(config), std::runtime_error);
+    Helper::throw_on_verify = false;
+
+    EXPECT_EQ(ClientMgrHelper::size(), 1);
+    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+
+    // the same client is still reusable
+    EXPECT_EQ(ClientMgrHelper::pop(config), helper);
+    ClientMgrHelper::push(helper);
 }
 
 TEST_F(ClientMgrTest, Reuse_Client)

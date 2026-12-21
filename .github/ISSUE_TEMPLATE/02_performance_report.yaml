@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: ⚡ Performance report
+description: Report slower-than-expected loading throughput or high resource use.
+title: "[perf] "
+labels: ["performance"]
+type: Enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Numbers and a baseline make performance issues actionable.
+        See the [benchmarks](https://github.com/dsx-ai-factory/model-streamer/blob/HEAD/docs/src/benchmarks.md) for expected figures.
+
+  - type: input
+    id: version
+    attributes:
+      label: Model Streamer version or commit
+      placeholder: "0.15.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and storage
+      description: CPU, RAM, GPU, network bandwidth, and the storage backend (local disk type, NFS or parallel file system, or object store and region).
+    validations:
+      required: true
+
+  - type: textarea
+    id: workload
+    attributes:
+      label: Workload
+      description: Model, total size, number of files, and how you load it (API call or inference engine).
+    validations:
+      required: true
+
+  - type: textarea
+    id: results
+    attributes:
+      label: Measured throughput
+      description: Throughput you measured and the throughput you expected.
+    validations:
+      required: false
+
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Baseline
+      description: A comparison such as `fio`, `aws s3 cp`, or the loader you compared against.
+    validations:
+      required: false
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: Any `RUNAI_STREAMER_*` environment variables you set.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission checks
+      options:
+        - label: I searched [existing issues](https://github.com/dsx-ai-factory/model-streamer/issues?q=is%3Aissue) for the same problem.
+          required: true

@@ -42,7 +42,7 @@ void runai_file_streamer_end(void * streamer);
 
 // Set the streamer's object-storage credentials as a general key/value dictionary (param_keys /
 // param_values / num_params). Keys are the plugin's canonical config-parameter names (e.g.
-// "access_key_id", "secret_access_key", "session_token", "region", "endpoint"); arbitrary keys are
+// "access_key_id", "secret_access_key", "session_token", "region", "endpoint", "use_virtual_addressing"); arbitrary keys are
 // carried through to the backend. Credentials are streamer-scoped and set once: setting the same
 // credentials again returns Success; a different set after the first returns CredentialsAlreadySet (create
 // a new streamer for a different identity). Call this before submitting object-storage reads / listing.
