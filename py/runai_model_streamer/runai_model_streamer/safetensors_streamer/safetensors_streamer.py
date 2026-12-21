@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ SAFETENSORS_PATTERN = "*.safetensors"
 
 def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None) -> List[str]:
     """
-    List all safetensors files in the given path.
+    List all safetensors files in the given path, sorted.
     This function is not recursive.
     """
     if is_s3_path(path):
@@ -52,9 +53,12 @@ def list_safetensors(path: str, s3_credentials : Optional[S3Credentials] = None)
     elif is_azure_path(path):
         files = azure_glob(path, [SAFETENSORS_PATTERN])
     else:
-        files = glob.glob(os.path.join(path, SAFETENSORS_PATTERN))
-    
-    return files
+        # A real directory is matched literally, so a name holding [ or ] is not read as a pattern.
+        # Anything else is left as a pattern, so a wildcard directory still expands.
+        directory = glob.escape(path) if os.path.isdir(path) else path
+        files = glob.glob(os.path.join(directory, SAFETENSORS_PATTERN))
+
+    return sorted(files)
 
 def pull_files(model_path: str,
                 dst: str,
@@ -283,6 +287,9 @@ class SafetensorsStreamer:
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
+        With is_distributed=True, every rank must supply the same paths, including
+        duplicates. The order may differ because the paths are sorted before loading.
+
         owned=True, the default, gives every yielded tensor to the caller: it stays valid for as
         long as the caller holds it, so there is no need to copy one in order to keep it.
 
@@ -332,11 +339,15 @@ class SafetensorsStreamer:
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
         self.start_time = timer()
 
-        # metadata is created on cpu and each process reads it individually
         safetensors_metadatas = safetensors_pytorch.prepare_request(
             self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
-            memory_limit=memory_limit,
+            memory_limit=memory_limit, device=device,
         )
+        prepare_elapsed = timer() - self.start_time
+        if prepare_elapsed >= 1.0:
+            logger.info(
+                f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
+            )
 
         # Every kept name, WITH duplicates - only tensor_names carries the expectation of one
         # tensor per requested name, so this is never tracked for the unfiltered load.
