@@ -54,9 +54,22 @@ TEST(DeviceAffinityTest, A_Disjoint_Topology_Changes_Nothing)
     on_thread([&] {
         const auto before = current_affinity();
 
+        int absent = -1;
+        for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+        {
+            if (!CPU_ISSET(cpu, &before))
+            {
+                absent = cpu;
+                break;
+            }
+        }
+        if (absent < 0)
+        {
+            GTEST_SKIP() << "all representable CPUs are already allowed";
+        }
+
         CPU_ZERO(&device.local_cpu_set);
-        CPU_SET(CPU_SETSIZE - 1, &device.local_cpu_set);
-        ASSERT_FALSE(CPU_ISSET(CPU_SETSIZE - 1, &before));
+        CPU_SET(absent, &device.local_cpu_set);
         device.has_local_cpus = true;
 
         EXPECT_FALSE(bind_thread_near(device));
@@ -83,6 +96,8 @@ TEST(DeviceAffinityTest, Narrows_The_Thread_To_The_Devices_Cpus)
         device.has_local_cpus = true;
 
         EXPECT_TRUE(bind_thread_near(device));
+        // Second call with the same topology is a no-op and preserves the narrowed mask.
+        EXPECT_FALSE(bind_thread_near(device));
 
         const auto after = current_affinity();
         EXPECT_EQ(CPU_COUNT(&after), 1);

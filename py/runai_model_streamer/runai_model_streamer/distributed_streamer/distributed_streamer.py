@@ -640,12 +640,11 @@ class DistributedStreamer:
         """Start the group creation and the free-memory reduction on a thread, so they overlap the
         reads that come before set_is_distributed.
 
-        The first collective on a device group creates its communicator, which takes about a second
-        and has nothing to do with the files. It does not depend on them either: the figure it
-        returns is the group's free memory, read before any model data is on the device. Called
-        right after rank discovery, on every rank under the same conditions, so the collectives keep
-        their order: discovery's gloo group is complete, and nothing else creates a group until
-        set_is_distributed joins the thread.
+        The first collective on a device group initializes its communicator independently of the
+        files, and the reduction measures the group's free memory before any model data is placed
+        on the device. Called right after rank discovery, on every rank under the same conditions,
+        so the collectives keep their order: discovery's gloo group is complete, and nothing else
+        creates a group until set_is_distributed joins the thread.
 
         Does nothing unless set_is_distributed would take the reduction for this device. Its result
         belongs to THIS load: set_is_distributed takes it and clears it."""
@@ -1540,11 +1539,11 @@ class _distributedStreamer:
             )
         self.reading_from_storage = True
 
-        # The reads are already running in the library's threads, which hold no GIL: the peers'
-        # plans cost about half a second on a model of 200k tensors, and are hidden behind them.
-        # Nothing is weakened - the plan is complete before get_chunks reads it, and the fill is
-        # still checked against it. A failure here leaves the submissions live, like any failure
-        # after the streams start, and the file streamer's own teardown drains them.
+        # The reads are already running in the library's threads without the GIL, so building the
+        # peers' slot plans here overlaps with the initial storage I/O. The plan is complete before
+        # get_chunks reads it, and the fill is still checked against it. A failure here leaves the
+        # submissions live, like any failure after the streams start, and the file streamer's own
+        # teardown drains them.
         self.predict_every_rank(file_stream_requests)
 
     def predict_every_rank(self, file_stream_requests: List[FileChunks]) -> None:
@@ -1855,13 +1854,17 @@ class _distributedStreamer:
         """
         return buffer.clone()
 
+    # Bounds peak extra device memory per batched ownership copy while amortizing launch overhead
+    # across many small tensors.
+    _OWN_ALL_BATCH_BYTES = 64 * 1024 * 1024
+
     @staticmethod
     def own_all(buffers: List[torch.Tensor]) -> List[torch.Tensor]:
         """A private copy of each buffer, made together.
 
         EACH RESULT IS ITS OWN ALLOCATION of exactly its size, for the reason own() gives: never
         views into one slab. What is shared is the launch - one foreach copy instead of one clone
-        kernel per tensor - which matters with hundreds of thousands of small tensors.
+        kernel per tensor - which avoids launch overhead across many small tensors.
 
         The destinations are plain uint8 allocations, like a clone's, so the alignment the caching
         allocator gives them is the one clone() gave. Falls back to clone() where a foreach copy is
@@ -1874,6 +1877,37 @@ class _distributedStreamer:
                         for buffer in buffers]
         foreach_copy(destinations, buffers)
         return destinations
+
+    @staticmethod
+    def iter_owned(buffers: List[torch.Tensor],
+                   batch_bytes: int = _OWN_ALL_BATCH_BYTES) -> Iterator[torch.Tensor]:
+        """Yield private copies of buffers in memory-bounded batches.
+
+        Small and medium CUDA buffers are copied together via own_all() up to batch_bytes per
+        batch, and each reference is cleared from the batch list as it is yielded so sequential
+        callers do not hold an entire slot's worth of extra device memory at once. Host buffers
+        and single buffers at or above batch_bytes are cloned lazily one at a time.
+        """
+        n = len(buffers)
+        i = 0
+        while i < n:
+            if not buffers[i].is_cuda or buffers[i].nbytes >= batch_bytes:
+                yield _distributedStreamer.own(buffers[i])
+                i += 1
+                continue
+            end = i
+            total = 0
+            while end < n and buffers[end].is_cuda:
+                size = buffers[end].nbytes
+                if end > i and total + size > batch_bytes:
+                    break
+                total += size
+                end += 1
+            batch = _distributedStreamer.own_all(buffers[i:end])
+            batch.reverse()
+            while batch:
+                yield batch.pop()
+            i = end
 
     def stream_predicted(self, source, received_buffer: torch.Tensor, send_stream,
                          outstanding: List, owned: bool = False) -> Iterator:
@@ -1921,11 +1955,10 @@ class _distributedStreamer:
             # the caller makes below are ordered after it.
             work.wait()
             views = [buffer[row.offset: row.offset + row.size] for row in rows]
-            if owned:
-                # All of the slot's copies are enqueued here, after the wait and before the event
-                # below is recorded or the buffer is posted into again.
-                views = self.own_all(views)
-            for row, view in zip(rows, views):
+            # Each batch's copies are enqueued after work.wait() and before the event below is
+            # recorded or the buffer is posted into again.
+            items = self.iter_owned(views) if owned else views
+            for row, view in zip(rows, items):
                 yield row.file_id, row.range_index, view
             if mine:
                 return self.slot_is_free(send_stream)
@@ -2107,9 +2140,8 @@ class _distributedStreamer:
                 # yield
                     rows = batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist()
                     views = [sent[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows]
-                    if owned:
-                        views = self.own_all(views)
-                    for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, views):
+                    items = self.iter_owned(views) if owned else views
+                    for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, items):
                         yield orig_req_idx, orig_chunk_idx, view
             else:
                 # receive metadata
@@ -2148,9 +2180,8 @@ class _distributedStreamer:
 
                 rows = received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist()
                 views = [received_data_buf_view[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows]
-                if owned:
-                    views = self.own_all(views)
-                for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, views):
+                items = self.iter_owned(views) if owned else views
+                for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, items):
                     yield orig_req_idx, orig_chunk_idx, view
 
         if total_broadcast_chunks == 0 and chunks_to_read[0] > 0:

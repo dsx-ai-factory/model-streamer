@@ -34,6 +34,7 @@ struct Recorded
     static inline unsigned  free_host_calls = 0;
     static inline unsigned  stream_flags = 0;
     static inline unsigned  event_flags = 0;
+    static inline unsigned  attribute_calls = 0;
 
     // What the next stubbed operation returns, so a failure path can be reached without a device.
     static inline CUresult register_result = CUDA_SUCCESS;
@@ -44,7 +45,7 @@ struct Recorded
     static void reset()
     {
         current_context = nullptr;
-        retain_calls = release_calls = unregister_calls = free_host_calls = 0;
+        retain_calls = release_calls = unregister_calls = free_host_calls = attribute_calls = 0;
         requested_bytes = registered_bytes = 0;
         registered_ptr = nullptr;
         registered_flags = stream_flags = event_flags = 0;
@@ -106,13 +107,18 @@ CUresult stub_event_query(CUevent) { return Recorded::query_result; }
 // A PCI address no host has, so no sysfs entry can exist for it.
 CUresult stub_attribute(int * value, CUdevice_attribute attribute, CUdevice)
 {
+    ++Recorded::attribute_calls;
     *value = attribute == CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID ? 0xFFFF
            : attribute == CU_DEVICE_ATTRIBUTE_PCI_BUS_ID    ? 0xFF
                                                             : 0x1F;
     return CUDA_SUCCESS;
 }
 
-CUresult stub_attribute_fails(int *, CUdevice_attribute, CUdevice) { return CUDA_ERROR_INVALID_VALUE; }
+CUresult stub_attribute_fails(int *, CUdevice_attribute, CUdevice)
+{
+    ++Recorded::attribute_calls;
+    return CUDA_ERROR_INVALID_VALUE;
+}
 
 CUresult stub_stream_query(CUstream) { return Recorded::query_result; }
 CUresult stub_copy(CUdeviceptr, const void *, size_t, CUstream) { return Recorded::copy_result; }
@@ -180,6 +186,22 @@ TEST_F(CudaDeviceTest, Local_Cpus_Is_Unknown_Without_A_Sysfs_Entry)
     CPU_ZERO(&cpus);
     EXPECT_FALSE(device.local_cpus(cpus));
     EXPECT_EQ(CPU_COUNT(&cpus), 0);
+}
+
+TEST_F(CudaDeviceTest, Local_Cpus_Caches_The_Lookup_Per_Device)
+{
+    _lib.cuDeviceGetAttribute = &stub_attribute;
+    CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate);
+
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    EXPECT_FALSE(device.local_cpus(cpus));
+    const unsigned first_calls = Recorded::attribute_calls;
+    ASSERT_GT(first_calls, 0u);
+
+    EXPECT_FALSE(device.local_cpus(cpus));
+    EXPECT_FALSE(device.local_cpus(cpus));
+    EXPECT_EQ(Recorded::attribute_calls, first_calls);
 }
 
 TEST(CpuListTest, Parses_Ranges_And_Singles)

@@ -27,12 +27,20 @@ bool bind_thread_near(const Device & device)
         return false;
     }
 
-    cpu_set_t current;
-    CPU_ZERO(&current);
+    // Cache this thread's current affinity mask so repeated binds or device switches on the same
+    // worker thread avoid redundant pthread_getaffinity_np / pthread_setaffinity_np syscalls.
+    thread_local bool has_current = false;
+    thread_local cpu_set_t current;
+
     const pthread_t self = ::pthread_self();
-    if (::pthread_getaffinity_np(self, sizeof(current), &current) != 0)
+    if (!has_current)
     {
-        return false;
+        CPU_ZERO(&current);
+        if (::pthread_getaffinity_np(self, sizeof(current), &current) != 0)
+        {
+            return false;
+        }
+        has_current = true;
     }
 
     cpu_set_t narrowed;
@@ -47,6 +55,7 @@ bool bind_thread_near(const Device & device)
         return false;
     }
 
+    current = narrowed;
     LOG(DEBUG) << "[RunAI Streamer] thread bound to the " << CPU_COUNT(&narrowed) << " CPUs local to its device";
     return true;
 }

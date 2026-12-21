@@ -9,6 +9,8 @@ import torch
 from runai_model_streamer.safetensors_streamer import safetensors_pytorch as sp
 from runai_model_streamer.safetensors_streamer.safetensors_pytorch import SafetensorMetadata
 
+HAS_F4 = "F4" in sp.safetensors_to_torch_dtype
+
 
 class TestSafetensorMetadataCaching(unittest.TestCase):
     def test_storage_shape_caches_tuple_and_get_storage_shape_returns_independent_list(self):
@@ -26,6 +28,7 @@ class TestSafetensorMetadataCaching(unittest.TestCase):
         self.assertEqual(meta.storage_shape(), (4, 8))
         self.assertEqual(meta.get_storage_shape(), [4, 8])
 
+    @unittest.skipUnless(HAS_F4, "this torch has no float4_e2m1fn_x2")
     def test_packed_dtype_storage_shape_is_cached(self):
         meta = SafetensorMetadata("w_fp4", {"dtype": "F4", "shape": [3, 8], "data_offsets": [0, 12]})
 

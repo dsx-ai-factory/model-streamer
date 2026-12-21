@@ -66,12 +66,17 @@ class CudaDevice : public Device
     common::ResponseCode memset_async(void * dst, unsigned char value, size_t bytesize, StreamHandle stream) override;
 
  private:
-    // Every member is const: one device is shared by all worker threads, so nothing here may be
-    // written after construction.
-    const CudaLib &  _lib;
-    const CUdevice   _device;
-    const CUcontext  _context;
-    const PinnedMode _pinned_mode;
+    bool query_local_cpus(cpu_set_t & cpus) const;
+
+    // One device is shared by all worker threads: configuration fields are const, and the NUMA CPU
+    // topology is populated at most once via _local_cpus_once.
+    const CudaLib &         _lib;
+    const CUdevice          _device;
+    const CUcontext         _context;
+    const PinnedMode        _pinned_mode;
+    mutable std::once_flag  _local_cpus_once;
+    mutable bool            _has_local_cpus = false;
+    mutable cpu_set_t       _local_cpus{};
 };
 
 // The loaded driver. Devices are opened once and shared: the primary context is retained for the

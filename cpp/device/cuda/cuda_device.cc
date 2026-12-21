@@ -121,6 +121,20 @@ common::ResponseCode CudaDevice::bind_thread()
 
 bool CudaDevice::local_cpus(cpu_set_t & cpus) const
 {
+    std::call_once(_local_cpus_once, [this]() {
+        CPU_ZERO(&_local_cpus);
+        _has_local_cpus = query_local_cpus(_local_cpus);
+    });
+    if (!_has_local_cpus)
+    {
+        return false;
+    }
+    cpus = _local_cpus;
+    return true;
+}
+
+bool CudaDevice::query_local_cpus(cpu_set_t & cpus) const
+{
     int domain = 0;
     int bus = 0;
     int slot = 0;

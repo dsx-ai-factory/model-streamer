@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import gc
 import unittest
+import weakref
 from unittest.mock import patch
 
 import torch
@@ -93,6 +95,70 @@ class TestOwnAll(unittest.TestCase):
         owned = _distributedStreamer.own_all(views)
         self.assertEqual(len(owned), 2)
         self.assertEqual([t.numel() for t in owned], [0, 0])
+
+    def test_iter_owned_bounds_batch_bytes_and_releases_references_on_yield(self):
+        slab = torch.arange(20, dtype=torch.uint8)
+        views = [
+            slab[0:4].as_subclass(_FakeCudaTensor),
+            slab[4:8].as_subclass(_FakeCudaTensor),
+            slab[8:12].as_subclass(_FakeCudaTensor),
+            slab[12:16].as_subclass(_FakeCudaTensor),
+            slab[16:20].as_subclass(_FakeCudaTensor),
+        ]
+        real_foreach = torch._foreach_copy_
+        batch_bytes_seen = []
+
+        def spy_foreach(dsts, srcs):
+            batch_bytes_seen.append(sum(s.nbytes for s in srcs))
+            real_foreach(dsts, srcs)
+
+        refs = []
+        values = []
+        with patch.object(torch, "_foreach_copy_", side_effect=spy_foreach):
+            gen = _distributedStreamer.iter_owned(views, batch_bytes=8)
+            first = next(gen)
+            values.append(first.tolist())
+            refs.append(weakref.ref(first))
+            del first
+            gc.collect()
+            # First tensor's reference was dropped from the batch list as soon as it was yielded.
+            self.assertIsNone(refs[0]())
+
+            for item in gen:
+                values.append(item.tolist())
+                ref = weakref.ref(item)
+                del item
+                gc.collect()
+                self.assertIsNone(ref())
+
+        # 20 bytes in 4-byte chunks with an 8-byte cap: two 8-byte foreach batches + one 4-byte tail.
+        self.assertEqual(batch_bytes_seen, [8, 8])
+        self.assertEqual(values, [
+            [0, 1, 2, 3],
+            [4, 5, 6, 7],
+            [8, 9, 10, 11],
+            [12, 13, 14, 15],
+            [16, 17, 18, 19],
+        ])
+
+    def test_iter_owned_clones_oversized_tensors_lazily_without_foreach(self):
+        slab = torch.arange(30, dtype=torch.uint8)
+        views = [
+            slab[0:10].as_subclass(_FakeCudaTensor),
+            slab[10:20].as_subclass(_FakeCudaTensor),
+            slab[20:30].as_subclass(_FakeCudaTensor),
+        ]
+
+        with patch.object(torch, "_foreach_copy_", side_effect=AssertionError("must not batch oversized tensors")):
+            gen = _distributedStreamer.iter_owned(views, batch_bytes=8)
+            first = next(gen)
+            self.assertEqual(first.tolist(), list(range(10)))
+            ref = weakref.ref(first)
+            del first
+            gc.collect()
+            self.assertIsNone(ref())
+            rest = [item.tolist() for item in gen]
+            self.assertEqual(rest, [list(range(10, 20)), list(range(20, 30))])
 
 
 if __name__ == "__main__":

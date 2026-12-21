@@ -1048,6 +1048,28 @@ class TestDeviceRingShape(unittest.TestCase):
             device_ring_target(1)
         self.assertIn(RUNAI_STREAMER_DEVICE_RING_MIN_TOTAL_GIB_ENV_VAR_NAME, str(raised.exception))
 
+    @patch.dict(os.environ, {}, clear=True)
+    def test_large_ranges_cap_default_slot_count_to_four_slot_footprint(self):
+        """When largest_range drives slot_size and slots is unset, cap default slots so total ring
+        memory does not double compared to a 4-slot ring."""
+        # Normal ranges (<= 1 GiB share of 8 GiB target): keeps all 8 slots.
+        normal = self.files([1 << 20] * 100000)
+        self.assertEqual(device_ring_sizing(1 << 40, normal), (GiB, 8))
+
+        # Large ranges (3 GiB > 1 GiB share): capped to 4 slots (12 GiB total, not 24 GiB).
+        large = self.files([3 * GiB] * 10)
+        self.assertEqual(device_ring_sizing(1 << 40, large), (3 * GiB, 4))
+
+        # Moderately large ranges (1.5 GiB > 1 GiB share): capped within 8 GiB target -> 5 slots.
+        medium_large = self.files([3 * (GiB // 2)] * 10)
+        self.assertEqual(device_ring_sizing(1 << 40, medium_large), (3 * (GiB // 2), 5))
+
+    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "8"}, clear=True)
+    def test_explicit_slot_count_is_not_capped_for_large_ranges(self):
+        """An explicit RUNAI_STREAMER_DEVICE_RING_SLOTS=8 is honoured even when largest_range drives slot_size."""
+        large = self.files([3 * GiB] * 10)
+        self.assertEqual(device_ring_sizing(1 << 40, large), (3 * GiB, 8))
+
     @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "16"}, clear=True)
     def test_the_slot_count_can_be_raised_from_the_environment(self):
         """The total is split between the slots, so more slots means smaller ones."""
@@ -1134,8 +1156,8 @@ class TestDeviceRingShape(unittest.TestCase):
     def test_the_depth_is_the_overlap_floor_and_the_memory_follows(self):
         """The depth the ring asks for, and no more - not whatever a configured budget would have
         paid for. One slot never overlaps anything, so the depth is where the overlap lives."""
-        size, slots = device_ring_sizing(100 * GiB, self.files([3 * GiB] * 8))
-        self.assertEqual((size, slots), (3 * GiB, DEFAULT_DEVICE_RING_SLOTS))
+        size, slots = device_ring_sizing(100 * GiB, self.files([GiB] * 16))
+        self.assertEqual((size, slots), (GiB, DEFAULT_DEVICE_RING_SLOTS))
 
     @patch.dict(os.environ, {}, clear=True)
     def test_what_the_caller_will_allocate_beside_the_ring_is_counted_here(self):

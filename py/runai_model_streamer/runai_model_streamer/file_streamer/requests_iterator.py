@@ -46,9 +46,13 @@ RUNAI_STREAMER_DEVICE_MEMORY_LIMIT_ENV_VAR_NAME = "RUNAI_STREAMER_DEVICE_MEMORY_
 # to one slot by itself, which changes no collective.
 RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME = "RUNAI_STREAMER_DEVICE_RING_SLOTS"
 #
-# Eight slots of a smaller size rather than four large ones: a slot is released sooner, so the
-# readers find a free slot earlier and each broadcast moves less data, for the same total memory.
+# Eight slots of a smaller size when the ring target sets the slot size: a slot is released sooner,
+# so the readers find a free slot earlier and each broadcast moves less data, for the same total
+# memory. When a single large range forces a slot bigger than the 8-slot share and this setting is
+# unset, device_ring_sizing caps the default count to keep total ring memory within the 4-slot
+# footprint for that range.
 DEFAULT_DEVICE_RING_SLOTS = 8
+_DEFAULT_LARGE_RANGE_RING_SLOTS = 4
 
 # Capped rather than refused, as the C++ side caps its worker counts: a number far above this is a
 # typo, not a request worth failing a load over. The depth is walked down one slot at a time where
@@ -1109,6 +1113,7 @@ def device_ring_sizing(free_bytes: Optional[int],
     if free_bytes is None:
         return None
 
+    explicit_slots = os.getenv(RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME) is not None
     slots = _device_ring_slots()
     size = device_slot_size(files_chunks, readers, slots)
     if size <= 0:
@@ -1116,6 +1121,12 @@ def device_ring_sizing(free_bytes: Optional[int],
         return 0, 1
 
     largest = _largest_range(files_chunks)
+    if not explicit_slots and largest > device_ring_target(readers) // slots:
+        # When the largest range forces a slot bigger than the default share, cap the default count
+        # so total ring memory does not exceed the 4-slot footprint for that range.
+        footprint = max(device_ring_target(readers), _DEFAULT_LARGE_RANGE_RING_SLOTS * largest)
+        slots = min(slots, max(1, footprint // size))
+
     allowance = device_ring_budget(free_bytes, files_chunks)
 
     # KEPT FROM THE OLD RULE. Below two of the largest range nothing can overlap, and the host path
