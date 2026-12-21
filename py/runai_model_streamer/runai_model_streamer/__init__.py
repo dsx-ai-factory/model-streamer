@@ -26,8 +26,6 @@ __all__ = [
     "pull_files",
 ]
 
-logger_level = (os.environ.get(RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME) or "INFO").upper()
-
 _logger = logging.getLogger(__name__)
 
 # Honor RUNAI_STREAMER_LOG_TO_STDERR for the Python logs too - the C++ core already routes its own logs to
@@ -46,4 +44,4 @@ if os.environ.get("RUNAI_STREAMER_LOG_TO_STDERR") == "1" and not any(
     _logger.propagate = False
 
 # After the handler is attached, so that RUNAI_STREAMER_LOG_TO_STDERR=1 shows the error for an unknown level.
-_logger.setLevel(get_log_level(os.environ.get(RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME) or "INFO"))
+_logger.setLevel(get_log_level(os.environ.get(RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME)))

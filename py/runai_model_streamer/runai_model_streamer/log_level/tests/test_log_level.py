@@ -15,6 +15,13 @@ from runai_model_streamer.log_level.log_level import SPAM, get_log_level
 
 
 class TestGetLogLevel(unittest.TestCase):
+    def test_unset_or_empty_is_the_default_without_an_error(self):
+        """`RUNAI_STREAMER_LOG_LEVEL= cmd` sets the variable empty: no level, not an unknown one."""
+        for value in (None, ""):
+            with self.subTest(value=value), patch.object(log_level.logger, "error") as error:
+                self.assertEqual(get_log_level(value, logging.ERROR), logging.ERROR)
+                error.assert_not_called()
+
     def test_level_names_in_any_case(self):
         for value, expected in [
             ("DEBUG", logging.DEBUG),

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 import logging
-from typing import Dict, Final
+from typing import Dict, Final, Optional
 
 RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME: Final[str] = "RUNAI_STREAMER_LOG_LEVEL"
 SPAM: Final[str] = "SPAM"
@@ -26,8 +26,10 @@ PYTHON_LEVELS: Final[Dict[str, int]] = {
 }
 
 
-def get_log_level(log_level: str, default: int = logging.INFO) -> int:
-    """The level for log_level, a level name in any case; default, with an error logged, when it is unknown."""
+def get_log_level(log_level: Optional[str], default: int = logging.INFO) -> int:
+    """The level for log_level, a level name in any case; default if unset, empty or unknown (unknown logs an error)."""
+    if not log_level:
+        return default
     if (level := PYTHON_LEVELS.get(log_level.upper())) is None:
         logger.error("Unknown log level %r, using %s", log_level, logging.getLevelName(default))
         return default
