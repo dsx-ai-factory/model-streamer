@@ -45,7 +45,10 @@ RUNAI_STREAMER_DEVICE_MEMORY_LIMIT_ENV_VAR_NAME = "RUNAI_STREAMER_DEVICE_MEMORY_
 # The COUNT they end up with may still differ - a rank that cannot allocate the agreed depth drops
 # to one slot by itself, which changes no collective.
 RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME = "RUNAI_STREAMER_DEVICE_RING_SLOTS"
-DEFAULT_DEVICE_RING_SLOTS = 4
+#
+# Eight slots of a smaller size rather than four large ones: a slot is released sooner, so the
+# readers find a free slot earlier and each broadcast moves less data, for the same total memory.
+DEFAULT_DEVICE_RING_SLOTS = 8
 
 # Capped rather than refused, as the C++ side caps its worker counts: a number far above this is a
 # typo, not a request worth failing a load over. The depth is walked down one slot at a time where

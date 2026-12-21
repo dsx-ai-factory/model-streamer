@@ -1005,7 +1005,7 @@ class TestDeviceRingShape(unittest.TestCase):
         TOTAL, so what a slot gets is that total divided by the depth."""
         # 97.6 GiB of 1 MiB ranges: far above the floor, so the stream cap cannot bind instead.
         size = device_slot_size(self.files([1 << 20] * 100000))
-        self.assertEqual(size, 2 * GiB)
+        self.assertEqual(size, GiB)
         self.assertEqual(size * DEFAULT_DEVICE_RING_SLOTS, DEFAULT_DEVICE_RING_MIN_TOTAL_GIB * GiB)
 
     @patch.dict(os.environ, {}, clear=True)
@@ -1017,8 +1017,8 @@ class TestDeviceRingShape(unittest.TestCase):
         self.assertEqual(device_ring_target(32), 32 * GiB)
 
         small = self.files([1 << 20] * 100000)
-        self.assertEqual(device_slot_size(small, 1), 2 * GiB)
-        self.assertEqual(device_slot_size(small, 32), 8 * GiB)
+        self.assertEqual(device_slot_size(small, 1), GiB)
+        self.assertEqual(device_slot_size(small, 32), 4 * GiB)
 
     @patch.dict(os.environ, {}, clear=True)
     def test_a_reader_count_below_one_is_read_as_one(self):
@@ -1034,7 +1034,7 @@ class TestDeviceRingShape(unittest.TestCase):
         self.assertEqual(device_ring_target(1), 32 * GiB)
         # ...and it is a MINIMUM, so the per-reader term still wins where it is larger
         self.assertEqual(device_ring_target(64), 64 * GiB)
-        self.assertEqual(device_slot_size(self.files([1 << 20] * 100000), 1), 8 * GiB)
+        self.assertEqual(device_slot_size(self.files([1 << 20] * 100000), 1), 4 * GiB)
 
     @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_MIN_TOTAL_GIB_ENV_VAR_NAME: "0"}, clear=True)
     def test_a_minimum_total_of_zero_is_rejected_by_name(self):
@@ -1048,14 +1048,14 @@ class TestDeviceRingShape(unittest.TestCase):
             device_ring_target(1)
         self.assertIn(RUNAI_STREAMER_DEVICE_RING_MIN_TOTAL_GIB_ENV_VAR_NAME, str(raised.exception))
 
-    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "8"}, clear=True)
+    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "16"}, clear=True)
     def test_the_slot_count_can_be_raised_from_the_environment(self):
         """The total is split between the slots, so more slots means smaller ones."""
         shape = device_ring_sizing(1 << 40, self.files([1 << 20] * 100000))
-        self.assertEqual(shape, (DEFAULT_DEVICE_RING_MIN_TOTAL_GIB * GiB // 8, 8))
-        self.assertEqual(device_slot_size(self.files([1 << 20] * 100000)), GiB)
+        self.assertEqual(shape, (DEFAULT_DEVICE_RING_MIN_TOTAL_GIB * GiB // 16, 16))
+        self.assertEqual(device_slot_size(self.files([1 << 20] * 100000)), GiB // 2)
 
-    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "8"}, clear=True)
+    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "16"}, clear=True)
     def test_the_largest_range_still_outranks_a_raised_slot_count(self):
         """A range carries one destination address and cannot span two slots, however many there are."""
         self.assertEqual(device_slot_size(self.files([3 * GiB] + [1 << 20] * 100000)), 3 * GiB)
@@ -1091,7 +1091,7 @@ class TestDeviceRingShape(unittest.TestCase):
     def test_the_readers_do_not_lift_a_slot_past_the_whole_stream(self):
         """A 64 MiB model gets its share of the depth, not what the readers asked for - slots that
         can overlap, rather than one slot holding everything."""
-        self.assertEqual(device_slot_size(self.files([1 << 20] * 64), 8), 16 << 20)
+        self.assertEqual(device_slot_size(self.files([1 << 20] * 64), 8), 8 << 20)
 
     @patch.dict(os.environ, {}, clear=True)
     def test_a_slot_is_never_bigger_than_the_whole_stream(self):
@@ -1110,7 +1110,7 @@ class TestDeviceRingShape(unittest.TestCase):
         self.assertIsNotNone(shape)
         buffer_size, num_buffers = shape
         self.assertEqual(num_buffers, DEFAULT_DEVICE_RING_SLOTS)
-        self.assertEqual(buffer_size, 768 * (1 << 20))
+        self.assertEqual(buffer_size, 384 * (1 << 20))
         self.assertEqual(buffer_size * num_buffers, 3 * GiB)
 
     @patch.dict(os.environ, {}, clear=True)
@@ -1119,9 +1119,9 @@ class TestDeviceRingShape(unittest.TestCase):
         range, which the reader count does not touch."""
         small = self.files([1 << 20] * 100000)
 
-        # Half of 8 MiB is 4 MiB - four of the largest range, so a ring still fits.
+        # Half of 16 MiB is 8 MiB - eight of the largest range, so a full ring still fits.
         for readers in (1, 8):
-            shape = device_ring_sizing(8 << 20, small, readers=readers)
+            shape = device_ring_sizing(16 << 20, small, readers=readers)
             self.assertIsNotNone(shape, f"{readers} reader(s) refused a ring that fits")
             self.assertEqual(shape, (1 << 20, DEFAULT_DEVICE_RING_SLOTS))
 
@@ -1176,7 +1176,7 @@ class TestDeviceRingShape(unittest.TestCase):
         its slots whether or not a cap also ends them early. The cap is the caller's business; it
         must not reach the sizing."""
         MiB = 1 << 20
-        stream = self.files([MiB] * 4)                       # 4 MiB over four ranges
+        stream = self.files([MiB] * DEFAULT_DEVICE_RING_SLOTS)
         bounds = SlotBounds(max_ranges=2)                    # only two ranges at a time
 
         size, slots = device_ring_sizing(64 * MiB, stream, bounds)
@@ -1198,7 +1198,7 @@ class TestDeviceRingShape(unittest.TestCase):
     def test_alignment_that_pads_the_stream_keeps_every_slot(self):
         """The same for padding: each range is rounded up, so the packed stream outgrows a slot
         that its raw bytes fit inside."""
-        stream = self.files([8] * 4)                         # 32 bytes raw
+        stream = self.files([8] * DEFAULT_DEVICE_RING_SLOTS)
         bounds = SlotBounds(range_alignment=1 << 20)         # a mebibyte each once padded
 
         size, slots = device_ring_sizing(64 << 20, stream, bounds)
@@ -1231,9 +1231,9 @@ class TestDeviceRingSizing(unittest.TestCase):
         into a slot size, so a model got a bigger slot for being loaded on an emptier device."""
         # The SAME answer on a nearly empty device and on a far fuller one, which is the rule.
         self.assertEqual(device_ring_sizing(100 * GiB, self.files([GiB] * 8)),
-                         (2 * GiB, DEFAULT_DEVICE_RING_SLOTS))
+                         (GiB, DEFAULT_DEVICE_RING_SLOTS))
         self.assertEqual(device_ring_sizing(20 * GiB, self.files([GiB] * 8)),
-                         (2 * GiB, DEFAULT_DEVICE_RING_SLOTS))
+                         (GiB, DEFAULT_DEVICE_RING_SLOTS))
 
     @patch.dict(os.environ, {"RUNAI_STREAMER_DEVICE_MEMORY_LIMIT": str(3 * GiB)}, clear=True)
     def test_a_limit_that_is_set_is_a_hard_cap(self):
@@ -1245,7 +1245,7 @@ class TestDeviceRingSizing(unittest.TestCase):
     def test_an_unset_limit_caps_nothing(self):
         """Pins that the test above measures the setting. The same call without it is not capped."""
         self.assertEqual(device_ring_sizing(100 * GiB, self.files([GiB] * 8)),
-                         (2 * GiB, DEFAULT_DEVICE_RING_SLOTS))
+                         (GiB, DEFAULT_DEVICE_RING_SLOTS))
 
     @patch.dict(os.environ, {}, clear=True)
     def test_the_fraction_binds_when_little_is_free(self):
@@ -1808,7 +1808,7 @@ class TestTheRingNeverOutgrowsItsStream(unittest.TestCase):
         self.assertEqual(slots, 2)
         self.assertLessEqual(size * slots, 2 * sum(stream[0].sizes))
 
-    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "8"}, clear=True)
+    @patch.dict(os.environ, {RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME: "16"}, clear=True)
     def test_a_raised_slot_count_cannot_outgrow_the_stream_either(self):
         self.assertEqual(device_ring_sizing(100 * GiB, self.files([GiB] * 3))[1], 3)
 
