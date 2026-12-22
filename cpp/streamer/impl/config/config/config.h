@@ -113,9 +113,10 @@ struct Config
     // show it.
     static constexpr bool default_fs_register_buffers = true;
 
-    // RUNAI_STREAMER_FS_DIRECT_ASYNC: kill switch, on by default. Off issues every direct read inline,
-    // as before. Which mounts use io-wq when on: AsyncIoConfig::async_direct. Buffered reads unaffected.
-    static constexpr bool default_fs_direct_async = true;
+    // RUNAI_STREAMER_FS_DIRECT_ASYNC: off by default, so every direct read is submitted inline from the
+    // reader's thread. On sends reads on block-backed mounts to io-wq worker threads
+    // (AsyncIoConfig::async_direct). Buffered reads unaffected.
+    static constexpr bool default_fs_direct_async = false;
 
     // 32 times smaller than the depth above, because here a concurrent read costs an OS thread rather
     // than a queue slot.

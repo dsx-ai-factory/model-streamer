@@ -473,18 +473,18 @@ TEST_F(Creation, Register_Buffers_Can_Be_Switched_Off_Entirely)
     }
 }
 
-// RUNAI_STREAMER_FS_DIRECT_ASYNC is a kill switch: on unless set to a false value.
-TEST_F(Creation, Direct_Async_Is_On_Unless_Switched_Off)
+// RUNAI_STREAMER_FS_DIRECT_ASYNC is opt-in: off unless set to a true value.
+TEST_F(Creation, Direct_Async_Is_Off_Unless_Switched_On)
 {
     {
         const Config config;
-        EXPECT_TRUE(config.fs_direct_async) << "on by default";
+        EXPECT_FALSE(config.fs_direct_async) << "off by default";
     }
 
     {
-        const utils::temp::Env env("RUNAI_STREAMER_FS_DIRECT_ASYNC", "0");
+        const utils::temp::Env env("RUNAI_STREAMER_FS_DIRECT_ASYNC", "1");
         const Config config;
-        EXPECT_FALSE(config.fs_direct_async);
+        EXPECT_TRUE(config.fs_direct_async);
     }
 }
 
