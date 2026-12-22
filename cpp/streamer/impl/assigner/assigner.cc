@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -240,10 +241,11 @@ unsigned Assigner::assign_group(const std::vector<size_t> & indices,
         return 0;
     }
 
-    size_t base_bytes_remainder = 0;
+    size_t extra_blocks = 0;
+    size_t tail_bytes = 0;
     unsigned workloads = 0;
     const size_t base_bytes_per_worker = bytes_per_worker_for(group_bytes, workers, block_bytesize,
-                                                              base_bytes_remainder, workloads);
+                                                              extra_blocks, tail_bytes, workloads);
 
     size_t position = 0;   // which entry of `indices` is being assigned
     size_t consumed = 0;   // how many of its bytes are already assigned
@@ -252,7 +254,11 @@ unsigned Assigner::assign_group(const std::vector<size_t> & indices,
     for (unsigned slot = 0; slot < workloads && position < indices.size(); ++slot)
     {
         const unsigned workload_idx = first_workload + slot;
-        const size_t target = (slot == 0 ? base_bytes_per_worker + base_bytes_remainder : base_bytes_per_worker);
+        // The leftover whole blocks go one each to the first workloads and the partial block to the
+        // last, so no two shares differ by more than one block.
+        const size_t target = base_bytes_per_worker
+                            + (slot < extra_blocks ? block_bytesize : 0)
+                            + (slot == workloads - 1 ? tail_bytes : 0);
         size_t assigned = 0;
 
         LOG(DEBUG) << "Assigning work to worker " << workload_idx << ", target bytes: " << target
@@ -369,7 +375,7 @@ unsigned Assigner::get_num_workers() const
 // group, so each group computes its own count and the caller adds them up. The block comes from the
 // caller, which knows whether this group is read by the synchronous pool, an engine or the backend.
 size_t Assigner::bytes_per_worker_for(size_t group_bytes, unsigned max_workers, size_t block_bytesize,
-                                      size_t & remainder_bytesize, unsigned & workloads)
+                                      size_t & extra_blocks, size_t & tail_bytes, unsigned & workloads)
 {
     const size_t num_blocks = group_bytes / block_bytesize;
 
@@ -378,14 +384,16 @@ size_t Assigner::bytes_per_worker_for(size_t group_bytes, unsigned max_workers, 
     workloads = static_cast<unsigned>(std::max(std::min(num_blocks, static_cast<size_t>(max_workers)), 1UL));
 
     const size_t base_bytes_per_worker = num_blocks / workloads * block_bytesize;
-    remainder_bytesize = group_bytes - workloads * base_bytes_per_worker;
+    extra_blocks = num_blocks % workloads;
+    tail_bytes = group_bytes - num_blocks * block_bytesize;
 
     LOG(DEBUG) << "Group bytes: " << group_bytes
                << ", Block bytesize: " << block_bytesize
                << ", Num blocks: " << num_blocks
                << ", Num workloads: " << workloads << " out of " << max_workers
                << ", Base bytes/worker: " << base_bytes_per_worker
-               << ", Remainder bytesize: " << remainder_bytesize;
+               << ", Extra blocks: " << extra_blocks
+               << ", Tail bytes: " << tail_bytes;
 
     return base_bytes_per_worker;
 }
