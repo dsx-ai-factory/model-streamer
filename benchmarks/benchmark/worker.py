@@ -5,6 +5,7 @@ import json
 import os
 import resource
 import sys
+import threading
 import time
 import zlib
 
@@ -39,25 +40,79 @@ def thread_names(tids):
     return out
 
 
-def quiet(threads_before, stats, wait_s=QUIET_S):
+def thread_clock(tid):
+    """CPU seconds of a live thread of this process, to the nanosecond, from its CPU clock (the clock id is
+    Linux's MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)); None for a thread that is gone or a refused clock."""
+    try:
+        return time.clock_gettime(~int(tid) << 3 | 6)
+    except (OSError, OverflowError):
+        return None
+
+
+def thread_runtime():
+    """({thread id: CPU seconds} of this process's live threads, whether to the nanosecond): from their CPU
+    clocks, or from /proc's clock ticks where the kernel refuses those."""
+    if thread_clock(threading.get_native_id()) is None:
+        return {t: u + s for t, (u, s) in thread_cpu().items()}, False
+    clocks = {t: thread_clock(t) for t in os.listdir("/proc/self/task")}
+    return {t: s for t, s in clocks.items() if s is not None}, True
+
+
+def process_cpu():
+    """CPU seconds of this process, its ended threads included."""
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    return ru.ru_utime + ru.ru_stime
+
+
+def process_read():
+    """Bytes this process has had read from storage so far (read_bytes of /proc/self/io): other processes'
+    reads from the same disk are not in it. None where the kernel does not count it."""
+    try:
+        with open("/proc/self/io") as f:
+            return next(int(line.split()[1]) for line in f if line.startswith("read_bytes:"))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+
+
+def quiet(threads_before, wait_s=QUIET_S, read=process_read):
     """What goes on in the wait_s after the clock stopped, when a loader that finished in time does nothing:
-    (bytes read from the disk meanwhile, by anyone, or None without stats; {thread id: name} of the threads
-    started during the load that were still alive at the clock's stop or after wait_s; the CPU time of every
-    thread and the time, at the clock's stop)."""
-    cpu0, read0, since = thread_cpu(), disk_read(stats), time.monotonic()
+    (bytes this process read from storage meanwhile, or None where that is not counted; {thread id: name} of
+    the threads started during the load that were alive at the clock's stop or after wait_s; the mark that
+    busy measures from)."""
+    cpu0 = thread_runtime()
+    total0, read0, since = process_cpu(), read(), time.monotonic()
     left = thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before)
     time.sleep(wait_s)
-    read1 = disk_read(stats)
+    read1 = read()
     left.update(thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before and t not in left))
-    return None if read0 is None else read1 - read0, left, (cpu0, since)
+    return None if None in (read0, read1) else read1 - read0, left, (cpu0, total0, since)
+
+
+def quiet_report(after):
+    """What a run reports of quiet's window, measured after validation so that busy sees it through; nothing
+    without --strict, where quiet is not run."""
+    if after is None:
+        return {}
+    read, left, mark = after
+    return {"quiet_read_gib": None if read is None else round(read / GIB, 3),
+            "threads_left": sorted(left.values()), "threads_busy": busy(left, mark)}
 
 
 def busy(left, mark, share=BUSY_SHARE, min_s=BUSY_S):
-    """Names of the threads in left that, since quiet's mark, used more than share of the time and min_s of CPU, or
-    ended: still working for the load. A thread the load started may stay, nearly idle, as a process group's does."""
-    (cpu0, since), cpu1 = mark, thread_cpu()
+    """Names of the threads in left still working for the load since quiet's mark: a live one that used more
+    than share of the time and min_s of CPU, and the ended ones when the threads that ended since the mark
+    used more than that between them. A thread the load started may stay nearly idle, as a process group's
+    does, or end idle, as a communicator's watchdog does when its group is destroyed."""
+    (cpu0, precise0), total0, since = mark
+    total1 = process_cpu()  # before the threads' clocks, so that the ended threads' share is not overstated
+    cpu1, precise1 = thread_runtime()
     limit = max(min_s, share * (time.monotonic() - since))
-    return sorted(left[t] for t in left if t not in cpu1 or sum(cpu1[t]) - sum(cpu0.get(t, (0, 0))) > limit)
+    working = {t for t in left if t in cpu1 and cpu1[t] - cpu0.get(t, 0) > limit}
+    ended = [t for t in left if t not in cpu1]
+    if ended and precise0 and precise1:
+        if total1 - total0 - sum(s - cpu0.get(t, 0) for t, s in cpu1.items()) > limit:
+            working.update(ended)
+    return sorted(left[t] for t in working)
 
 
 # safetensors dtype names as torch names. A dtype that is not here is not compared.
@@ -229,7 +284,7 @@ def single(a):
     wall = time.perf_counter() - t0
     read1 = disk_read(stats)
     ru1, th1 = resource.getrusage(resource.RUSAGE_SELF), thread_cpu()
-    after = quiet(threads0, stats)
+    after = quiet(threads0) if getattr(a, "strict", False) else None
 
     sys_by_thread = max(th1[t][1] - th0.get(t, (0, 0))[1] for t in th1)
     result = {
@@ -239,14 +294,12 @@ def single(a):
         "peak_rss_gib": round(ru1.ru_maxrss / (1 << 20), 2),
         "page_cache_after_gib": None if is_remote(a.model_dir) else round(resident(files) / GIB, 2),
         "disk_read_gib": None if read0 is None else round((read1 - read0) / GIB, 2),
-        "quiet_read_gib": None if after[0] is None else round(after[0] / GIB, 3),
-        "threads_left": sorted(after[1].values()),
         "validated": len(kept), "pkg": streamer_pkg() if loader_of(name) == "streamer" else None,
         "versions": versions(), "gpus": gpu_names() if device == "cuda" else None,
         "errors": placement(zip(seen, held), torch.device(device, torch.cuda.current_device())
                             if device == "cuda" else torch.device(device)) + check(seen, kept, expected, where),
     }
-    result["threads_busy"] = busy(after[1], after[2])
+    result.update(quiet_report(after))
     print("RESULT " + json.dumps(result), flush=True)
     sys.stdout.flush()
     os._exit(0)  # skip the loaders' teardown, which can hang where processes are not allowed to signal each other
@@ -309,8 +362,10 @@ def distributed(a):
     wall = time.perf_counter() - t0
     read1 = disk_read(stats)
     ru1 = resource.getrusage(resource.RUSAGE_SELF)
-    after = quiet(threads0, stats)  # on every rank, so that no rank is validating (reading the files) meanwhile
-    dist.barrier(group=lineup)
+    after = None
+    if getattr(a, "strict", False):
+        after = quiet(threads0)  # on every rank, so that no rank is validating (reading the files) meanwhile
+        dist.barrier(group=lineup)
 
     errors = placement(devices.items(), torch.device("cuda", local))
     errors += check(seen, {n: kept[n] for n in chosen if n in kept}, expected, where)
@@ -318,13 +373,11 @@ def distributed(a):
     r = {"rank": rank, "rank_s": round(t_rank, 3), "load_s": round(wall, 3), "gib": round(nbytes / GIB, 2),
          "tensors": len(seen), "kept_gib": round(kept_gib, 2), "validated": len(chosen), "salt": salt[0],
          "disk_read_gib": None if read0 is None else round((read1 - read0) / GIB, 2),
-         "quiet_read_gib": None if after[0] is None else round(after[0] / GIB, 3),
-         "threads_left": sorted(after[1].values()), "threads_busy": busy(after[1], after[2]),
          "cpu_s": round(ru1.ru_utime + ru1.ru_stime - ru0.ru_utime - ru0.ru_stime, 2),
          "peak_rss_gib": round(ru1.ru_maxrss / (1 << 20), 2),
          "peak_gpu_gib": round(torch.cuda.max_memory_allocated() / GIB, 2),
          "pkg": streamer_pkg() if loader == "streamer" else None, "versions": versions(), "gpus": gpu_names(),
-         "errors": errors}
+         "errors": errors, **quiet_report(after)}
     out = [None] * world
     dist.all_gather_object(out, r)
     if rank == 0:

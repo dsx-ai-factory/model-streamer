@@ -74,23 +74,34 @@ def gpu_processes(group, nproc=None, env=None):
     return len(out.stdout.split()) if out.returncode == 0 else None
 
 
-def own_processes():
-    """{pid: name} of this user's live processes other than this one."""
-    out, uid = {}, os.getuid()
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+def parse_stat(text):
+    """(name, state, session id) from a /proc/<pid>/stat line. The name is between the first "(" and the
+    last ")": it may itself hold spaces and parentheses."""
+    name = text[text.index("(") + 1:text.rindex(")")]
+    rest = text[text.rindex(")") + 2:].split()
+    return name, rest[0], int(rest[3])
+
+
+def session_processes(sid, proc="/proc"):
+    """{pid: name} of the live processes in session sid: what a run started with start_new_session left
+    behind. Kernel threads (session 0) and the user's other processes are in other sessions."""
+    out = {}
+    if not sid:
+        return out
+    for pid in filter(str.isdigit, os.listdir(proc)):
         try:
-            with open(f"/proc/{pid}/status") as f:
-                status = dict(line.split(":", 1) for line in f.read().splitlines() if ":" in line)
-        except OSError:
+            with open(os.path.join(proc, pid, "stat")) as f:
+                name, state, session = parse_stat(f.read())
+        except (OSError, ValueError, IndexError):
             continue
-        if int(status["Uid"].split()[0]) == uid and int(pid) != os.getpid() and not status["State"].strip().startswith("Z"):
-            out[int(pid)] = status["Name"].strip()
+        if session == sid and state != "Z":
+            out[int(pid)] = name
     return out
 
 
-def machine_state(group, nproc=None, env=None):
+def machine_state(group, nproc=None, env=None, sid=None):
     """What others, or a run, may leave on the machine: GPU memory in use, GPU processes, /dev/shm, locked
-    memory and this user's processes."""
+    memory, and the processes still in the run's session sid."""
     try:
         with open("/proc/meminfo") as f:
             locked = next(int(line.split()[1]) << 10 for line in f if line.startswith("Mlocked:"))
@@ -101,7 +112,7 @@ def machine_state(group, nproc=None, env=None):
     except OSError:
         shm = None
     return {"gpus_in_use": gpus_in_use(group, nproc, env), "gpu_processes": gpu_processes(group, nproc, env),
-            "shm": shm, "locked": locked, "processes": own_processes()}
+            "shm": shm, "locked": locked, "processes": session_processes(sid)}
 
 
 def leftover_warnings(before, after):
@@ -116,9 +127,8 @@ def leftover_warnings(before, after):
     for key, what in (("shm", "/dev/shm"), ("locked", "locked memory")):
         if None not in (before[key], after[key]) and after[key] - before[key] > LEFT_MAX_BYTES:
             out.append(f"{(after[key] - before[key]) / GIB:.2f} GiB more {what} in use after the run than before it")
-    left = {p: n for p, n in after["processes"].items() if p not in before["processes"]}
-    if left:
-        out.append("processes left by the run: " + ", ".join(f"{n} ({p})" for p, n in sorted(left.items())))
+    if after["processes"]:
+        out.append("processes left by the run: " + ", ".join(f"{n} ({p})" for p, n in sorted(after["processes"].items())))
     return out
 
 
@@ -132,11 +142,11 @@ def machine_warnings(before, after):
     return out + leftover_warnings(before, after)
 
 
-def settled(group, nproc, before, wait_s=None, env=None):
+def settled(group, nproc, before, wait_s=None, env=None, sid=None):
     """The machine's state after a run, given up to wait_s (LEFT_WAIT_S) for GPU memory and processes to go."""
     end = time.monotonic() + (LEFT_WAIT_S if wait_s is None else wait_s)
     while True:
-        after = machine_state(group, nproc, env)
+        after = machine_state(group, nproc, env, sid)
         if not leftover_warnings(before, after) or time.monotonic() > end:
             return after
         time.sleep(1)
@@ -342,13 +352,16 @@ def select_tests(a, remote, size_gib=0.0):
     return names
 
 
-def launch(cmd, env, timeout):
-    """(stdout, stderr, None or why it was killed). The whole process group goes on a timeout.
+def launch(cmd, env, timeout, started=None):
+    """(stdout, stderr, None or why it was killed). The whole process group goes on a timeout. started,
+    when given, is called with the process's pid, which is also its session id.
 
     The output goes to files, not pipes: a process the measured one leaves behind would hold a pipe open
     and stall the benchmark, and where signals are restricted it cannot be killed either."""
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
         p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, start_new_session=True)
+        if started:
+            started(p.pid)
 
         def kill():
             try:
@@ -408,12 +421,18 @@ def run_once(a, test, files, remote, env, tag, profile=None):
         args += ["--ref-dir", a.ref_dir]
     if a.vllm_args and is_vllm(test):
         args += ["--vllm-args", json.dumps(a.vllm_args)]
+    strict = getattr(a, "strict", False)
+    if strict:
+        args.append("--strict")
     cmd = [sys.executable]
     if is_dist(test):
         cmd += ["-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.nproc}"]
-    before = machine_state(group_of(test), a.nproc, env)
-    out, err, killed = launch(cmd + args, env, TIMEOUT_S)
-    warnings += machine_warnings(before, settled(group_of(test), a.nproc, before, env=env))
+    before = machine_state(group_of(test), a.nproc, env) if strict else None
+    sid = []
+    out, err, killed = launch(cmd + args, env, TIMEOUT_S, started=sid.append)
+    if strict:
+        after = settled(group_of(test), a.nproc, before, env=env, sid=sid[0] if sid else None)
+        warnings += machine_warnings(before, after)
     if download_s is not None:
         clear(a.scratch_dir)
         remove(extras)
@@ -445,12 +464,13 @@ def run_once(a, test, files, remote, env, tag, profile=None):
     read = ranks[0].get("disk_read_gib")
     if read is not None:
         r["disk_read_gib"] = read
-        if not remote and download_s is None and read < DISK_READ_MIN * ranks[0]["gib"]:
+    if strict:
+        if read is not None and not remote and download_s is None and read < DISK_READ_MIN * ranks[0]["gib"]:
             warnings.append(f"only {read} GiB of the {ranks[0]['gib']} GiB model was read from disk: "
                             "the rest came from memory, not from the disk")
-    warnings += after_the_clock(ranks) + local_builds(ranks[0].get("versions", {}))
+        warnings += after_the_clock(ranks) + local_builds(ranks[0].get("versions", {}))
     errors = [e for x in ranks for e in x["errors"]]
-    if getattr(a, "strict", False):
+    if strict:
         errors += [f"--strict: {w}" for w in warnings]
     if errors:
         r["errors"] = errors
@@ -471,10 +491,12 @@ def local_builds(versions, measured="runai-model-streamer"):
 
 
 def after_the_clock(ranks):
-    """Warnings for work a loader still did after the clock stopped: disk reads in the QUIET_S after it, or
-    threads it started that kept using CPU until the tensors were validated."""
+    """Warnings for work a loader still did after the clock stopped: reads from storage by the measured
+    processes, over every rank, in the QUIET_S after it, or threads it started that kept using CPU until the
+    tensors were validated."""
     out = []
-    quiet = ranks[0].get("quiet_read_gib")
+    reads = [x["quiet_read_gib"] for x in ranks if x.get("quiet_read_gib") is not None]
+    quiet = round(sum(reads), 3) if reads else None
     if quiet is not None and quiet > max(1 / 16, QUIET_READ_MAX * ranks[0]["gib"]):
         out.append(f"{quiet} GiB read from disk in the {QUIET_S:g} s after the clock stopped")
     for x in ranks:
@@ -518,9 +540,10 @@ def vllm_record(a, test, raw, out, err, warnings, download_s=None, cache_checked
                     out + err)[-ranks:]
     if kv:
         r["kv_cache_gib"] = round(min(float(a or b) for a, b in kv), 2)
-    warnings += local_builds(raw.get("versions", {}))
-    if getattr(a, "strict", False) and warnings:
-        r["errors"] = [f"--strict: {w}" for w in warnings]
+    if getattr(a, "strict", False):
+        warnings += local_builds(raw.get("versions", {}))
+        if warnings:
+            r["errors"] = [f"--strict: {w}" for w in warnings]
     if warnings:
         r["warnings"] = warnings
     facts = {"gib": raw["gib"], "tensors": raw["tensors"], "pkg": raw["pkg"], "versions": raw.get("versions", {}),

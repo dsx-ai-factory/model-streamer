@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 import zlib
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
@@ -85,11 +86,45 @@ class CheatTest(unittest.TestCase):
                 t.copy_(src)
         filler = threading.Thread(target=fill)
         filler.start()
-        read, left, cpu0 = self.worker.quiet(before, None, 0.05)
+        read, left, mark = self.worker.quiet(before, 0.05, read=lambda: None)
         window_over.set()
         filler.join()  # done before validation: the bytes are right by then
         self.assertEqual(self.errors(loaded), [])
-        self.assertEqual(len(self.worker.busy(left, cpu0)), 1)  # but the thread that did it is seen
+        self.assertEqual(len(self.worker.busy(left, mark)), 1)  # but the thread that did it is seen
+
+    def test_an_honest_load_whose_helper_thread_ends_idle_after_the_clock_passes(self):
+        before = set(os.listdir("/proc/self/task"))
+        group_destroyed = threading.Event()
+        watchdog = threading.Thread(target=group_destroyed.wait)  # a communicator's watchdog, ending at teardown
+        watchdog.start()
+        loaded = self.honest()
+        read, left, mark = self.worker.quiet(before, 0.05, read=lambda: 0)
+        group_destroyed.set()
+        watchdog.join()
+        self.assertEqual((read, len(left)), (0, 1))
+        self.assertEqual(self.errors(loaded), [])
+        self.assertEqual(self.worker.busy(left, mark), [])
+
+    def test_reading_the_model_after_the_clock_is_caught(self):
+        from benchmark import runner
+        before = set(os.listdir("/proc/self/task"))
+        read_bytes = [0]
+        loaded = [(n, torch.empty_like(t)) for n, t in self.tensors.items()]
+
+        def late_reader():  # this process's own reads from storage, as /proc/self/io counts them
+            for (_, t), src in zip(loaded, self.tensors.values()):
+                t.copy_(src)
+                read_bytes[0] += 64 << 20
+        reader = threading.Thread(target=late_reader)
+
+        def read_while_quiet(_wait_s):
+            reader.start()
+            reader.join()
+        with mock.patch.object(self.worker.time, "sleep", side_effect=read_while_quiet):
+            read, _, _ = self.worker.quiet(before, 1.0, read=lambda: read_bytes[0])
+        self.assertEqual(self.errors(loaded), [])  # the bytes are right by validation
+        self.assertEqual(runner.after_the_clock([{"gib": 0.01, "quiet_read_gib": round(read / (1 << 30), 3)}]),
+                         ["4.0 GiB read from disk in the 1 s after the clock stopped"])
 
     def test_right_bytes_only_for_the_rank_that_validates_them_is_caught(self):
         def owner_only(rank):

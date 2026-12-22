@@ -70,7 +70,8 @@ def main():
     ap.add_argument("--validate", default=str(VALIDATE), metavar="N|all",
                     help=f"tensors compared byte for byte with safetensors per run, or all (default: {VALIDATE})")
     ap.add_argument("--strict", action="store_true",
-                    help="a run with a warning fails: wrong-looking runs give a nonzero exit, not a footnote")
+                    help="also check the machine and the load's integrity around each run (see the README), "
+                         "and fail a run with any warning: wrong-looking runs give a nonzero exit, not a footnote")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--out", default="bench_results.json")
     ap.add_argument("--log-dir", help="keep each run's stdout/stderr here")

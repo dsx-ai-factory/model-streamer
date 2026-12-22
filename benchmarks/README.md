@@ -72,7 +72,7 @@ python3 benchmarks/bench.py /mnt/models/Qwen3-8B --tests streamer_cuda \
 | `--profile FILE` | `machine_profile.json` | Machine profile made by `calibrate.py` |
 | `--no-calibrate` | off | Never calibrate; the ceiling columns are then empty |
 | `--validate N\|all` | 20 | Tensors compared byte for byte per run, or `all` of them |
-| `--strict` | off | A run with a warning (GPUs busy, the model not read from disk, work after the clock, a machine left unclean, a local build) fails, and bench.py exits nonzero |
+| `--strict` | off | Also run the integrity checks below, and fail a run with any warning; bench.py then exits nonzero |
 | `--repeats N` | 3 | Runs per test |
 | `--out FILE` | `bench_results.json` | Results file; the Markdown report gets the same name with `.md` |
 | `--log-dir DIR` | none | Keep each run's output |
@@ -83,6 +83,29 @@ again), so drift in the machine or the storage affects all of them alike.
 When another process already holds memory on a GPU the tests load to, the
 benchmark warns before it starts and records it in the results, because the
 numbers are then not those of an idle machine.
+
+Every run validates `--validate` tensors byte for byte, and checks that
+every tensor reached the destination device. With `--strict`, each run also
+gets these checks, which a default run skips so that it adds no waits or
+warnings:
+
+- Before the run, the GPUs it loads to must be idle: no memory in use and no
+  processes on them.
+- After the run, it must leave nothing behind: no processes in its session,
+  no GPU memory or GPU processes, and no growth in `/dev/shm` or locked
+  memory. The benchmark gives the machine up to 15 s to get back to that
+  state. A clean run moves on at once.
+- A cold load from local disk must read at least 98% of the model from the
+  disk (the device's `/sys/dev/block` counters).
+- For 1 s after the clock stops, the measured process must stay quiet: it
+  reads nothing from storage (its own `read_bytes` in `/proc/self/io`,
+  so other processes' I/O does not count), and the threads the load started
+  do no more work up to the end of validation. A thread that ends idle, as a
+  communicator's watchdog does, is not counted.
+- No package other than the streamer under test may be a local build.
+
+A failed check is a warning, and with `--strict` every warning fails its
+run.
 
 ## Tests
 
