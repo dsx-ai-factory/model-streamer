@@ -248,6 +248,10 @@ TEST(CpuListTest, Rejects_Empty_And_Malformed_Lists)
     EXPECT_FALSE(parse_cpu_list("a-b", cpus));
     EXPECT_FALSE(parse_cpu_list("5-2", cpus));
     EXPECT_FALSE(parse_cpu_list("1;2", cpus));
+    EXPECT_FALSE(parse_cpu_list("1,", cpus));
+    EXPECT_FALSE(parse_cpu_list("1,\n", cpus));
+    EXPECT_FALSE(parse_cpu_list("1 garbage", cpus));
+    EXPECT_FALSE(parse_cpu_list("1\n2", cpus));
 }
 
 TEST_F(CudaDeviceTest, Allocate_Mode_Asks_The_Driver_For_Pinned_Memory)

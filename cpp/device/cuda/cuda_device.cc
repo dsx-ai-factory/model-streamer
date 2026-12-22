@@ -75,15 +75,17 @@ bool parse_cpu_list(const std::string & text, cpu_set_t & cpus)
         if (pos < text.size() && text[pos] == ',')
         {
             ++pos;
+            if (pos == text.size())
+            {
+                return false;
+            }
+            continue;
         }
-        else if (pos < text.size() && !std::isspace(static_cast<unsigned char>(text[pos])))
+        while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos])))
         {
-            return false;
+            ++pos;
         }
-        else
-        {
-            break;
-        }
+        return pos == text.size() && any;
     }
     return any;
 }
