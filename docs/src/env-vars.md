@@ -193,9 +193,11 @@ issuing them inline on the streamer's one I/O thread per mount. When on:
   speeds up loads into newly allocated host memory.
 - **NFS**: direct reads go to io-wq too. An inline direct read on NFS pins its destination and builds
   one request per page before any RPC goes out, so a deep window is read one request at a time. Each
-  file is also read through several descriptors (see `RUNAI_STREAMER_FS_DIRECT_FDS`), so the io-wq
-  workers do not all contend on one. This applies to `io_uring_buffered` reads on NFS as well, which
-  always go to io-wq.
+  file opened for direct reads is also read through several descriptors (see
+  `RUNAI_STREAMER_FS_DIRECT_FDS`), so the io-wq workers do not all contend on one.
+
+Buffered reads (`io_uring_buffered`, or a file that cannot be read directly) always go to io-wq,
+whatever this is set to, and each file is read through one descriptor.
 
 Set to `0` to issue every direct read inline and read each NFS file through one descriptor, as before.
 `libaio_direct` is not affected.
@@ -214,14 +216,18 @@ How many descriptors each file on NFS is opened with for direct reads, used in t
 `io_uring` strategies while `RUNAI_STREAMER_FS_DIRECT_ASYNC` is on. The Linux NFS client keeps one lock
 context per open file, so io-wq workers reading through one descriptor contend on it: a 141 GB load
 over NFSv4.2/RDMA reached 16.9 GB/s through one descriptor and 20.9 GB/s through eight, at less than
-a fifth of the CPU. Each file then holds this many descriptors in every reader that reads it; lower it
-if the process is short of descriptors. The extra descriptors are optional: they are limited to a
+a fifth of the CPU. Direct reads only: a buffered file is read through one descriptor.
+
+The descriptors are opened per batch, the part of a file one reader is given in one load, so a file
+split into several batches holds this many for each, in every reader that reads it. Lower it if the
+process is short of descriptors. The extra descriptors are optional: they are limited to a
 quarter of the soft `RLIMIT_NOFILE`, shared by the readers of a mount, and a file that cannot have
 them is read through fewer, with a warning once per load.
 
 #### Values accepted
 
-Integer from 1 to 64. A value outside that range is clamped, with a warning.
+Integer from 1 to 64. `0` and values above 64 are clamped, with a warning. A negative value is
+rejected with an error.
 
 #### Default value
 
