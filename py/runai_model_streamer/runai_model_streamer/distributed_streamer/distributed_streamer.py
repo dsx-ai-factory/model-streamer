@@ -1379,10 +1379,14 @@ class _distributedStreamer:
 
         # The reads are already running in the library's threads without the GIL, so building the
         # peers' slot plans here overlaps with the initial storage I/O. The plan is complete before
-        # get_chunks reads it, and the fill is still checked against it. A failure here leaves the
-        # submissions live, like any failure after the streams start, and the file streamer's own
-        # teardown drains them.
-        self.predict_every_rank(file_stream_requests)
+        # get_chunks reads it, and the fill is still checked against it.
+        try:
+            self.predict_every_rank(file_stream_requests)
+        except BaseException:
+            # Only get_chunks drains otherwise, and it never runs on this path: the owed responses
+            # would make the file streamer refuse every later stream_files.
+            self.file_streamer.drain_live_submissions()
+            raise
 
     def predict_every_rank(self, file_stream_requests: List[FileChunks]) -> None:
         """Work out what every rank will send, into self.predicted (None where slots are not sent).

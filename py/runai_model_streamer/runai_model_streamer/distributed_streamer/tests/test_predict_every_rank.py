@@ -93,6 +93,40 @@ class TestPredictEveryRank(unittest.TestCase):
         self.assertIsNotNone(worker.predicted)
         self.assertEqual(len(worker.predicted), 2)
 
+    def test_failed_prediction_drains_submitted_reads(self):
+        requests = [
+            FileChunks.contiguous(0, "a.safetensors", 0, [256, 256]),
+            FileChunks.contiguous(1, "b.safetensors", 0, [256, 256]),
+        ]
+        events = []
+
+        fs = MagicMock()
+        fs.stream_files.side_effect = lambda *args, **kwargs: events.append("submit_reads")
+        fs.drain_live_submissions.side_effect = lambda: events.append("drain")
+        worker = _distributedStreamer(fs)
+        worker.distribution_group = object()
+
+        params = _distributedStreamerParams()
+        params.num_processes_on_node = 2
+        params.my_global_rank = 0
+        params.groups_by_ranks = [[0, 1]]
+        params.max_chunk = 256
+        params.metadata_rows = 5
+        params.min_device_free_memory = 8 << 30
+
+        with patch.object(dist_mod, "resolve_device", return_value=torch.device("cpu")), \
+                patch.object(dist_mod, "device_support", return_value=object()), \
+                patch.object(dist_mod, "agreed_slot_shape", return_value=dist_mod.AgreedRing(1024, 2, 2)), \
+                patch.object(worker, "create_group", return_value=worker.distribution_group), \
+                patch.object(worker, "set_rank", side_effect=lambda: setattr(worker, "rank", 0)), \
+                patch.object(worker, "check_the_group_agreed"), \
+                patch.object(worker, "predict_every_rank", side_effect=MemoryError("predict")), \
+                patch("torch.distributed.get_world_size", return_value=2):
+            with self.assertRaises(MemoryError):
+                worker.stream_files(requests, None, "cpu", params, owned=True)
+
+        self.assertEqual(events, ["submit_reads", "drain"])
+
     def test_empty_share_rank_still_predicts_peers(self):
         # Single chunk across 2 ranks: rank 1 has an empty share and must still compute self.predicted.
         requests = [FileChunks.contiguous(0, "a.safetensors", 0, [256])]
