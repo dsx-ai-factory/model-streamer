@@ -278,7 +278,7 @@ def single(a):
     start_thread_pool()
 
     held, kept, seen, nbytes = [], {}, {}, 0
-    stats = None if is_remote(a.model_dir) else disk_stats(files[0])
+    stats = None if is_remote(a.model_dir) else disk_stats(files)
     ru0, th0 = resource.getrusage(resource.RUSAGE_SELF), thread_cpu()
     threads0 = set(os.listdir("/proc/self/task"))
     read0 = disk_read(stats)
@@ -351,7 +351,7 @@ def distributed(a):
     torch.zeros(1, device="cuda")
     start_thread_pool()
     engine = dist.new_group(backend="nccl")  # stands for the engine's own communicator; never the loader's
-    stats = disk_stats(files[0]) if rank == 0 and not is_remote(a.model_dir) else None
+    stats = disk_stats(files) if rank == 0 and not is_remote(a.model_dir) else None
     dist.barrier(group=engine)
     dist.barrier(group=lineup)
     torch.cuda.synchronize()

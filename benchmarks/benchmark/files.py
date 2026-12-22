@@ -58,21 +58,42 @@ def read_header(path):
     return header
 
 
-def disk_stats(path):
-    """The /sys stat files whose read counters cover the block device that holds path: the device itself,
-    or the member devices of a RAID (md) or device-mapper device that keeps no counters of its own. None
-    where that cannot be told, as for a network filesystem or without /sys."""
+def _device_stats(dev):
+    """The /sys stat files for one st_dev, or None where its block device has no readable counter."""
     try:
-        dev = os.stat(path).st_dev
         base = os.path.realpath(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
         own = [os.path.join(base, "stat")]
         if not os.path.exists(own[0]):
             return None
         slaves = os.path.join(base, "slaves")
         members = [os.path.join(slaves, m, "stat") for m in sorted(os.listdir(slaves))] if os.path.isdir(slaves) else []
-        return members if members and not disk_read(own) else own
+        if members and not disk_read(own):
+            return members if all(os.path.exists(m) for m in members) else None
+        return own
     except (OSError, ValueError):
         return None
+
+
+def disk_stats(paths):
+    """The /sys stat files whose read counters cover every block device holding paths (one path or a
+    sequence of them): each distinct backing device once, or its RAID / device-mapper members when it
+    keeps no counters of its own. None when any file's device cannot be told, as for a network
+    filesystem or without /sys."""
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    if not paths:
+        return None
+    try:
+        devs = list(dict.fromkeys(os.stat(p).st_dev for p in paths))
+    except OSError:
+        return None
+    stats = []
+    for dev in devs:
+        one = _device_stats(dev)
+        if not one:
+            return None
+        stats.extend(one)
+    return list(dict.fromkeys(stats))
 
 
 def disk_read(stats):

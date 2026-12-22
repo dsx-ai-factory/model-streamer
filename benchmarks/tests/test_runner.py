@@ -163,6 +163,28 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual([os.path.relpath(s, sysfs) for s in stats], ["md0/slaves/nvme0n1/stat", "md0/slaves/nvme1n1/stat"])
         self.assertEqual(files.disk_read(stats), 16 * 512)
 
+    def test_disk_stats_deduplicates_devices_and_returns_none_on_partial_coverage(self):
+        from benchmark import files
+        sysfs = os.path.join(self.dir.name, "sys_multi")
+        for dev, sectors in (("nvme0n1", 10), ("nvme1n1", 6)):
+            os.makedirs(os.path.join(sysfs, dev))
+            with open(os.path.join(sysfs, dev, "stat"), "w") as f:
+                f.write(f"1 0 {sectors} 0 0 0 0 0 0 0 0\n")
+        devs = {"a": os.makedev(259, 0), "b": os.makedev(259, 0), "c": os.makedev(259, 1), "nfs": os.makedev(0, 42)}
+        mapping = {"/sys/dev/block/259:0": os.path.join(sysfs, "nvme0n1"),
+                   "/sys/dev/block/259:1": os.path.join(sysfs, "nvme1n1"),
+                   "/sys/dev/block/0:42": os.path.join(sysfs, "missing")}
+        real_stat = os.stat
+        with (mock.patch.object(files.os, "stat",
+                                side_effect=lambda p, *a, **kw: mock.Mock(st_dev=devs[p]) if p in devs else real_stat(p, *a, **kw)),
+              mock.patch.object(files.os.path, "realpath", side_effect=lambda p: mapping[p])):
+            stats = files.disk_stats(["a", "b", "c"])
+            self.assertEqual([os.path.relpath(s, sysfs) for s in stats], ["nvme0n1/stat", "nvme1n1/stat"])
+            self.assertEqual(files.disk_read(stats), 16 * 512)
+            # one shard on an unreadable/network device skips the whole check rather than false-failing --strict
+            self.assertIsNone(files.disk_stats(["a", "c", "nfs"]))
+            self.assertIsNone(files.disk_stats([]))
+
     def test_results_layout_and_ceilings(self):
         code, out = self.run_bench(tests="streamer_cpu,streamer_cuda,safetensors_cuda")
         self.assertEqual(code, 0)
