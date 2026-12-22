@@ -703,6 +703,30 @@ class DistributedStreamer:
             )
         return warmup
 
+    def _warmup_device_agreed(self, warmup: _Warmup, device: str) -> bool:
+        """Whether EVERY rank's warm-up was started for the device it now decides for.
+
+        Compared resolved: a bare "cuda" names whichever device is current now, which may differ
+        from the one the warm-up measured. Voted, not read locally: a rank that rebuilt alone would
+        wait in dist.new_group for peers that kept their warm-up group. One MIN over the kept
+        discovery group, as in cached_or_created; every rank with a warm-up joins it."""
+        fits = resolve_device(device) == warmup.resolved_device
+        _caches_for_this_job()
+        discovery = _group_cache.get(("discovery",))
+        if discovery is None:
+            return fits
+        vote = torch.tensor([1 if fits else 0], dtype=torch.int64, device="cpu")
+        try:
+            dist.all_reduce(vote, op=dist.ReduceOp.MIN, group=discovery)
+        except Exception:
+            # The vote may have succeeded on a peer, so the ranks can no longer agree on a rebuild.
+            _lose_distribution()
+            logger.warning(
+                "[RunAI Streamer][Distributed] Warning: could not agree on the warm-up device - "
+                "fallback to non distributed streaming", exc_info=True)
+            return False
+        return bool(vote.item())
+
     def _discard_warmup(self, warmup: Optional[_Warmup]) -> None:
         """Release any group an unused warm-up created, so overwriting it never leaks a communicator."""
         if warmup is not None and warmup.created_group:
@@ -724,10 +748,8 @@ class DistributedStreamer:
 
         # Joined here, so a warm-up never runs past the decision that uses it. Used only for the
         # device and backend it was started for; any other is finished, its group released, and dropped.
-        # Compared resolved: a bare "cuda" names whichever device is current now, which may differ
-        # from the one the warm-up measured.
         warmup = self._take_warmup()
-        if warmup is not None and resolve_device(device) != warmup.resolved_device:
+        if warmup is not None and not self._warmup_device_agreed(warmup, device):
             self._discard_warmup(warmup)
             warmup = None
 

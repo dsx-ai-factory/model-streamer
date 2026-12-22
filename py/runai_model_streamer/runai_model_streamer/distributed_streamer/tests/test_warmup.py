@@ -199,6 +199,109 @@ class TestWarmupLifecycle(unittest.TestCase):
         self.assertIs(streamer.distributed_streamer.distribution_group, groups[1])
         self.assertEqual(streamer.params.min_device_free_memory, 9 << 30)
 
+    @contextmanager
+    def _discovery_vote(self, peer_vote=1, fail=False):
+        discovery = object()
+        sent = []
+
+        def fake_all_reduce(tensor, op=None, group=None):
+            sent.append((int(tensor.item()), op, group))
+            if fail:
+                raise RuntimeError("vote failed")
+            tensor.fill_(min(int(tensor.item()), peer_vote))
+
+        with patch.dict(dist_mod._group_cache, {("discovery",): discovery}), \
+                patch.object(dist_mod, "_caches_for_this_job"), \
+                patch.object(dist, "all_reduce", side_effect=fake_all_reduce):
+            yield discovery, sent
+
+    def test_a_peer_whose_device_changed_makes_every_rank_rebuild(self):
+        streamer = _make_streamer()
+        groups = [object(), object()]
+        calls = []
+
+        def fake_reduce(device, group_params=None):
+            grp = groups[len(calls)]
+            calls.append(device)
+            streamer.distributed_streamer.distribution_group = grp
+            streamer.distributed_streamer.group_is_cached = False
+            return (len(calls) + 7) << 30
+
+        with _device_dist_env("cuda:nccl", device_type="cuda"), \
+                self._discovery_vote(peer_vote=0) as (discovery, sent), \
+                patch.object(streamer, "get_min_device_free_memory", side_effect=fake_reduce), \
+                patch.object(dist, "destroy_process_group") as destroy:
+            streamer.begin_warmup(True, "cuda:0")
+            streamer.set_is_distributed(True, "cuda:0")
+
+        self.assertEqual(sent, [(1, dist.ReduceOp.MIN, discovery)])
+        destroy.assert_called_once_with(group=groups[0])
+        self.assertEqual(calls, ["cuda:0", "cuda:0"])
+        self.assertIs(streamer.distributed_streamer.distribution_group, groups[1])
+        self.assertEqual(streamer.params.min_device_free_memory, 9 << 30)
+
+    def test_a_rank_whose_device_changed_votes_to_rebuild(self):
+        streamer = _make_streamer()
+
+        def fake_reduce(device, group_params=None):
+            streamer.distributed_streamer.distribution_group = object()
+            streamer.distributed_streamer.group_is_cached = False
+            return 8 << 30
+
+        with _device_dist_env("cuda:nccl", device_type="cuda", current_ordinal=2) as fake_mod, \
+                self._discovery_vote() as (discovery, sent), \
+                patch.object(streamer, "get_min_device_free_memory", side_effect=fake_reduce), \
+                patch.object(dist, "destroy_process_group"):
+            streamer.begin_warmup(True, "cuda")
+            fake_mod.current_device.return_value = 3
+            streamer.set_is_distributed(True, "cuda")
+
+        self.assertEqual(sent, [(0, dist.ReduceOp.MIN, discovery)])
+
+    def test_every_rank_keeping_its_device_reuses_warmup_after_the_vote(self):
+        streamer = _make_streamer()
+
+        def fake_reduce(device, group_params=None):
+            streamer.distributed_streamer.distribution_group = object()
+            streamer.distributed_streamer.group_is_cached = False
+            return 8 << 30
+
+        with _device_dist_env("cuda:nccl", device_type="cuda"), \
+                self._discovery_vote() as (discovery, sent), \
+                patch.object(streamer, "get_min_device_free_memory", side_effect=fake_reduce) as reduce, \
+                patch.object(dist, "destroy_process_group") as destroy:
+            streamer.begin_warmup(True, "cuda:0")
+            streamer.set_is_distributed(True, "cuda:0")
+
+        self.assertEqual(sent, [(1, dist.ReduceOp.MIN, discovery)])
+        destroy.assert_not_called()
+        self.assertEqual(reduce.call_count, 1)
+        self.assertEqual(streamer.params.min_device_free_memory, 8 << 30)
+
+    def test_a_failed_device_vote_falls_back_without_creating_a_group(self):
+        streamer = _make_streamer()
+        grp = object()
+        lost = [False]
+
+        def fake_reduce(device, group_params=None):
+            streamer.distributed_streamer.distribution_group = grp
+            streamer.distributed_streamer.group_is_cached = False
+            return 8 << 30
+
+        with _device_dist_env("cuda:nccl", device_type="cuda"), \
+                self._discovery_vote(fail=True), \
+                patch.object(dist_mod, "_distribution_is_lost", side_effect=lambda: lost[0]), \
+                patch.object(dist_mod, "_lose_distribution", side_effect=lambda: lost.__setitem__(0, True)), \
+                patch.object(streamer, "get_min_device_free_memory", side_effect=fake_reduce) as reduce, \
+                patch.object(dist, "destroy_process_group") as destroy:
+            streamer.begin_warmup(True, "cuda:0")
+            streamer.set_is_distributed(True, "cuda:0")
+
+        self.assertTrue(lost[0])
+        self.assertFalse(streamer.is_distributed)
+        self.assertEqual(reduce.call_count, 1)
+        destroy.assert_called_once_with(group=grp)
+
     def test_bare_and_explicit_spellings_of_one_device_reuse_warmup(self):
         for started, decided in [("cuda", "cuda:2"), ("cuda:2", "cuda")]:
             with self.subTest(started=started, decided=decided):
