@@ -339,6 +339,15 @@ class SafetensorsStreamer:
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
         self.start_time = timer()
 
+        # The distribution group and the free-memory reduction need no header: when headers are read
+        # locally, they start in the first header read once the ranks are discovered and run while the
+        # headers are read. Sharded object-storage header reads finish their discovery-group exchange
+        # and barrier first before entering device collectives.
+        if is_distributed:
+            request_warmup = getattr(self.file_streamer, "request_warmup", None)
+            if request_warmup is not None:
+                request_warmup(is_distributed, device)
+
         safetensors_metadatas = safetensors_pytorch.prepare_request(
             self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
             memory_limit=memory_limit, device=device,

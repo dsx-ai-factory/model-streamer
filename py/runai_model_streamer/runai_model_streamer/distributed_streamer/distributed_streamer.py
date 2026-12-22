@@ -12,6 +12,7 @@ import torch.distributed as dist
 import os
 from datetime import timedelta
 import socket
+import threading
 
 from runai_model_streamer.file_streamer import (
     FileStreamer,
@@ -457,13 +458,43 @@ def _distribution_backend(device: str, mode: str) -> _BackendSelection:
     return _BackendSelection(backend)
 
 
+class _GroupParams(NamedTuple):
+    my_global_rank: int
+    groups_by_ranks: List[List[int]]
+    broadcast_timeout: timedelta
+    distribution_backend: Optional[str]
+
+
+class _Warmup:
+    """The free-memory reduction of one load, running on a thread while the safetensors headers are read.
+
+    It holds what set_is_distributed would have computed itself: the device (with its ordinal
+    resolved) and backend it was started for, so a later call for something else never takes it, and
+    the figure or the exception the reduction ended with."""
+
+    def __init__(self, device: str, resolved_device: torch.device, backend: str, prior_group: Any) -> None:
+        self.device = device
+        self.resolved_device = resolved_device
+        self.backend = backend
+        self.prior_group = prior_group
+        self.created_group = False
+        self.thread: Optional[threading.Thread] = None
+        self.free_memory: Optional[int] = None
+        self.error: Optional[BaseException] = None
+
+
 class DistributedStreamer:
+    _warmup: Optional[_Warmup] = None
+    _warmup_request: Optional[Tuple[bool, str]] = None
+
     def __init__(self) -> None:
         self.file_streamer = FileStreamer()
         self.params = _distributedStreamerParams()
         self.distributed_streamer = _distributedStreamer(self.file_streamer)
         self.is_distributed = False
         self._ring_info: Optional[Tuple[int, int, int, str]] = None
+        self._warmup: Optional[_Warmup] = None
+        self._warmup_request: Optional[Tuple[bool, str]] = None
 
     def __enter__(self) -> DistributedStreamer:
         self.file_streamer.__enter__()
@@ -471,11 +502,16 @@ class DistributedStreamer:
         return self
 
     def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
+        # A warm-up nobody took must not outlive the load: join it and release any group it created
+        # before tearing down the streamer.
+        self._warmup_request = None
         try:
-            self.distributed_streamer.__exit__(exc_type, exc_value, traceback)
+            self._discard_warmup(self._take_warmup())
         finally:
-            # Ensure the second __exit__ is always called
-            self.file_streamer.__exit__(exc_type, exc_value, traceback)
+            try:
+                self.distributed_streamer.__exit__(exc_type, exc_value, traceback)
+            finally:
+                self.file_streamer.__exit__(exc_type, exc_value, traceback)
         return
     
     def get_group_size(self) -> int:
@@ -497,7 +533,7 @@ class DistributedStreamer:
             )
         return free
 
-    def get_min_device_free_memory(self, device: str) -> int:
+    def get_min_device_free_memory(self, device: str, group_params: Optional[Any] = None) -> int:
         """The smallest free memory among the ranks of the distribution group: every rank under
         RUNAI_STREAMER_DIST_GLOBAL, otherwise the ranks on this node.
 
@@ -505,7 +541,9 @@ class DistributedStreamer:
         back while another distributes: creating a group is the only collective that needs every rank
         of the job, and everything after it runs inside the group. Every rank must call this, whatever
         its own free memory is."""
-        group = self.distributed_streamer.create_group(self.params)
+        group = self.distributed_streamer.create_group(
+            self.params if group_params is None else group_params
+        )
 
         # A RANK THAT CANNOT MEASURE STILL REDUCES, with -1. Raising here instead would leave its
         # peers in the all_reduce below until the group timeout, and they would wait for a reading
@@ -544,6 +582,132 @@ class DistributedStreamer:
             )
         return smallest
 
+    def _decide_distribution(
+        self,
+        is_distributed: bool,
+        device: str,
+        log: bool = True,
+        check_lost: bool = True,
+    ) -> Tuple[bool, Optional[str]]:
+        """Whether this load distributes over the process group, and the backend that serves device.
+
+        Pure of collectives, so begin_warmup can ask it before any group exists. log=False for that
+        ask, so a fallback is said once. check_lost=False when a warm-up already ran the group
+        creation: a loss it recorded is handled where its error is raised, as it is without one."""
+        note = logger.info if log else (lambda *args, **kwargs: None)
+        warn = logger.warning if log else (lambda *args, **kwargs: None)
+
+        if not is_distributed:
+            return False, None
+
+        enable_dist = os.environ.get("RUNAI_STREAMER_DIST", "auto")
+        if enable_dist == "0":
+            distributed = False
+        elif enable_dist in ("1", "auto"):
+            distributed = True
+        else:
+            raise ValueError(f"Invalid value for RUNAI_STREAMER_DIST: {enable_dist}")
+
+        # check if torch distributed is initialized and there are more than one process
+        if distributed:
+            distributed = dist.is_initialized()
+            if not distributed:
+                note("[RunAI Streamer][Distributed] Torch distributed is not initialized - fallback to non distributed streaming")
+            distributed = distributed and self.get_group_size() > 1
+
+        # A discovery-machinery collective failed earlier in this job, and group recovery cannot be
+        # re-synchronized across the ranks (see _lose_distribution) - so this load, and every later
+        # one in the job, streams plainly. EVERY RANK CONVERGES HERE: a rank that did not observe
+        # the failure times out once against the missing peer and loses distribution too.
+        if distributed and check_lost and _distribution_is_lost():
+            warn(
+                "[RunAI Streamer][Distributed] Warning: a distributed streaming collective failed "
+                "earlier in this job and the ranks can no longer agree on group creation - "
+                "fallback to non distributed streaming until the process group is reinitialized"
+            )
+            distributed = False
+
+        backend_name = None
+        if distributed:
+            selection = _distribution_backend(device=device, mode=enable_dist)
+            backend_name = selection.backend
+            if backend_name is None:
+                if selection.reason is not None:
+                    note("[RunAI Streamer][Distributed] %s", selection.reason)
+                distributed = False
+
+        return distributed, backend_name
+
+    def begin_warmup(self, is_distributed: bool, device: str) -> None:
+        """Start the group creation and the free-memory reduction on a thread, so they overlap the
+        reads that come before set_is_distributed.
+
+        The first collective on a device group initializes its communicator independently of the
+        files, and the reduction measures the group's free memory before any model data is placed
+        on the device. Called right after rank discovery, on every rank under the same conditions,
+        so the collectives keep their order: discovery's gloo group is complete, and nothing else
+        creates a group until set_is_distributed joins the thread.
+
+        Does nothing unless set_is_distributed would take the reduction for this device. Its result
+        belongs to THIS load: set_is_distributed takes it and clears it."""
+        self._discard_warmup(self._take_warmup())
+        device = host_or_device(device)
+        distributed, backend_name = self._decide_distribution(is_distributed, device, log=False)
+        if not (distributed and backend_name in ("nccl", "xccl")
+                and torch.device(device).type in ("cuda", "xpu")
+                and can_measure_device_memory(device)):
+            return
+
+        # Snapshot what create_group reads so subsequent header reads mutating self.params do not
+        # race with the warmup thread.
+        group_params = _GroupParams(
+            my_global_rank=self.params.my_global_rank,
+            groups_by_ranks=[list(ranks) for ranks in self.params.groups_by_ranks],
+            broadcast_timeout=self.params.broadcast_timeout,
+            distribution_backend=backend_name,
+        )
+        # Resolved on the calling thread: a bare "cuda" or "xpu" means its current device, and the
+        # warm-up thread would default to 0.
+        target = resolve_device(device)
+        device_module = getattr(torch, target.type, None)
+        warmup = _Warmup(device, target, backend_name, self.distributed_streamer.distribution_group)
+
+        def run() -> None:
+            try:
+                if device_module is not None and hasattr(device_module, "set_device"):
+                    device_module.set_device(target)
+                warmup.free_memory = self.get_min_device_free_memory(device, group_params=group_params)
+            except BaseException as error:
+                warmup.error = error
+
+        warmup.thread = threading.Thread(target=run, name="runai-streamer-warmup", daemon=True)
+        self._warmup = warmup
+        warmup.thread.start()
+
+    def request_warmup(self, is_distributed: bool, device: str) -> None:
+        """Ask for begin_warmup to run once the next stream_files has discovered the local ranks.
+
+        Called by a load that reads its safetensors headers first: those reads discover the ranks,
+        and the group cannot be created before that. Consumed by that stream_files, whatever it
+        does, so the request never reaches a later load."""
+        self._warmup_request = (is_distributed, host_or_device(device)) if is_distributed else None
+
+    def _take_warmup(self) -> Optional[_Warmup]:
+        """Join the warm-up, if there is one, and forget it."""
+        warmup, self._warmup = self._warmup, None
+        if warmup is not None:
+            warmup.thread.join()
+            current_group = self.distributed_streamer.distribution_group
+            warmup.created_group = (
+                current_group is not None and current_group is not warmup.prior_group
+            )
+        return warmup
+
+    def _discard_warmup(self, warmup: Optional[_Warmup]) -> None:
+        """Release any group an unused warm-up created, so overwriting it never leaks a communicator."""
+        if warmup is not None and warmup.created_group:
+            self.distributed_streamer.release_group(poisoned=warmup.error is not None)
+
     def set_is_distributed(self, is_distributed: bool, device: str) -> None:
         # check if distributed streaming should be used
 
@@ -553,46 +717,30 @@ class DistributedStreamer:
         self.params.min_device_free_memory = None
 
         if not is_distributed:
+            # The reads that come before the model (the safetensors headers) ask for no distribution
+            # and must not wait for a warm-up started for the model's own.
             self.is_distributed = False
             return
 
-        enable_dist = os.environ.get("RUNAI_STREAMER_DIST", "auto")
-        if enable_dist == "0":
-            self.is_distributed = False
-        elif enable_dist == "1":
-            self.is_distributed = True
-        elif enable_dist == "auto":
-            self.is_distributed = True
-        else:
-            raise ValueError(f"Invalid value for RUNAI_STREAMER_DIST: {enable_dist}")
+        # Joined here, so a warm-up never runs past the decision that uses it. Used only for the
+        # device and backend it was started for; any other is finished, its group released, and dropped.
+        # Compared resolved: a bare "cuda" names whichever device is current now, which may differ
+        # from the one the warm-up measured.
+        warmup = self._take_warmup()
+        if warmup is not None and resolve_device(device) != warmup.resolved_device:
+            self._discard_warmup(warmup)
+            warmup = None
 
-        # check if torch distributed is initialized and there are more than one process
-        if self.is_distributed:
-            self.is_distributed = dist.is_initialized()
-            if not self.is_distributed:
-                logger.info("[RunAI Streamer][Distributed] Torch distributed is not initialized - fallback to non distributed streaming")
-            self.is_distributed = self.is_distributed and self.get_group_size() > 1
-
-        # A discovery-machinery collective failed earlier in this job, and group recovery cannot be
-        # re-synchronized across the ranks (see _lose_distribution) - so this load, and every later
-        # one in the job, streams plainly. EVERY RANK CONVERGES HERE: a rank that did not observe
-        # the failure times out once against the missing peer and loses distribution too.
-        if self.is_distributed and _distribution_is_lost():
-            logger.warning(
-                "[RunAI Streamer][Distributed] Warning: a distributed streaming collective failed "
-                "earlier in this job and the ranks can no longer agree on group creation - "
-                "fallback to non distributed streaming until the process group is reinitialized"
-            )
-            self.is_distributed = False
-
-        backend_name = None
-        if self.is_distributed:
-            selection = _distribution_backend(device=device, mode=enable_dist)
-            backend_name = selection.backend
-            if backend_name is None:
-                if selection.reason is not None:
-                    logger.info("[RunAI Streamer][Distributed] %s", selection.reason)
-                self.is_distributed = False
+        self.is_distributed, backend_name = self._decide_distribution(
+            is_distributed, device, check_lost=warmup is None)
+        if warmup is not None and (not self.is_distributed or backend_name != warmup.backend):
+            self._discard_warmup(warmup)
+            warmup = None
+            if self.is_distributed and _distribution_is_lost():
+                self.is_distributed, backend_name = self._decide_distribution(
+                    is_distributed, device, check_lost=True)
+        if not self.is_distributed:
+            return
 
         # The backend the distribution group will be created with - ALWAYS NAMED, never the default
         # group's backend map (see the _group_cache comment for what an unnamed backend smuggles
@@ -612,7 +760,14 @@ class DistributedStreamer:
         # the JOB - there is nothing here for the ranks to agree at runtime.
         if self.is_distributed and can_measure_device_memory(device) and backend_name in ("nccl", "xccl"):
             try:
-                free_memory = self.get_min_device_free_memory(device)
+                if warmup is not None:
+                    # What the thread computed while the headers were read: the same call, with the
+                    # same outcome, which is raised here exactly as it would have been.
+                    if warmup.error is not None:
+                        raise warmup.error
+                    free_memory = warmup.free_memory
+                else:
+                    free_memory = self.get_min_device_free_memory(device)
             except Exception:
                 # ONLY a recorded loss of distribution falls back here - the group could not be
                 # created, or the vote could not agree, and the job-wide loss is already where
@@ -687,6 +842,15 @@ class DistributedStreamer:
                 "[RunAI Streamer][Distributed] Warning: local rank discovery failed - "
                 "fallback to non distributed streaming", exc_info=True)
             self.params.set_rank_without_discovery()
+
+        # Right after discovery: its gloo group is complete on this rank, and the thread creates the
+        # next group while this call's read goes on. The ranks see the same request, so they all
+        # start it, in the same order relative to the collectives.
+        request, self._warmup_request = self._warmup_request, None
+        if request is not None and not (discover_ranks or is_distributed):
+            request = None
+        if request is not None:
+            self.begin_warmup(*request)
 
         # check if distributed streaming can be used
         self.set_is_distributed(is_distributed, device)
