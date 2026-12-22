@@ -10,6 +10,10 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer
 from runai_model_streamer.file_streamer.requests_iterator import FileChunks
 from runai_model_streamer.distributed_streamer.distributed_streamer import DistributedStreamer
+from runai_model_streamer.log_level.log_level import (
+    RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME as _LOG_LEVEL_ENV_VAR_NAME,
+    get_log_level as _get_log_level,
+)
 
 import os
 import sys
@@ -25,10 +29,7 @@ __all__ = [
     "pull_files",
 ]
 
-logger_level = os.environ.get("RUNAI_STREAMER_LOG_LEVEL", "INFO").upper()
-
 _logger = logging.getLogger(__name__)
-_logger.setLevel(logger_level)
 
 # Honor RUNAI_STREAMER_LOG_TO_STDERR for the Python logs too - the C++ core already routes its own logs to
 # stderr on this flag. Without a handler here, the runai_model_streamer logger has none, so under hosts like
@@ -44,3 +45,9 @@ if os.environ.get("RUNAI_STREAMER_LOG_TO_STDERR") == "1" and not any(
     _handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
     _logger.addHandler(_handler)
     _logger.propagate = False
+
+# After the handler is attached, so that RUNAI_STREAMER_LOG_TO_STDERR=1 shows the error for an unknown level.
+_log_level_value = os.environ.get(_LOG_LEVEL_ENV_VAR_NAME)
+_logger.setLevel(_get_log_level(_log_level_value, setting=_LOG_LEVEL_ENV_VAR_NAME))
+# Public since 0.15.1: keep its values, even where they differ from _logger.level, for compatibility.
+logger_level = (_log_level_value or logging.getLevelName(_logger.level)).upper()
