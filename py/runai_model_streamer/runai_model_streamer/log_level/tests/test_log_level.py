@@ -43,7 +43,7 @@ class TestGetLogLevel(unittest.TestCase):
 
     def test_an_unknown_value_names_the_setting_it_came_from(self):
         with self.assertLogs(log_level.logger, logging.ERROR) as logs:
-            get_log_level("verbose", name="SOME_LOG_LEVEL")
+            get_log_level("verbose", setting="SOME_LOG_LEVEL")
         self.assertEqual(logs.output, [f"ERROR:{log_level.logger.name}:Unknown SOME_LOG_LEVEL 'verbose', using INFO"])
 
 

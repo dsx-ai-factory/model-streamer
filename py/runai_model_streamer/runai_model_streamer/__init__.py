@@ -48,6 +48,6 @@ if os.environ.get("RUNAI_STREAMER_LOG_TO_STDERR") == "1" and not any(
 
 # After the handler is attached, so that RUNAI_STREAMER_LOG_TO_STDERR=1 shows the error for an unknown level.
 _log_level_value = os.environ.get(_LOG_LEVEL_ENV_VAR_NAME)
-_logger.setLevel(_get_log_level(_log_level_value, name=_LOG_LEVEL_ENV_VAR_NAME))
-# Public interface: the value as set, upper-cased, or the level's name when unset or empty.
+_logger.setLevel(_get_log_level(_log_level_value, setting=_LOG_LEVEL_ENV_VAR_NAME))
+# Public since 0.15.1: keep its values, even where they differ from _logger.level, for compatibility.
 logger_level = (_log_level_value or logging.getLevelName(_logger.level)).upper()

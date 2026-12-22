@@ -26,11 +26,13 @@ PYTHON_LEVELS: Final[Dict[str, int]] = {
 }
 
 
-def get_log_level(log_level: Optional[str], default: int = logging.INFO, name: str = "log level") -> int:
-    """The level for log_level, a level name in any case; default if unset, empty or unknown (unknown logs an error naming name)."""
-    if not log_level:
+def get_log_level(level_name: Optional[str], default: int = logging.INFO, setting: str = "log level") -> int:
+    """Return the logging level for level_name, in any case; default when it is unset, empty or unknown.
+
+    An unknown level_name logs an error that names setting and the value."""
+    if not level_name:
         return default
-    if (level := PYTHON_LEVELS.get(log_level.upper())) is None:
-        logger.error("Unknown %s %r, using %s", name, log_level, logging.getLevelName(default))
+    if (level := PYTHON_LEVELS.get(level_name.upper())) is None:
+        logger.error("Unknown %s %r, using %s", setting, level_name, logging.getLevelName(default))
         return default
     return level
