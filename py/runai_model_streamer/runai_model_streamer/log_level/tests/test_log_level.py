@@ -32,6 +32,10 @@ class TestGetLogLevel(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(get_log_level(value), expected)
 
+    def test_notset_leaves_the_level_to_the_parent_logger(self):
+        """Logger.setLevel accepts NOTSET, so it stays a valid value."""
+        self.assertEqual(get_log_level("notset"), logging.NOTSET)
+
     def test_spam_is_debug(self):
         self.assertEqual(get_log_level(SPAM.lower()), logging.DEBUG)
 
