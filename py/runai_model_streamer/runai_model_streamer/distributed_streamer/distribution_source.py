@@ -127,6 +127,10 @@ class DistributionSource(Protocol):
         The caller must not touch `filled` afterwards."""
         ...
 
+    def close(self) -> None:
+        """End the stream early, waiting out the reads in flight. No slot may be used afterwards."""
+        ...
+
 
 class EmptyDistributionSource:
     """A source with nothing to send.
@@ -143,3 +147,6 @@ class EmptyDistributionSource:
 
     def release(self, filled: Filled, done: Any = None) -> None:
         raise RuntimeError("release() on a source that never handed a slot out")
+
+    def close(self) -> None:
+        pass

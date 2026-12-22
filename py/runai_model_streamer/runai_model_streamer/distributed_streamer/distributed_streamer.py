@@ -6,12 +6,15 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Any, Dict, List, Iterator, NamedTuple, Optional, Tuple
+from collections import deque
+from typing import Any, Callable, Deque, Dict, List, Iterator, NamedTuple, Optional, Set, Tuple
 import torch
 import torch.distributed as dist
+import copy
 import os
 from datetime import timedelta
 import socket
+import threading
 
 from runai_model_streamer.file_streamer import (
     FileStreamer,
@@ -43,6 +46,7 @@ from runai_model_streamer.file_streamer.requests_iterator import (
 
 from runai_model_streamer.distributed_streamer.distribution_source import (
     EmptyDistributionSource,
+    Filled,
     SlotRange,
 )
 
@@ -134,6 +138,29 @@ def dist_buffer_bytesize(max_chunk: int) -> int:
 def is_global_distribution() -> bool:
     """Whether the ranks distribute across the whole job, rather than within each node."""
     return int(os.environ.get("RUNAI_STREAMER_DIST_GLOBAL", "0")) == 1
+
+
+DEFAULT_OVERLAP_HOLD = 4
+OVERLAP_POLL_SECONDS = 0.005
+
+
+def overlap_copies(min_free_bytes: Optional[int], file_stream_requests: List[FileChunks],
+                   agreed: Optional["AgreedRing"]) -> int:
+    """Extra slots to copy out of the ring before the group is ready, capped by device_ring_budget."""
+    wanted = DEFAULT_OVERLAP_HOLD - 1
+    if wanted <= 0 or min_free_bytes is None or agreed is None or agreed.buffer_size <= 0:
+        return 0
+    budget = device_ring_budget(min_free_bytes, file_stream_requests)
+    room = budget // agreed.buffer_size - agreed.num_buffers - agreed.receive_buffers
+    return max(0, min(wanted, room))
+
+
+class GroupLost(Exception):
+    """Raised when the group is lost after this rank already yielded some of its own tensors."""
+
+    def __init__(self, delivered: Set[Tuple[int, int]]) -> None:
+        super().__init__(f"distribution group lost after {len(delivered)} tensor(s) handed over")
+        self.delivered = delivered
 
 
 def aligned_device_buffer(bytesize: int, device: torch.device) -> torch.Tensor:
@@ -282,11 +309,17 @@ def _lose_distribution() -> None:
     new init_process_group is a new job: the token no longer matches, and streaming distributes
     again."""
     global _topology_cache, _distribution_lost_for_job
+    # Mark lost before popping discovery so concurrent readers never see discovery missing while lost is still False.
+    _distribution_lost_for_job = _cache_job
     discovery = _group_cache.pop(("discovery",), None)
     if discovery is not None:
         _retire(discovery)
     _topology_cache = None
-    _distribution_lost_for_job = _cache_job
+
+
+def _has_discovery_group() -> bool:
+    _caches_for_this_job()
+    return _group_cache.get(("discovery",)) is not None
 
 
 def _retire(entry: Any) -> None:
@@ -297,6 +330,43 @@ def _retire(entry: Any) -> None:
     its sockets until the process ends, and retirement only happens after a failed stream, so the
     cost is bounded by failures."""
     _group_cache.setdefault(("retired",), []).append(entry)
+
+
+_abandoned_builds: List[_GroupBuilder] = []
+
+
+def _reap_abandoned_builds() -> None:
+    """Release finished abandoned builds on the caller thread without blocking on running ones."""
+    still_running: List[_GroupBuilder] = []
+    while _abandoned_builds:
+        build = _abandoned_builds.pop(0)
+        if build.done():
+            build.release_abandoned()
+        else:
+            still_running.append(build)
+    _abandoned_builds.extend(still_running)
+
+
+def _wait_for_abandoned_builds() -> None:
+    """Wait for this job's abandoned builds so every rank creates groups in the same order, and destroy their device groups."""
+    _reap_abandoned_builds()
+    if _distribution_is_lost():
+        return
+    current = _caches_for_this_job()
+    other_jobs: List[_GroupBuilder] = []
+    while _abandoned_builds:
+        build = _abandoned_builds[0]
+        # A dead job's build orders no group creation in this one, and may block until its own timeout.
+        if build.job is not current and not build.done():
+            other_jobs.append(_abandoned_builds.pop(0))
+            continue
+        if not build.done():
+            logger.info("[RunAI Streamer][Distributed] waiting for the group build of an earlier load "
+                        "that failed, so every rank creates its groups in the same order")
+            build.wait()
+        _abandoned_builds.pop(0)
+        build.release_abandoned()
+    _abandoned_builds.extend(other_jobs)
 
 
 def write_metadata_rows(metadata: torch.Tensor, ranges: List[SlotRange]) -> None:
@@ -464,6 +534,7 @@ class DistributedStreamer:
         self.distributed_streamer = _distributedStreamer(self.file_streamer)
         self.is_distributed = False
         self._ring_info: Optional[Tuple[int, int, int, str]] = None
+        self._plain_request: Optional[Tuple[Any, ...]] = None
 
     def __enter__(self) -> DistributedStreamer:
         self.file_streamer.__enter__()
@@ -544,6 +615,44 @@ class DistributedStreamer:
             )
         return smallest
 
+    def agree_free_memory_before_the_group(self, device: str) -> int:
+        """Agree minimum free device memory over the gloo discovery group without waiting for the distribution group."""
+        _caches_for_this_job()
+        discovery = _group_cache.get(("discovery",))
+        if discovery is None:
+            raise RuntimeError("there is no discovery group to agree the free memory over")
+
+        try:
+            mine = self.get_device_free_memory(device)
+        except Exception as error:
+            logger.warning(
+                "[RunAI Streamer][Distributed] Warning: could not read the free memory on %s: %s",
+                device, error)
+            mine = -1
+        # The gloo discovery group cannot carry a device tensor.
+        readings = [torch.zeros(1, dtype=torch.int64, device="cpu")
+                    for _ in range(dist.get_world_size())]
+        try:
+            dist.all_gather(readings, torch.tensor([mine], dtype=torch.int64, device="cpu"),
+                            group=discovery)
+        except BaseException:
+            _lose_distribution()
+            raise
+        smallest = min(int(readings[rank].item()) for rank in self.params.distribution_members())
+
+        if smallest < 0:
+            raise RuntimeError(
+                "a rank of this distribution group could not read the free memory on its device - "
+                "see that rank's log for the cause"
+            )
+        return smallest
+
+    def _distribution_backend(self, device: str) -> Optional[str]:
+        enable_dist = os.environ.get("RUNAI_STREAMER_DIST", "auto")
+        if not dist.is_initialized() or self.get_group_size() <= 1 or _distribution_is_lost():
+            return None
+        return _distribution_backend(device=device, mode=enable_dist).backend
+
     def set_is_distributed(self, is_distributed: bool, device: str) -> None:
         # check if distributed streaming should be used
 
@@ -583,6 +692,8 @@ class DistributedStreamer:
                 "earlier in this job and the ranks can no longer agree on group creation - "
                 "fallback to non distributed streaming until the process group is reinitialized"
             )
+            self.distributed_streamer.abandon_builder()
+            self.distributed_streamer.release_group(poisoned=True)
             self.is_distributed = False
 
         backend_name = None
@@ -612,7 +723,10 @@ class DistributedStreamer:
         # the JOB - there is nothing here for the ranks to agree at runtime.
         if self.is_distributed and can_measure_device_memory(device) and backend_name in ("nccl", "xccl"):
             try:
-                free_memory = self.get_min_device_free_memory(device)
+                inner = self.distributed_streamer
+                free_memory = (self.agree_free_memory_before_the_group(device)
+                               if inner.builder is not None or (inner.holds_group() and _has_discovery_group())
+                               else self.get_min_device_free_memory(device))
             except Exception:
                 # ONLY a recorded loss of distribution falls back here - the group could not be
                 # created, or the vote could not agree, and the job-wide loss is already where
@@ -631,6 +745,7 @@ class DistributedStreamer:
                 logger.warning(
                     "[RunAI Streamer][Distributed] Warning: could not create or agree on the "
                     "distribution group - fallback to non distributed streaming", exc_info=True)
+                self.distributed_streamer.abandon_builder()
                 self.distributed_streamer.release_group(poisoned=True)
                 self.is_distributed = False
                 return
@@ -645,6 +760,26 @@ class DistributedStreamer:
                 # every rank of the JOB, while this decision is taken per node - so a node that
                 # released would ask for a new group alone on the next read, and block there until the
                 # timeout. __exit__ releases it, where every rank does so together.
+
+    def start_group(self, device: str) -> None:
+        """Start building the distribution group on a background thread unless already building or held."""
+        inner = self.distributed_streamer
+        if inner.builder is not None and inner.builder.job is not _caches_for_this_job():
+            inner.abandon_builder()
+        if inner.builder is not None or inner.holds_group():
+            return
+        device = host_or_device(device)
+        try:
+            self.params.set_layout(True)
+            backend = self._distribution_backend(device)
+        except Exception:
+            logger.debug("[RunAI Streamer][Distributed] not building the group ahead", exc_info=True)
+            return
+        if backend is None:
+            return
+        params = copy.copy(self.params)
+        params.distribution_backend = backend
+        inner.builder = _GroupBuilder(params, resolve_device(device))
 
     def stream_files(
             self,
@@ -672,6 +807,8 @@ class DistributedStreamer:
         # Cleared before dispatch, so a call that builds no ring - or raises before it does - reports
         # nothing rather than whatever the previous call left behind.
         self._ring_info = None
+        self._plain_request = None
+        _reap_abandoned_builds()
 
         # A discovery failure must not fail the load. Discovery runs a collective, and its failure
         # - gloo missing, no interface, a peer that never joined - already ended distribution for
@@ -689,23 +826,9 @@ class DistributedStreamer:
             self.params.set_rank_without_discovery()
 
         # check if distributed streaming can be used
+        if is_distributed:
+            self.start_group(device)
         self.set_is_distributed(is_distributed, device)
-
-        # The group is created BEFORE dispatching, so a creation failure can still choose the plain
-        # path. Creation needs every rank of the job; a peer that lost distribution never joins,
-        # this rank times out here - once, before any stream state exists - and falls back for this
-        # load too, instead of failing it. For the device path the group already exists
-        # (get_min_device_free_memory created it) and this returns the held handle.
-        if self.is_distributed:
-            try:
-                self.distributed_streamer.create_group(self.params)
-            except Exception:
-                if not _distribution_is_lost():
-                    raise
-                logger.warning(
-                    "[RunAI Streamer][Distributed] Warning: could not create the distribution "
-                    "group - fallback to non distributed streaming", exc_info=True)
-                self.is_distributed = False
 
         if not self.is_distributed:
             # Passed on as asked. Whether a device destination lets the ring be handed over is the
@@ -716,15 +839,29 @@ class DistributedStreamer:
             )
             built_ring = True
         else:
-            self.distributed_streamer.stream_files(file_stream_requests, credentials, device,
-                                                   self.params, owned=owned,
-                                                   ring_buffers=ring_buffers,
-                                                   memory_limit=memory_limit)
-            # A rank whose share of the partition is empty returns before building anything, leaving the
-            # iterator from the safetensors metadata read in place. Reporting THAT as the model ring is
-            # worse than reporting nothing: `1 x 8 Bytes` against the model's byte total reads exactly
-            # like a ring clamped to a single buffer, which is the failure this report exists to expose.
-            built_ring = self.distributed_streamer.reading_from_storage
+            self._plain_request = (
+                file_stream_requests, credentials, device, owned, ring_buffers,
+                host_memory_limit(memory_limit, self.params.max_chunk),
+            )
+            try:
+                self.distributed_streamer.stream_files(file_stream_requests, credentials, device,
+                                                       self.params, owned=owned,
+                                                       ring_buffers=ring_buffers,
+                                                       memory_limit=memory_limit,
+                                                       overlap=True)
+            except Exception as error:
+                builder = self.distributed_streamer.builder
+                failure = builder.failure() if builder is not None else None
+                if failure is None:
+                    raise
+                if error.__cause__ is None:
+                    raise error from failure
+                logger.warning("[RunAI Streamer][Distributed] the distribution group build failed as well",
+                               exc_info=failure)
+                raise
+            else:
+                # Empty-share ranks leave the metadata iterator on file_streamer, which is not a model ring.
+                built_ring = self.distributed_streamer.reading_from_storage
 
         requests_iterator = getattr(self.file_streamer, "requests_iterator", None)
         if built_ring and requests_iterator is not None:
@@ -762,10 +899,31 @@ class DistributedStreamer:
         if not self.is_distributed:
             for item in self.file_streamer.get_chunks():
                 yield item
-        else:
-           for item in self.distributed_streamer.get_chunks():
+            return
+
+        try:
+            for item in self.distributed_streamer.get_chunks():
                 yield item
-        return
+            return
+        except GroupLost as lost:
+            if self._plain_request is None:
+                raise
+            delivered = lost.delivered
+            logger.warning(
+                "[RunAI Streamer][Distributed] Warning: the distribution group was lost after "
+                f"{len(delivered)} tensor(s) were handed over - streaming the rest without it",
+                exc_info=True)
+
+        # OUTSIDE the handler, whose traceback holds the failed stream's ring and buffers.
+        self.distributed_streamer.release_group(poisoned=True)
+        self.is_distributed = False
+        requests, credentials, device, owned, ring_buffers, plain_memory_limit = self._plain_request
+        self._plain_request = None
+        self.file_streamer.stream_files(requests, credentials, device, owned=owned,
+                                        ring_buffers=ring_buffers, memory_limit=plain_memory_limit)
+        for file_id, chunk_index, buffer in self.file_streamer.get_chunks():
+            if (file_id, chunk_index) not in delivered:
+                yield file_id, chunk_index, buffer
 
 class _distributedStreamerParams:
     def __init__(self) -> None:
@@ -882,8 +1040,6 @@ class _distributedStreamerParams:
             discover_ranks: bool,
     ) -> None:
 
-        self.broadcast_timeout = self.get_broadcast_timeout()
-
         # find the size of the maximal chunk for the reusable buffer
         max_chunks_per_file = (fc.max_chunk_size() for fc in file_stream_requests if fc.sizes)
         self.max_chunk = max(max_chunks_per_file, default=0)
@@ -891,7 +1047,14 @@ class _distributedStreamerParams:
         # Held beside max_chunk, because the two together are what the staging allocation costs.
         self.metadata_rows = metadata_rows(file_stream_requests)
 
+        self.set_layout(discover_ranks)
+
+    def set_layout(self, discover_ranks: bool) -> None:
+        """What set_params sets that does not depend on the request: the timeout and the ranks."""
+        self.broadcast_timeout = self.get_broadcast_timeout()
         if discover_ranks:
+            # Every collective of a load comes after its discovery.
+            _wait_for_abandoned_builds()
             self.discover_local_ranks()
         else:
             self.set_rank_without_discovery()
@@ -920,11 +1083,24 @@ class _distributedStreamerParams:
         if dist.is_initialized():
             self.my_global_rank = dist.get_rank()
 
+    def distribution_members(self) -> List[int]:
+        """Global ranks of this rank's distribution group in ascending order (matching dist.new_group)."""
+        if is_global_distribution():
+            return list(range(dist.get_world_size()))
+        for ranks in self.groups_by_ranks:
+            if self.my_global_rank in ranks:
+                return sorted(ranks)
+        raise RuntimeError(f"rank {self.my_global_rank} is in none of the discovered node groups "
+                           f"{self.groups_by_ranks}")
+
 class _distributedStreamer:
     # What every rank will send, per rank and per turn. None means the metadata still travels,
     # which is the safe answer: it is what a stream falls back to, and what any path that never
     # sized a ring to send from gets.
     predicted: Optional[List[List[List[SlotRange]]]] = None
+    builder: Optional[_GroupBuilder] = None
+    _join_params: Optional[_distributedStreamerParams] = None
+    reading_ahead: Optional[DirectDistributionSource] = None
 
     def __init__(self, file_streamer : FileStreamer) -> None:
         self.file_streamer = file_streamer
@@ -932,6 +1108,7 @@ class _distributedStreamer:
         self.sends_directly = False
         self.slot_shape = None
         self.receive_buffers = 0
+        self.overlap_copies = 0
         self.rank_file_chunks_list = {} # post Partitioning FileChunks to be streamed by this rank
         self.rank_dicts_map = {} # maps post partitioning FileChunks.id and chunk index to the original FileChunks.id and chunk index and chunk size
         self.total_chunks_to_read = 0
@@ -961,22 +1138,46 @@ class _distributedStreamer:
         return self
 
     def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
-        if self.distribution_group:
-            # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
-            # next stream must not inherit it from the cache. The barrier's own failure counts -
-            # and so does is_error: a broadcast failure the CALLER caught inside the with block
-            # arrives here with exc_type None, yet the group's pairs are just as closed.
-            poisoned = exc_type is not None or self.is_error
+        self._join_params = None
+        source, self.reading_ahead = self.reading_ahead, None
+        if source is not None:
+            # A caller can leave with get_chunks suspended, and the file streamer is torn down next.
             try:
-                # Only attempt a barrier if there was no exception.
-                if not poisoned:
-                    torch.distributed.barrier(group=self.distribution_group)
-            except BaseException:
-                poisoned = True
-                raise
-            finally:
-                # ALWAYS let go of the group; evict and retire it only when it is poisoned.
-                self.release_group(poisoned=poisoned)
+                source.settle()
+            except Exception:
+                logger.debug("[RunAI Streamer][Distributed] the read of the next slot failed while "
+                             "the streamer was closing", exc_info=True)
+        builder, self.builder = self.builder, None
+        if builder is not None:
+            # Adopt on clean exit or finished build so exit barrier meets peers; unfinished failed builds are abandoned for caller-thread release.
+            if exc_type is None or builder.done():
+                try:
+                    builder.adopt(self)
+                except Exception:
+                    self.is_error = True
+                    logger.debug("[RunAI Streamer][Distributed] the distribution group built ahead "
+                                 "failed", exc_info=True)
+            else:
+                builder.abandon()
+        try:
+            if self.distribution_group:
+                # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
+                # next stream must not inherit it from the cache. The barrier's own failure counts -
+                # and so does is_error: a broadcast failure the CALLER caught inside the with block
+                # arrives here with exc_type None, yet the group's pairs are just as closed.
+                poisoned = exc_type is not None or self.is_error
+                try:
+                    # Only attempt a barrier if there was no exception.
+                    if not poisoned:
+                        torch.distributed.barrier(group=self.distribution_group)
+                except BaseException:
+                    poisoned = True
+                    raise
+                finally:
+                    # ALWAYS let go of the group; evict and retire it only when it is poisoned.
+                    self.release_group(poisoned=poisoned)
+        finally:
+            _reap_abandoned_builds()
         return
 
     def create_distribution_group(self) -> Optional[dist.ProcessGroup]:
@@ -1128,6 +1329,22 @@ class _distributedStreamer:
 
         return my_local_group
 
+    def holds_group(self) -> bool:
+        return self.distribution_group is not None and self.group_job is _caches_for_this_job()
+
+    def take_group(self, built: _distributedStreamer) -> None:
+        if (self.distribution_group is not None and self.distribution_group is not built.distribution_group
+                and not self.group_is_cached):
+            _retire(self.distribution_group)
+        for name in _GROUP_STATE:
+            setattr(self, name, getattr(built, name))
+        built.distribution_group = None
+
+    def abandon_builder(self) -> None:
+        builder, self.builder = self.builder, None
+        if builder is not None:
+            builder.abandon()
+
     def create_group(self, params: _distributedStreamerParams) -> dist.ProcessGroup:
         """The distribution group, created on first use. A gloo group is kept for the job; a
         device-backed one lives for this stream and is destroyed at release. Creating a group needs
@@ -1184,8 +1401,10 @@ class _distributedStreamer:
             owned: bool,
             ring_buffers: Optional[int] = None,
             memory_limit: Optional[int] = None,
+            overlap: bool = False,
     ) -> None:
         """ring_buffers is the caller's depth. It reaches the HOST ring only.
+        With overlap=True, reads start before the group is ready and get_chunks joins the group later.
 
         The agreed shape ignores it. That shape decides whether the group sends ring slots or stages
         through host memory, and the two post a different number of collectives per round, so a rank
@@ -1202,6 +1421,7 @@ class _distributedStreamer:
         # Cleared per stream: it poisons the group at exit, and a reused instance must not carry
         # the last stream's failure into this one's verdict.
         self.is_error = False
+        self._join_params = None
         self.owned = owned
         self.max_chunk = params.max_chunk
         self.memory_limit = memory_limit
@@ -1209,13 +1429,20 @@ class _distributedStreamer:
         # the ranks sharing this host: the divisor for the node-total memory limit (see rank_memory_limit)
         self.num_processes_on_node = params.num_processes_on_node
 
-        # create distribution group for configuring timeout and possibly broadcast locally in each node 
-        # The group must be created before partitioning the tensors, in case the group will be local
-        self.create_group(params)
-        self.group_size = dist.get_world_size(group=self.distribution_group)
+        if overlap:
+            # join_group checks that the group gives this rank the position its share is cut for.
+            members = params.distribution_members()
+            self.group_size = len(members)
+            self.rank = members.index(params.my_global_rank)
+            self.original_group_rank = dist.get_rank()
+        else:
+            # create distribution group for configuring timeout and possibly broadcast locally in each node
+            # The group must be created before partitioning the tensors, in case the group will be local
+            self.create_group(params)
+            self.group_size = dist.get_world_size(group=self.distribution_group)
 
-        # set rank in the new distribution group
-        self.set_rank()
+            # set rank in the new distribution group
+            self.set_rank()
 
         if self.original_group_rank == 0:
             logger.info(f"[RunAI Streamer][Distributed] Using distributed streaming between {self.group_size} processes")
@@ -1230,7 +1457,7 @@ class _distributedStreamer:
         # sizes_by_rank for the log, and total_chunks for the broadcast countdown.
         my_span = partition_for_rank(
             file_stream_requests,
-            dist.get_world_size(group=self.distribution_group),
+            self.group_size,
             self.rank,
         )
 
@@ -1267,7 +1494,8 @@ class _distributedStreamer:
         self.sends_directly = (
             device_support(self.device) is not None and self.slot_shape is not None
         )
-        self.check_the_group_agreed()
+        if not overlap:
+            self.check_the_group_agreed()
 
         # A device that COULD be filled, with no shape the group can send from. Said once, by one
         # rank, because every rank reaches it from the same numbers - and said at all because the
@@ -1299,6 +1527,7 @@ class _distributedStreamer:
         # BEFORE the empty-share return below. A rank with nothing to read still receives from its
         # peers, so it needs the prediction as much as a rank that reads.
         self.predicted = None
+        self.overlap_copies = 0
         if self.sends_directly:
             # ONE PASS over the file list, not one per rank. Working a share out reads every
             # tensor of the model, and the cut points are the same for everyone, so asking rank by
@@ -1313,6 +1542,9 @@ class _distributedStreamer:
                                      shares[rank]))
                 for rank in range(self.group_size)
             ]
+
+        if overlap:
+            self._join_params = params
 
         if len(self.rank_file_chunks_list) == 0:
             self.reading_from_storage = False
@@ -1378,6 +1610,10 @@ class _distributedStreamer:
                     owned=False, slot_shape=self.slot_shape, sent_from=True,
                     max_ranges_per_slot=SENT_RING_BOUNDS.max_ranges,
                 )
+            elif overlap:
+                # Not after a shallower retry: this rank is already short of device memory.
+                self.overlap_copies = overlap_copies(params.min_device_free_memory,
+                                                     file_stream_requests, agreed)
         else:
             # The caller's depth reaches the host ring and only the host ring. The device path
             # ignores it on purpose - its shape is agreed across the group - so this is the one
@@ -1388,6 +1624,37 @@ class _distributedStreamer:
                 ring_buffers=ring_buffers,
             )
         self.reading_from_storage = True
+
+    def join_group(self, params: _distributedStreamerParams,
+                   settle: Optional[Callable[[], None]] = None) -> None:
+        """Adopt or create the distribution group, verify rank placement, and agree slot shape; settle() runs before draining on error."""
+        try:
+            builder, self.builder = self.builder, None
+            if builder is not None:
+                builder.adopt(self)
+            else:
+                self.create_group(params)
+            planned = (self.group_size, self.rank)
+            self.group_size = dist.get_world_size(group=self.distribution_group)
+            self.set_rank()
+            if (self.group_size, self.rank) != planned:
+                raise RuntimeError(
+                    f"the distribution group placed this rank at {self.rank} of {self.group_size}, "
+                    f"but its share was cut for rank {planned[1]} of {planned[0]}"
+                )
+            self.check_the_group_agreed()
+        except BaseException:
+            # Wait for in-flight reads to land before draining or replacing the ring.
+            self.is_error = True
+            self.reading_from_storage = False
+            if settle is not None:
+                try:
+                    settle()
+                except Exception:
+                    logger.debug("[RunAI Streamer][Distributed] the read of the next slot failed "
+                                 "while the group was lost", exc_info=True)
+            self.file_streamer.drain_live_submissions()
+            raise
 
     def check_the_group_agreed(self) -> None:
         """Every rank packs to the same slot size, or they read each other at the wrong offsets.
@@ -1490,6 +1757,7 @@ class _distributedStreamer:
             source = EmptyDistributionSource()
         elif self.sends_directly:
             source = DirectDistributionSource(self.file_streamer, self.rank_dicts_map)
+            self.reading_ahead = source
         else:
             # Opened HERE, not above: the direct source pulls whole slots through get_slots instead,
             # and starting this generator as well would leave two of them live on one streamer.
@@ -1515,20 +1783,74 @@ class _distributedStreamer:
         # The slot this rank is holding, in a cell so the finally below and the predicted loop -
         # which is a generator of its own - name the same one.
         outstanding = [None]
+        early: Deque[Filled] = deque()
 
         try:
+            if self._join_params is not None:
+                params, self._join_params = self._join_params, None
+                delivered: Set[Tuple[int, int]] = set()
+                builder = self.builder
+                # A held or finished group has nothing to overlap, and the borrowed-view copy below would be pure cost.
+                pending = builder is not None and not builder.done()
+                copies = self.overlap_copies if pending else 0
+                while pending and self.reading_from_storage:
+                    filled = source.next_slot()
+                    if filled is None:
+                        break
+                    outstanding[0] = filled
+                    # Borrowed views read from the idle receive buffer so caller edits cannot corrupt filled.memory before broadcast.
+                    if self.owned:
+                        source_memory = filled.memory
+                    else:
+                        source_memory = received_buffer[:len(filled.memory)]
+                        source_memory.copy_(filled.memory)
+                    for row in filled.ranges:
+                        delivered.add((row.file_id, row.range_index))
+                        view = source_memory[row.offset: row.offset + row.size]
+                        yield row.file_id, row.range_index, self.own(view) if self.owned else view
+                    copied_out = (self.copy_out(filled, send_stream)
+                                  if len(early) < copies and not builder.done() else None)
+                    if copied_out is None:
+                        early.append(filled)
+                        break
+                    copied, done = copied_out
+                    source.release_ahead(filled, done)
+                    outstanding[0] = None
+                    early.append(copied)
+                    if not self.next_slot_before_group(source, builder):
+                        break
+                if early:
+                    logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: "
+                                 f"handed over {len(early)} slot(s) of its own before taking the "
+                                 f"group, {len(early) - (outstanding[0] is not None)} of them copied out of "
+                                 f"the ring")
+                try:
+                    self.join_group(params, getattr(source, "settle", None))
+                except Exception as error:
+                    # Closed, not released: a release resumes the ring, which reads another slot.
+                    outstanding[0] = None
+                    early.clear()
+                    source.close()
+                    if _distribution_is_lost():
+                        raise GroupLost(delivered) from error
+                    raise
+
             if self.predicted is not None:
                 # The rounds are known, so they can be pipelined. The metadata loop below cannot:
                 # a receiver there learns the size of the next transfer from the transfer before it.
                 for file_id, chunk_index, buffer in self.stream_predicted(
-                        source, received_buffer, send_stream, outstanding):
+                        source, received_buffer, send_stream, outstanding, early):
                     yield file_id, chunk_index, self.own(buffer) if self.owned else buffer
                 return
 
             while chunks_to_read[0] > 0:
                 # --- Fill the send buffer ---
-                filled = source.next_slot()
-                outstanding[0] = filled
+                yield_own = not early
+                if early:
+                    filled = early.popleft()
+                else:
+                    filled = source.next_slot()
+                    outstanding[0] = filled
                 ranges = filled.ranges if filled else []
                 chunk_count_in_batch = len(ranges)
                 current_data_size = len(filled.memory) if filled else 0
@@ -1553,15 +1875,19 @@ class _distributedStreamer:
                     received_metadata_tensor,
                     filled.memory if filled else None,
                     received_buffer,
-                    chunk_count_in_batch):
+                    chunk_count_in_batch,
+                    yield_own=yield_own):
                     yield file_id, chunk_index, self.own(buffer) if self.owned else buffer
 
                 # AFTER the yields. The slot is this rank's send buffer, and broadcast() hands out
                 # views into it, so releasing earlier would let the next fill overwrite them.
                 if filled:
                     source.release(filled, self.slot_is_free(send_stream))
-                outstanding[0] = None
+                    outstanding[0] = None
 
+        except GroupLost:
+            self.is_error = True
+            raise
         except RuntimeError as e:
             # Check if the error is a timeout
             self.is_error = True
@@ -1588,6 +1914,18 @@ class _distributedStreamer:
             outstanding[0] = None
             raise
         finally:
+            # Join any background release_ahead read before touching or tearing down the streamer.
+            settle = getattr(source, "settle", None)
+            if settle is not None:
+                try:
+                    settle()
+                except Exception:
+                    logger.exception(
+                        f"[RunAI Streamer][Distributed] rank {self.original_group_rank}: the read "
+                        f"of the next slot failed while the stream was ending"
+                    )
+            if self.reading_ahead is source:
+                self.reading_ahead = None
             # A FINALLY, because an exception from the broadcast leaves the slot held with no
             # other path back. A source the library refills is resumed BY the release, and the
             # event goes with it, so the pool can wait on that event instead of the whole stream.
@@ -1675,9 +2013,34 @@ class _distributedStreamer:
         """
         return buffer.clone()
 
+    def copy_out(self, filled: Filled, send_stream: Any) -> Optional[Tuple[Filled, Any]]:
+        """Copy filled to a separate device buffer so its ring slot can be refilled; None on OOM."""
+        size = len(filled.memory)
+        try:
+            copied = aligned_device_buffer(size, self.device)[:size]
+        except torch.cuda.OutOfMemoryError:
+            logger.warning(
+                f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: not enough device "
+                f"memory to copy a slot out of the ring before the group - keeping it in the ring"
+            )
+            return None
+        copied.copy_(filled.memory)
+        done = self.slot_is_free(send_stream)
+        # Synchronize before releasing so the ring slot can be refilled immediately.
+        if done is not None:
+            done.synchronize()
+        return Filled(memory=copied, ranges=filled.ranges), done
+
+    @staticmethod
+    def next_slot_before_group(source: DirectDistributionSource, builder: Any) -> bool:
+        while not source.wait_ahead(OVERLAP_POLL_SECONDS):
+            if builder.done():
+                return False
+        return not builder.done()
+
     def stream_predicted(self, source, received_buffer: torch.Tensor, send_stream,
-                         outstanding: List) -> Iterator:
-        """Post one broadcast, then consume the one before it.
+                         outstanding: List, early: Deque[Filled]) -> Iterator:
+        """Post one broadcast, then consume the one before it; `early` holds own slots already handed over, oldest first.
 
         A transfer runs while the caller is still working through the tensors of the slot before it.
         ONE turn of lookahead, not two: a second live post would need a second ring slot, and the
@@ -1711,7 +2074,7 @@ class _distributedStreamer:
 
         posted = None
         pending_event = None
-        started = False
+        from_ring = False
         receives = 0
 
         def consume(entry):
@@ -1754,15 +2117,21 @@ class _distributedStreamer:
                             pending_event = done
                         posted = None
 
+                    handed_over = False
                     if mine:
-                        if started:
+                        if from_ring:
+                            from_ring = False
                             source.release(outstanding[0], pending_event)
                             # CLEARED AS IT GOES BACK. next_slot below can raise, and the finally in
                             # get_chunks would otherwise hand the same slot back a second time.
                             outstanding[0] = None
-                        filled = source.next_slot()
-                        outstanding[0] = filled
-                        started = True
+                        if early:
+                            filled = early.popleft()
+                            handed_over = True
+                        else:
+                            filled = source.next_slot()
+                            outstanding[0] = filled
+                        from_ring = filled is not None and outstanding[0] is filled
                         self.check_fill_matches_prediction(rows, filled.ranges if filled else [],
                                                            filled.memory if filled else None)
                         buffer = filled.memory
@@ -1782,7 +2151,7 @@ class _distributedStreamer:
                     # RECORDED BEFORE THE CONSUME BELOW, which yields to the caller and can raise
                     # there. Until this assignment our own send exists only as a local, and the
                     # cleanup on the way out would have nothing to join.
-                    previous, posted = posted, (work, buffer, rows, mine, index)
+                    previous, posted = posted, (work, buffer, () if handed_over else rows, mine, index)
 
                     if previous is not None:
                         done = yield from consume(previous)
@@ -1796,17 +2165,18 @@ class _distributedStreamer:
                 # JOINED, so the cleanup below has nothing left to do on the way out.
                 posted = None
 
-            if started:
+            if from_ring:
                 source.release(outstanding[0], pending_event)
                 outstanding[0] = None
 
             # THE NET UNDER THE WHOLE SCHEME. A peer reads these bytes at offsets it computed instead of
             # received, so a slot the ring filled and no rank expected is never sent, and the weights in
             # it go missing with nothing raised.
-            leftover = source.next_slot()
+            leftover = early[0] if early else source.next_slot()
             if leftover is not None:
-                # Held, so the finally in get_chunks hands it back instead of stranding the ring.
-                outstanding[0] = leftover
+                if not early:
+                    # Held, so the finally in get_chunks hands it back instead of stranding the ring.
+                    outstanding[0] = leftover
                 raise RuntimeError(
                     "the ring had a slot left that no rank predicted - the prediction and the stream "
                     "disagree about how much this rank reads"
@@ -1872,8 +2242,10 @@ class _distributedStreamer:
                   received_metadata_tensor: torch.Tensor,
                   sent: Optional[torch.Tensor],
                   received_buffer: torch.Tensor,
-                  chunk_count_in_batch: int) -> Iterator:
+                  chunk_count_in_batch: int,
+                  yield_own: bool = True) -> Iterator:
         """sent is this rank's outgoing slot, or None when it has nothing to send this round.
+        yield_own=False sends it without handing its ranges over, which get_chunks already did.
 
         It comes from the distribution source, so it is already the used prefix and already on the
         device the collective sends from. A direct source is read into its slot, so there is no
@@ -1899,8 +2271,9 @@ class _distributedStreamer:
                     dist.broadcast(sent, global_broadcasting_rank, group=self.distribution_group)
 
                 # yield
-                    for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist():
-                        yield orig_req_idx, orig_chunk_idx, sent[chunk_offset : chunk_offset + chunk_size]
+                    if yield_own:
+                        for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist():
+                            yield orig_req_idx, orig_chunk_idx, sent[chunk_offset : chunk_offset + chunk_size]
             else:
                 # receive metadata
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving metadata from rank {global_broadcasting_rank}")
@@ -1942,3 +2315,92 @@ class _distributedStreamer:
         if total_broadcast_chunks == 0 and chunks_to_read[0] > 0:
             logger.error(f"[RunAI Streamer][Distributed] Error: rank {self.rank} is missing {chunks_to_read[0]} chunks")
             raise RuntimeError("No chunks to read")
+
+
+# Must stay in sync with the attributes create_group sets.
+_GROUP_STATE = ("distribution_group", "group_job", "distribution_backend", "group_is_cached",
+                "local_group_global_ranks", "my_global_rank", "groups_by_ranks", "broadcast_timeout")
+
+
+class _GroupBuilder:
+    """Builds the distribution group on a private _distributedStreamer so the worker does not mutate the caller's instance."""
+
+    def __init__(self, params: _distributedStreamerParams, device: torch.device) -> None:
+        self._streamer = _distributedStreamer(None)
+        self._params = params
+        self._device = device
+        self.job = _caches_for_this_job()
+        self._lock = threading.Lock()
+        self._finished = False
+        self._abandoned = False
+        self._error: Optional[BaseException] = None
+        self._thread = threading.Thread(target=self._run, name="runai-streamer-group", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            # A new thread starts on device 0, whatever device the load is for.
+            set_device = getattr(getattr(torch, self._device.type, None), "set_device", None)
+            if self._device.type != "cpu" and set_device is not None:
+                set_device(self._device)
+            group = self._streamer.create_group(self._params)
+            if self._params.distribution_backend in ("nccl", "xccl"):
+                warm = torch.zeros(1, dtype=torch.int64, device=self._device)
+                dist.all_reduce(warm, group=group)
+                warm.item()
+        except BaseException as error:
+            _lose_distribution()
+            self._error = error
+        with self._lock:
+            self._finished = True
+            abandoned = self._abandoned
+        if abandoned:
+            self._retire()
+
+    def done(self) -> bool:
+        return not self._thread.is_alive()
+
+    def wait(self) -> None:
+        self._thread.join()
+
+    def failure(self) -> Optional[BaseException]:
+        return self._error if self.done() else None
+
+    def adopt(self, target: _distributedStreamer) -> None:
+        self._thread.join()
+        if self._streamer.distribution_group is not None:
+            target.take_group(self._streamer)
+        if self._error is not None:
+            raise self._error
+
+    def abandon(self) -> None:
+        with self._lock:
+            if not self._finished:
+                self._abandoned = True
+                _abandoned_builds.append(self)
+                return
+        self.release_abandoned()
+
+    def release_abandoned(self) -> None:
+        """Release an abandoned build's group on the caller thread after the worker finishes."""
+        self._thread.join()
+        if self._streamer.distribution_group is None:
+            return
+        if self._streamer.group_is_cached or self._streamer.holds_group():
+            try:
+                self._streamer.release_group(poisoned=True)
+            except Exception:
+                logger.warning("[RunAI Streamer][Distributed] failed to release abandoned "
+                               "distribution group", exc_info=True)
+        else:
+            # The torch job that owned this group is gone; destroying it would raise.
+            _retire(self._streamer.distribution_group)
+            self._streamer.distribution_group = None
+
+    def _retire(self) -> None:
+        # Never destroy from this thread: mutates torch's global group state; uncached device groups
+        # stay held on self._streamer until release_abandoned() runs on the caller thread.
+        if self._streamer.distribution_group is None:
+            return
+        if self._streamer.group_is_cached:
+            self._streamer.release_group(poisoned=True)
