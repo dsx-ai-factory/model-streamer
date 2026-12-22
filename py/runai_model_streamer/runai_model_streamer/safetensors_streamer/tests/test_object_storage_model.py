@@ -274,6 +274,19 @@ class TestObjectStorageModel(unittest.TestCase):
             "lock file must not be inside dst",
         )
 
+    def test_dst_with_missing_parent_dirs(self):
+        nested_dst = os.path.join(os.path.dirname(self.dst_dir), "a", "b", "model")
+        original = _ss_module.pull_files
+        _ss_module.pull_files = self._fake_pull_files
+        try:
+            with ObjectStorageModel(model_path=FAKE_MODEL_PATH, dst=nested_dst) as obj:
+                obj.pull_files()
+        finally:
+            _ss_module.pull_files = original
+
+        for name in SOURCE_FILES:
+            self.assertTrue(os.path.exists(os.path.join(nested_dst, name)))
+
     def test_stale_dst_cleaned_before_download(self):
         os.makedirs(self.dst_dir, exist_ok=True)
         stale = os.path.join(self.dst_dir, "stale.bin")

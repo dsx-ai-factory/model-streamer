@@ -28,7 +28,10 @@ runai_cc_test(
         "//utils/random",
         "//utils/temp/env",
     ],
-    data = ["//s3/s3_mock:libstreamers3.so"],
+    data = [
+        "//s3/s3_mock:libstreamers3.so",
+        "//s3/s3_mock:libstreamergcs.so",
+    ],
     linkopts = [
         "-Wl,-rpath,$$ORIGIN/../../s3/s3_mock",
     ],
