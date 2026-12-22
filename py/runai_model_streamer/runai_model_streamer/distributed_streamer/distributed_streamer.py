@@ -1296,25 +1296,13 @@ class _distributedStreamer:
         # answer here already equal everywhere. Agreeing it over the wire would add a wait to a loop
         # whose whole point is to remove one, and a second place for the ranks to disagree.
         #
-        # BEFORE the empty-share return below. A rank with nothing to read still receives from its
-        # peers, so it needs the prediction as much as a rank that reads.
+        # BEFORE the empty-share return below, where it is worked out right here: a rank with
+        # nothing to read still receives from its peers, so it needs the prediction as much as a
+        # rank that reads, and has no read to overlap it with. A rank that does read starts its
+        # reads first, below, and predicts while they run.
         self.predicted = None
-        if self.sends_directly:
-            # ONE PASS over the file list, not one per rank. Working a share out reads every
-            # tensor of the model, and the cut points are the same for everyone, so asking rank by
-            # rank would repeat the whole pass for an answer already in hand.
-            shares = partition(file_stream_requests, self.group_size)
-
-            # WHOLE PLANS, not streams. The loop that sends them posts one collective and consumes
-            # the one before it, so it has to know how many turns there are before it starts.
-            self.predicted = [
-                list(predicted_slots(file_stream_requests, self.group_size, rank,
-                                     self.slot_shape[0], SENT_RING_BOUNDS.max_ranges,
-                                     shares[rank]))
-                for rank in range(self.group_size)
-            ]
-
         if len(self.rank_file_chunks_list) == 0:
+            self.predict_every_rank(file_stream_requests)
             self.reading_from_storage = False
             logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: No chunks to read from storage")
             return
@@ -1388,6 +1376,37 @@ class _distributedStreamer:
                 ring_buffers=ring_buffers,
             )
         self.reading_from_storage = True
+
+        # The reads are already running in the library's threads without the GIL, so building the
+        # peers' slot plans here overlaps with the initial storage I/O. The plan is complete before
+        # get_chunks reads it, and the fill is still checked against it. A failure here leaves the
+        # submissions live, like any failure after the streams start, and the file streamer's own
+        # teardown drains them.
+        self.predict_every_rank(file_stream_requests)
+
+    def predict_every_rank(self, file_stream_requests: List[FileChunks]) -> None:
+        """Work out what every rank will send, into self.predicted (None where slots are not sent).
+
+        Needs only the agreed slot shape and the file list, not this rank's reads, so a rank that
+        reads calls it AFTER the reads were submitted: the library's reader threads run without
+        the GIL and fill slots while the plans of the peers are built here. It must be complete
+        before get_chunks starts the broadcast loop.
+        """
+        self.predicted = None
+        if self.sends_directly:
+            # ONE PASS over the file list, not one per rank. Working a share out reads every
+            # tensor of the model, and the cut points are the same for everyone, so asking rank by
+            # rank would repeat the whole pass for an answer already in hand.
+            shares = partition(file_stream_requests, self.group_size)
+
+            # WHOLE PLANS, not streams. The loop that sends them posts one collective and consumes
+            # the one before it, so it has to know how many turns there are before it starts.
+            self.predicted = [
+                list(predicted_slots(file_stream_requests, self.group_size, rank,
+                                     self.slot_shape[0], SENT_RING_BOUNDS.max_ranges,
+                                     shares[rank]))
+                for rank in range(self.group_size)
+            ]
 
     def check_the_group_agreed(self) -> None:
         """Every rank packs to the same slot size, or they read each other at the wrong offsets.
