@@ -384,10 +384,13 @@ class FilesRequestsIteratorWithBuffer:
 
     @property
     def range_alignment(self) -> int:
-        """The rule this ring's ranges are placed by. 1 means one after another.
+        """The rule this ring packs its ranges by when they are not placed for a direct read. 1 means
+        one after another.
 
-        A sender reads `sent_from` rather than this: both rings pack one after another, so the number
-        does not tell them apart. Kept because the placement follows it."""
+        A sender reads `sent_from` rather than this. A ring read into directly also reports 1, yet it
+        pushes each range forward to sit congruent with its file offset, so its ranges can have gaps
+        between them: the number does not tell the two layouts apart. Kept because packed placement
+        follows it."""
         return self._range_alignment
 
     @property
