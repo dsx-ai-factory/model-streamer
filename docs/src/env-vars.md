@@ -211,7 +211,9 @@ Unset, every streamer process reads each mount with two readers, whatever the nu
 the node. Storage that answers many requests at once - a scale-out filer, or a striped local array -
 is read faster by several readers than by one, because a single thread submitting, completing and
 copying becomes the limit before the storage does. The queue depth is shared between the readers,
-so two readers do not put more requests in flight than one.
+so two readers do not put more requests in flight than one. Pinned memory is not shared: when the
+destination is GPU memory, each reader also keeps two staging buffers of its own beyond its share of
+the queue depth, so the second reader adds two chunk-sized pinned buffers per mount in each process.
 
 When set, the value is for the NODE, not for one process, and is divided between the streamer
 processes on it the same way `RUNAI_STREAMER_FS_QUEUE_DEPTH` is. Eight readers over eight processes

@@ -109,7 +109,8 @@ unsigned Config::fs_workers_per_mount()
     {
         // Unset: the default is per process, not node-wide. The queue depth is still shared between
         // the readers (BackendPools), and readers_within drops readers the depth cannot feed, so
-        // the in-flight and pinned budgets do not grow.
+        // the in-flight budget does not grow. Pinned memory does: each reader keeps its own
+        // AsyncIoWorker::DefaultCopyDepth staging buffers on top of its share of the depth.
         return default_fs_workers_per_process;
     }
 
