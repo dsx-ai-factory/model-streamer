@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Ankit Gala
 # SPDX-License-Identifier: Apache-2.0
 """The benchmark itself: which tests to run, and one fresh measured process per run."""
 import importlib.util
@@ -246,23 +247,51 @@ def select_tests(a, remote, size_gib=0.0):
     return names
 
 
-def launch(cmd, env, timeout):
-    """(stdout, stderr, None or why it was killed). The whole process group goes on a timeout.
+def launch(cmd, env, timeout, grace=0):
+    """(stdout, stderr, None or why it was killed, exit status). The whole process group goes on a timeout,
+    after up to grace seconds to stop on SIGINT: bench.py needs that to kill its measured process, which is
+    in a process group of its own.
 
     The output goes to files, not pipes: a process the measured one leaves behind would hold a pipe open
     and stall the benchmark, and where signals are restricted it cannot be killed either."""
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-        p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, start_new_session=True)
+        # A child inherits an ignored SIGINT (a sweep started in the background), and then could not clean up.
+        reset = (lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)) if grace else None
+        p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, start_new_session=True, preexec_fn=reset)
 
         def kill():
+            interrupted = None
             try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                p.kill()
-            try:
-                p.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                pass  # it could not be signalled; go on without it
+                if grace:
+                    deadline = time.monotonic() + grace
+                    signalled = False
+                    while time.monotonic() < deadline:
+                        try:
+                            if not signalled:
+                                try:
+                                    os.killpg(p.pid, signal.SIGINT)
+                                except OSError:
+                                    pass
+                                signalled = True
+                            if p.poll() is not None:
+                                break
+                            p.wait(timeout=max(0, deadline - time.monotonic()))
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+                        except KeyboardInterrupt as e:
+                            # A SIGKILL now would leave bench.py's measured process, in its own session, running.
+                            interrupted = e
+            finally:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    p.kill()
+                try:
+                    p.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass  # it could not be signalled; go on without it
+            if interrupted:
+                raise interrupted
 
         def text():
             out.seek(0)
@@ -271,10 +300,10 @@ def launch(cmd, env, timeout):
 
         try:
             p.wait(timeout=timeout)
-            return (*text(), None)
+            return (*text(), None, p.returncode)
         except subprocess.TimeoutExpired:
             kill()
-            return (*text(), f"timed out after {timeout} s")
+            return (*text(), f"timed out after {timeout} s", p.returncode)
         except BaseException:
             kill()
             raise
@@ -313,7 +342,7 @@ def run_once(a, test, files, remote, env, tag, profile=None):
     cmd = [sys.executable]
     if is_dist(test):
         cmd += ["-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={a.nproc}"]
-    out, err, killed = launch(cmd + args, env, TIMEOUT_S)
+    out, err, killed, _ = launch(cmd + args, env, TIMEOUT_S)
     if download_s is not None:
         clear(a.scratch_dir)
         remove(extras)
