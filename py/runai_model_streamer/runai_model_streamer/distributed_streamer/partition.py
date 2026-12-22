@@ -337,8 +337,7 @@ def partition_by_spans(
 
     The files are treated as ONE concatenated stream, never partitioned one at a time. Per-file is
     worse on both counts: its floor is files x n runs rather than files, and it cannot balance a big
-    tensor in one file against small ones in another - measured, 3.69x imbalance on 2000 small files
-    where this reaches 1.00x.
+    tensor in one file against small ones in another.
 
     Whole tensors only, so the broadcast between ranks is unaffected: a tensor is identified by its
     original file and index, and cuts fall between tensors.

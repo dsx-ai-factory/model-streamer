@@ -735,11 +735,9 @@ def _ring_sizing(
 ) -> Tuple[int, int]:
     """(buffer_size, num_buffers) for the ring.
 
-    The DEPTH is the configured quantity and the buffer size is derived - the reverse of what this used
-    to do. Depth saturates: measured on a 207 GiB model over object storage at a fixed 10 GiB limit,
-    going from 1 buffer to 2 was worth 6.2% and 2 to 4 a further 1.5%, with nothing beyond. A saturating
-    quantity has a meaningful default; a good buffer size does not, since it depends on the model and the
-    budget.
+    The DEPTH is the configured quantity and the buffer size is derived. Depth saturates: past a few
+    buffers, more of them do not make reading faster. A saturating quantity has a meaningful default; a
+    good buffer size does not, since it depends on the model and the budget.
 
     The buffer size is made as large as the depth allows (budget // N), floored by the largest single
     range because a range carries one destination address and so cannot span two buffers. That floor is
@@ -748,8 +746,7 @@ def _ring_sizing(
     RAM: N x B never exceeds the limit, but it is NOT pinned to it, so depth is not a free choice. Under
     a binding limit N x B is the budget and depth really is pure shape. When the stream is SMALLER than
     the limit the span search below buys buffers slightly larger than budget // N, and the total then
-    varies with the depth target: Llama-3-8B at a 40 GB limit (budget 14.958 GiB) allocates 14.958 GiB at
-    depth 1, 15.06 at depth 4 and 15.66 at depth 8. Raising the depth on a small model costs real RAM."""
+    grows with the depth target. Raising the depth on a small model costs real RAM."""
     largest = _largest_range(files_chunks)
     total = sum(file_chunks.total_size() for file_chunks in files_chunks)
 
@@ -790,12 +787,11 @@ def _ring_sizing(
     # A stream smaller than the limit is already meant to be spanned entirely by the ring - budget is
     # total in that case, so N x B is the whole model and no buffer is ever recycled. It misses, always:
     # B = total // target leaves not one byte for packing waste, and tensors are indivisible, so every
-    # request stops short of B and a remainder request is arithmetic, not bad luck. Llama-3-8B at a 40 GB
-    # limit packs into 4 x 3.660 GiB of a 3.739 GiB buffer and then needs a 5th request for the last
-    # 336 MiB, which cannot start until the consumer frees one of the four.
+    # request stops short of B and a remainder request is arithmetic, not bad luck. That remainder needs
+    # one more request, which cannot start until the consumer frees one of the buffers.
     #
-    # So spend the headroom the limit already granted on slightly larger buffers. On Llama-3-8B that is
-    # 108 MiB more (15.06 GiB against a 37.25 GiB limit) to make the intent actually hold.
+    # So spend the headroom the limit already granted on slightly larger buffers, to make the intent
+    # actually hold.
     #
     # Only when there IS headroom, which is also what keeps this off the path where it would cost most:
     # a 150k tensor model reaches here only if the limit exceeds its entire size. When the limit binds
@@ -814,9 +810,9 @@ def _ring_sizing(
     # implies one buffer - which is what the two safetensors metadata reads are on every model load.
     #
     # Note N x B is an ALLOCATION, not a bytes-in-flight figure. On THIS path - a binding limit, so the
-    # ring recycles - requests pack to roughly 80% of a buffer because tensors are indivisible, making a
-    # 40 GB limit about 32 GB of read-ahead. (The span path above is different: sizing the buffer to fit
-    # the stream also happens to pack it well, measured at 97-99% on Llama-3-8B.) That gap is the cost of
+    # ring recycles - requests fall short of a full buffer because tensors are indivisible, so the
+    # read-ahead is less than the limit. (The span path above is different: sizing the buffer to fit
+    # the stream also happens to pack it well.) That gap is the cost of
     # fixed-size buffers and is not recoverable by changing N: N is already the maximum over every legal
     # buffer size, since min(target, budget // B) is non-increasing in B and B is either the smallest
     # legal size (largest) or large enough that budget // B >= target.
@@ -1089,7 +1085,7 @@ def device_ring_sizing(free_bytes: Optional[int],
     NO CALLER-NAMED DEPTH. The host ring takes one, because a caller there may know something the
     setting cannot - the header sweeps ask for 1, since each is one small range per file. A DEVICE
     ring has no such case: its depth is the two slots that overlap, and a depth from outside could
-    only ask for memory the data does not need. Asking for 100 once claimed 50 GiB.
+    only ask for memory the data does not need.
 
     extra_slots is what the CALLER will allocate beside the ring, in buffers of the same size: the
     distributed path receives its peers' slots into one or two of them. Counted here rather than
