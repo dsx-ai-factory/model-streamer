@@ -348,18 +348,25 @@ def _reap_abandoned_builds() -> None:
 
 
 def _wait_for_abandoned_builds() -> None:
-    """Wait for abandoned builds so every rank creates groups in the same order, and destroy their device groups."""
+    """Wait for this job's abandoned builds so every rank creates groups in the same order, and destroy their device groups."""
     _reap_abandoned_builds()
     if _distribution_is_lost():
         return
+    current = _caches_for_this_job()
+    other_jobs: List[_GroupBuilder] = []
     while _abandoned_builds:
         build = _abandoned_builds[0]
+        # A dead job's build orders no group creation in this one, and may block until its own timeout.
+        if build.job is not current and not build.done():
+            other_jobs.append(_abandoned_builds.pop(0))
+            continue
         if not build.done():
             logger.info("[RunAI Streamer][Distributed] waiting for the group build of an earlier load "
                         "that failed, so every rank creates its groups in the same order")
             build.wait()
         _abandoned_builds.pop(0)
         build.release_abandoned()
+    _abandoned_builds.extend(other_jobs)
 
 
 def write_metadata_rows(metadata: torch.Tensor, ranges: List[SlotRange]) -> None:
@@ -757,6 +764,8 @@ class DistributedStreamer:
     def start_group(self, device: str) -> None:
         """Start building the distribution group on a background thread unless already building or held."""
         inner = self.distributed_streamer
+        if inner.builder is not None and inner.builder.job is not _caches_for_this_job():
+            inner.abandon_builder()
         if inner.builder is not None or inner.holds_group():
             return
         device = host_or_device(device)
@@ -1781,8 +1790,10 @@ class _distributedStreamer:
                 params, self._join_params = self._join_params, None
                 delivered: Set[Tuple[int, int]] = set()
                 builder = self.builder
-                copies = self.overlap_copies if builder is not None else 0
-                while self.reading_from_storage:
+                # A held or finished group has nothing to overlap, and the borrowed-view copy below would be pure cost.
+                pending = builder is not None and not builder.done()
+                copies = self.overlap_copies if pending else 0
+                while pending and self.reading_from_storage:
                     filled = source.next_slot()
                     if filled is None:
                         break
@@ -2318,6 +2329,7 @@ class _GroupBuilder:
         self._streamer = _distributedStreamer(None)
         self._params = params
         self._device = device
+        self.job = _caches_for_this_job()
         self._lock = threading.Lock()
         self._finished = False
         self._abandoned = False

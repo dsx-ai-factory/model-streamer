@@ -489,6 +489,18 @@ class TestTheNextLoadWaitsForAnAbandonedBuild(unittest.TestCase):
         self.assertEqual(module._abandoned_builds, [build], "a new job still waits for it")
         self.assertEqual(self.events, ["the next load discovered its ranks"])
 
+    def test_a_build_of_an_earlier_job_is_not_waited_for_but_reaped_once_it_ends(self):
+        build = self.abandoned_build()
+        with patch.object(module, "_caches_for_this_job", return_value=object()):
+            _distributedStreamerParams().set_layout(True)
+            self.assertFalse(build.done())
+            self.assertEqual(module._abandoned_builds, [build])
+            self.assertEqual(self.events, ["the next load discovered its ranks"])
+            self.hold.set()
+            build.wait()
+            module._reap_abandoned_builds()
+        self.assertEqual(module._abandoned_builds, [])
+
 
 class TestStartGroup(unittest.TestCase):
     def setUp(self):
@@ -497,9 +509,16 @@ class TestStartGroup(unittest.TestCase):
         self.streamer.params.my_global_rank = 3
         self.streamer.params.groups_by_ranks = [[2, 3]]
         self.streamer._distribution_backend = MagicMock(return_value="nccl")
+        self.job = "job-1"
 
-        for name, value in (("_GroupBuilder", MagicMock(name="builder")),
-                            ("resolve_device", MagicMock(return_value="cuda:3"))):
+        def build(params, device):
+            builder = MagicMock(name="builder")
+            builder.job = self.job
+            return builder
+
+        for name, value in (("_GroupBuilder", MagicMock(side_effect=build)),
+                            ("resolve_device", MagicMock(return_value="cuda:3")),
+                            ("_caches_for_this_job", lambda: self.job)):
             patcher = patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -515,11 +534,26 @@ class TestStartGroup(unittest.TestCase):
                          ("nccl", 3, [[2, 3]]))
         self.assertEqual(device, "cuda:3")
         self.streamer.params.set_layout.assert_called_once_with(True)
+        self.streamer.distributed_streamer.builder.abandon.assert_not_called()
 
         self.streamer.distributed_streamer.builder = None
         with patch.object(_distributedStreamer, "holds_group", return_value=True):
             self.streamer.start_group("cuda")
         module._GroupBuilder.assert_called_once()
+
+    def test_a_pending_builder_from_an_earlier_job_is_abandoned_and_rebuilt_for_this_job(self):
+        self.streamer.start_group("cuda")
+        stale = self.streamer.distributed_streamer.builder
+        self.job = "job-2"
+        self.streamer.start_group("cuda")
+
+        stale.abandon.assert_called_once_with()
+        stale.wait.assert_not_called()
+        stale.adopt.assert_not_called()
+        self.assertEqual(module._GroupBuilder.call_count, 2)
+        fresh = self.streamer.distributed_streamer.builder
+        self.assertIsNot(fresh, stale)
+        self.assertEqual(fresh.job, "job-2")
 
     def test_a_failed_discovery_builds_nothing_and_raises_nothing(self):
         self.streamer.params.set_layout.side_effect = RuntimeError("no gloo")
@@ -667,6 +701,7 @@ class TestTheFirstSlotIsHandedOverBeforeTheGroup(unittest.TestCase):
         streamer.reading_from_storage = reading
         streamer.total_chunks_to_read = 2
         streamer.owned = True
+        streamer.builder = FakeBuilder(polls_left=10)
         streamer._join_params = _distributedStreamerParams()
         self.events = []
         self.source = FakeSource([early_fill()] if reading else [])
@@ -737,6 +772,22 @@ class TestTheFirstSlotIsHandedOverBeforeTheGroup(unittest.TestCase):
                 self.assertEqual(self.events[:2], [("tensor", 4, 0, bytes([0, 1, 2])),
                                                    ("tensor", 4, 1, bytes([3, 4]))])
 
+    def test_with_no_build_pending_it_joins_directly_without_taking_a_slot(self):
+        for builder in (None, FakeBuilder(polls_left=0)):
+            for sends_directly in (True, False):
+                with self.subTest(builder=builder, sends_directly=sends_directly):
+                    streamer = self.streamer(sends_directly=sends_directly)
+                    streamer.builder = builder
+                    streamer.owned = False
+                    slot = self.source.fills[0]
+                    with self.patched():
+                        self.consume(streamer)
+                    expected = ("predicted", (), ()) if sends_directly else ("broadcast", True)
+                    self.assertEqual(self.events, ["join", expected])
+                    self.assertEqual(self.source.fills, [slot] if sends_directly else [],
+                                     "the slot is read by the exchange after the join")
+                    self.assertIsNone(streamer._join_params)
+
 
 class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
     """Own slots are copied out while the group builds so ring slots refill; the last stays in the ring."""
@@ -784,7 +835,7 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
 
     def test_it_stops_once_the_group_is_built(self):
         fills = [early_fill(2 * i) for i in range(4)]
-        streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=2))
+        streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=3))
         with self.patched():
             self.tensors(streamer)
 
@@ -796,7 +847,7 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
 
     def test_a_group_built_while_the_next_slot_is_read_is_taken_without_waiting_for_it(self):
         fills = [early_fill(2 * i) for i in range(3)]
-        streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=3), reads=10)
+        streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=4), reads=10)
         with self.patched():
             self.tensors(streamer)
 
@@ -861,12 +912,40 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
         self.assertEqual(self.source.released, [], "a release would have the ring read another slot")
         self.assertTrue(streamer.is_error)
 
+    def test_a_build_that_already_failed_hands_nothing_over_so_the_fallback_reads_everything(self):
+        fills = [early_fill(2 * i) for i in range(3)]
+        streamer = self.streamer(fills, copies=2, builder=FakeBuilder(polls_left=0))
+        with self.patched(join=RuntimeError("group creation timed out")), \
+                patch.object(module, "_distribution_is_lost", return_value=True):
+            with self.assertRaises(GroupLost) as caught:
+                self.tensors(streamer)
+
+        self.assertEqual(caught.exception.delivered, set())
+        self.assertEqual(self.events, ["join"])
+        self.assertEqual(self.source.fills, fills)
+        self.assertTrue(self.source.closed)
+        self.assertTrue(streamer.is_error)
+
+    def held_until_joined(self):
+        """A create_group patch that blocks the real builder until the stream joins, so the handoff runs while it is pending."""
+        joined = threading.Event()
+        self.addCleanup(joined.set)
+        join_group = _distributedStreamer.join_group
+
+        def joining(streamer, params, settle=None):
+            joined.set()
+            return join_group(streamer, params, settle)
+
+        return joined, patch.object(_distributedStreamer, "join_group", joining)
+
     def test_warmup_failure_after_early_handoff_raises_group_lost(self):
         fills = [early_fill(2 * i) for i in range(3)]
         world = object()
         group = MagicMock(name="nccl_group")
+        joined, joining = self.held_until_joined()
 
         def create_group(s, params):
+            joined.wait(10)
             s.distribution_group = group
             s.group_is_cached = False
             s.group_job = world
@@ -881,9 +960,8 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
                 patch.object(module, "_cache_job", world), \
                 patch.object(module, "_distribution_lost_for_job", object()), \
                 patch.object(module, "_group_cache", {}), \
-                patch.object(_distributedStreamer, "create_group", create_group):
+                patch.object(_distributedStreamer, "create_group", create_group), joining:
             builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
-            builder.wait()
             streamer = self.streamer(fills, copies=2, builder=builder)
             staging = (torch.zeros(16, dtype=torch.uint8), torch.zeros(16, dtype=torch.uint8),
                        torch.zeros(4, 4, dtype=torch.int64), torch.zeros(4, 4, dtype=torch.int64))
@@ -894,7 +972,7 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
                     self.tensors(streamer)
 
             self.assertTrue(module._distribution_is_lost())
-            self.assertEqual(caught.exception.delivered, {(4, 0), (4, 1)})
+            self.assertEqual(caught.exception.delivered, {(4, i) for i in range(6)})
             self.assertIs(streamer.distribution_group, group)
             self.assertTrue(self.source.closed)
             self.assertTrue(streamer.is_error)
@@ -903,8 +981,10 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
         fills = [early_fill(0)]
         world = object()
         group = MagicMock(name="nccl_group")
+        joined, joining = self.held_until_joined()
 
         def create_group(s, params):
+            joined.wait(10)
             s.distribution_group = group
             s.group_is_cached = False
             s.group_job = world
@@ -920,9 +1000,8 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
                 patch.object(module, "_cache_job", world), \
                 patch.object(module, "_distribution_lost_for_job", object()), \
                 patch.object(module, "_group_cache", {}), \
-                patch.object(_distributedStreamer, "create_group", create_group):
+                patch.object(_distributedStreamer, "create_group", create_group), joining:
             builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
-            builder.wait()
             streamer = self.streamer(fills, copies=0, builder=builder)
             streamer.group_size, streamer.rank = 2, 1
             staging = (torch.zeros(16, dtype=torch.uint8), torch.zeros(16, dtype=torch.uint8),
@@ -938,7 +1017,7 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
 
     def test_the_stream_joins_a_read_still_running_on_the_way_out(self):
         fills = [early_fill(2 * i) for i in range(3)]
-        streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=3), reads=10)
+        streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=4), reads=10)
         with self.patched(predicted_raises=RuntimeError("the first broadcast failed")):
             with self.assertRaisesRegex(RuntimeError, "first broadcast failed"):
                 self.tensors(streamer)
