@@ -103,6 +103,8 @@ extern "C" const char* runai_mock_s3_last_client_config_value(const char* key);
 extern "C" void runai_mock_s3_cleanup();
 extern "C" void runai_mock_s3_stop();
 extern "C" void runai_mock_s3_set_create_manager_response(int response_code);
+// Runs under the mock lock when an idle manager is about to be destroyed.
+extern "C" void runai_mock_s3_set_destroy_callback(void (*callback)());
 extern "C" bool runai_mock_s3_is_shutdown();
 // obj_open_backend and obj_close_backend calls that succeeded in this library copy
 extern "C" size_t runai_mock_s3_backend_opens();

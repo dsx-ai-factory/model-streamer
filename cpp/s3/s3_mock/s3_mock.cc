@@ -45,6 +45,7 @@ std::map<void *, MockManager *> __client_managers;
 std::map<void *, std::map<std::string, std::string>> __client_configs;
 std::map<uintptr_t, size_t> __backend_windows;
 std::atomic<int> __forced_manager_response{0};
+void (*__destroy_callback)() = nullptr;
 // obj_open_backend / obj_close_backend calls that succeeded. Every streamer opens its own backend, so several are open at once.
 std::atomic<size_t> __backend_opens(0);
 std::atomic<size_t> __backend_closes(0);
@@ -546,6 +547,12 @@ int runai_mock_s3_clients()
     return __mock_clients.size();
 }
 
+void runai_mock_s3_set_destroy_callback(void (*callback)())
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __destroy_callback = callback;
+}
+
 common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::ObjectManagerHandle_t manager)
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
@@ -557,6 +564,10 @@ common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::Obj
             LOG(ERROR) << "Cannot destroy mock manager with borrowed clients";
             return common::ResponseCode::BusyError;
         }
+    }
+    if (__destroy_callback != nullptr)
+    {
+        __destroy_callback();
     }
     for (auto it = __client_managers.begin(); it != __client_managers.end(); )
     {
@@ -713,6 +724,7 @@ void runai_mock_s3_cleanup()
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __destroy_callback = nullptr;
     __open_backend_handles.clear();
     __backend_windows.clear();
     __mock_failing_path.clear();

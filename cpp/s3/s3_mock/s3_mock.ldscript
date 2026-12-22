@@ -8,6 +8,7 @@
     global:
         runai_mock_s3_stop;
         runai_mock_s3_set_create_manager_response;
+        runai_mock_s3_set_destroy_callback;
         runai_mock_s3_clients;
         runai_mock_s3_set_response_time_ms;
         runai_mock_s3_set_inflight_window;

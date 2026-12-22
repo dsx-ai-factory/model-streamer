@@ -42,6 +42,7 @@ struct LiveStreamers
     std::map<impl::Streamer *, std::unique_ptr<impl::Streamer>> streamers;
     size_t closing = 0;
     bool exiting = false;
+    bool exit_cleanup_finished = false;
 };
 
 LiveStreamers & live_streamers()
@@ -64,17 +65,27 @@ void cleanup_streamers()
     remaining.clear();
     auto guard = std::unique_lock<std::mutex>(registry.mutex);
     registry.closed.wait(guard, [&registry]() { return registry.closing == 0; });
+    registry.exit_cleanup_finished = true;
+    registry.closed.notify_all();
 }
 
 void close_streamer(impl::Streamer * streamer)
 {
+    if (streamer == nullptr)
+    {
+        return;
+    }
     auto & registry = live_streamers();
     std::unique_ptr<impl::Streamer> owned;
     {
-        const auto guard = std::unique_lock<std::mutex>(registry.mutex);
+        auto guard = std::unique_lock<std::mutex>(registry.mutex);
         const auto entry = registry.streamers.find(streamer);
         if (entry == registry.streamers.end())
         {
+            registry.closed.wait(guard, [&registry]()
+            {
+                return !registry.exiting || registry.exit_cleanup_finished;
+            });
             return;
         }
         owned = std::move(entry->second);

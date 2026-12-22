@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 #include <cstdlib>
+#include <future>
 #include <unistd.h>
 #include <chrono>
 #include <map>
@@ -1372,6 +1373,59 @@ TEST(StreamerExitTest, OpenStreamersAreClosedBeforeBackendShutdown)
             ::_exit(6);
         }
         runai_file_streamer_end(first);
+        std::exit(0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+TEST(StreamerExitTest, EndWaitsForExitTeardown)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT({
+        ::alarm(15);
+        static std::promise<void> destroying;
+        static std::promise<void> release;
+        static auto released = release.get_future();
+        static std::thread observer;
+        static bool returned_early = false;
+        std::atexit([]()
+        {
+            observer.join();
+            if (returned_early)
+            {
+                ::_exit(2);
+            }
+        });
+
+        utils::Dylib library("libstreamers3.so");
+        library.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+        void * streamer = nullptr;
+        if (runai_file_streamer_start(&streamer) != 0 ||
+            runai_file_streamer_list_files(streamer, "s3://bucket/models/", 1,
+                nullptr, 0, nullptr, 0, [](const char *, size_t, void *) {}, nullptr) != 0)
+        {
+            ::_exit(3);
+        }
+        library.dlsym<void(*)(void(*)())>("runai_mock_s3_set_destroy_callback")([]()
+        {
+            runai_file_streamer_end(nullptr);
+            destroying.set_value();
+            released.wait();
+        });
+        observer = std::thread([streamer, begun = destroying.get_future()]() mutable
+        {
+            begun.wait();
+            std::promise<void> calling;
+            auto called = calling.get_future();
+            auto ending = std::async(std::launch::async, [streamer, &calling]()
+            {
+                calling.set_value();
+                runai_file_streamer_end(streamer);
+            });
+            called.wait();
+            returned_early = ending.wait_for(std::chrono::milliseconds(250)) == std::future_status::ready;
+            release.set_value();
+            ending.get();
+        });
         std::exit(0);
     }, ::testing::ExitedWithCode(0), "");
 }
