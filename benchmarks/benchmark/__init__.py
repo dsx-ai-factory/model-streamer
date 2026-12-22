@@ -63,6 +63,13 @@ VALIDATE_MAX_MIB = 128  # the largest tensor picked for that
 TIMEOUT_S = 3600  # allowed per run
 SCRATCH = "bench_scratch"  # where an s3:// model is downloaded to, unless --scratch-dir says otherwise
 S3_CALIBRATE_GIB = 64  # how much of an s3:// model an automatic calibration reads
+QUIET_S = 1.0  # how long a run watches the disk after its clock stopped
+BUSY_S = 0.25  # CPU seconds, and
+BUSY_SHARE = 0.01  # share of the time, that a thread the load started may still use after the clock, until validation ends
+QUIET_READ_MAX = 0.005  # of the model: more than this read from disk in that time is work done after the clock
+DISK_READ_MIN = 0.98  # a cold load from local disk that reads less of the model than this from the disk got the rest from memory
+LEFT_MAX_BYTES = 64 << 20  # more /dev/shm or locked memory in use after a run than before it is left by the run
+LEFT_WAIT_S = 15  # how long GPU memory and processes are given to go after a run
 GPU_IDLE_GIB = 1.0  # a GPU with more than this in use before the run is taken to be used by something else
 SKIPPED = 3  # exit status of a run that measured nothing because the model does not fit where it was to go
 

@@ -5,12 +5,13 @@ import json
 import os
 import resource
 import sys
+import threading
 import time
 import zlib
 
-from . import (GIB, TESTS, VALIDATE, VALIDATE_MAX_MIB, VLLM_OPTIONS, is_dist,
+from . import (BUSY_S, BUSY_SHARE, GIB, QUIET_S, TESTS, VALIDATE_MAX_MIB, VLLM_OPTIONS, is_dist,
                is_vllm, loader_of)
-from .files import is_remote, model_files, read_header, resident
+from .files import disk_read, disk_stats, is_remote, model_files, read_header, resident
 
 
 def thread_cpu():
@@ -19,12 +20,106 @@ def thread_cpu():
     out = {}
     for tid in os.listdir("/proc/self/task"):
         try:
-            s = open(f"/proc/self/task/{tid}/stat").read()
+            with open(f"/proc/self/task/{tid}/stat") as f:
+                s = f.read()
         except OSError:
             continue
         r = s[s.rindex(")") + 2:].split()
         out[tid] = (int(r[11]) / tick, int(r[12]) / tick)
     return out
+
+
+def thread_names(tids):
+    out = {}
+    for tid in tids:
+        try:
+            with open(f"/proc/self/task/{tid}/comm") as f:
+                out[tid] = f.read().strip()
+        except OSError:
+            pass
+    return out
+
+
+def thread_clock(tid):
+    """CPU seconds of a live thread of this process, to the nanosecond, from its CPU clock (the clock id is
+    Linux's MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)); None for a thread that is gone or a refused clock."""
+    try:
+        return time.clock_gettime(~int(tid) << 3 | 6)
+    except (OSError, OverflowError):
+        return None
+
+
+def thread_runtime():
+    """({thread id: CPU seconds} of this process's live threads, whether to the nanosecond): from their CPU
+    clocks, or from /proc's clock ticks where the kernel refuses those."""
+    if thread_clock(threading.get_native_id()) is None:
+        return {t: u + s for t, (u, s) in thread_cpu().items()}, False
+    clocks = {t: thread_clock(t) for t in os.listdir("/proc/self/task")}
+    return {t: s for t, s in clocks.items() if s is not None}, True
+
+
+def process_cpu():
+    """CPU seconds of this process, its ended threads included."""
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    return ru.ru_utime + ru.ru_stime
+
+
+def process_read():
+    """Bytes this process has had read from storage so far (read_bytes of /proc/self/io): other processes'
+    reads from the same disk are not in it. None where the kernel does not count it."""
+    try:
+        with open("/proc/self/io") as f:
+            return next(int(line.split()[1]) for line in f if line.startswith("read_bytes:"))
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+
+
+def start_thread_pool():
+    """Start PyTorch's intra-op threads before the load's threads are counted. A load's first parallel op
+    (on the host: touching every page) would start them, and validation keeps them busy after the clock."""
+    import torch
+    torch.ones(1 << 20).sum()
+
+
+def quiet(threads_before, wait_s=QUIET_S, read=process_read):
+    """What goes on in the wait_s after the clock stopped, when a loader that finished in time does nothing:
+    (bytes this process read from storage meanwhile, or None where that is not counted; {thread id: name} of
+    the threads started during the load that were alive at the clock's stop or after wait_s; the mark that
+    busy measures from)."""
+    cpu0 = thread_runtime()
+    total0, read0, since = process_cpu(), read(), time.monotonic()
+    left = thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before)
+    time.sleep(wait_s)
+    read1 = read()
+    left.update(thread_names(t for t in os.listdir("/proc/self/task") if t not in threads_before and t not in left))
+    return None if None in (read0, read1) else read1 - read0, left, (cpu0, total0, since)
+
+
+def quiet_report(after):
+    """What a run reports of quiet's window, measured after validation so that busy sees it through; nothing
+    without --strict, where quiet is not run."""
+    if after is None:
+        return {}
+    read, left, mark = after
+    return {"quiet_read_gib": None if read is None else round(read / GIB, 3),
+            "threads_left": sorted(left.values()), "threads_busy": busy(left, mark)}
+
+
+def busy(left, mark, share=BUSY_SHARE, min_s=BUSY_S):
+    """Names of the threads in left still working for the load since quiet's mark: a live one that used more
+    than share of the time and min_s of CPU, and the ended ones when the threads that ended since the mark
+    used more than that between them. A thread the load started may stay nearly idle, as a process group's
+    does, or end idle, as a communicator's watchdog does when its group is destroyed."""
+    (cpu0, precise0), total0, since = mark
+    total1 = process_cpu()  # before the threads' clocks, so that the ended threads' share is not overstated
+    cpu1, precise1 = thread_runtime()
+    limit = max(min_s, share * (time.monotonic() - since))
+    working = {t for t in left if t in cpu1 and cpu1[t] - cpu0.get(t, 0) > limit}
+    ended = [t for t in left if t not in cpu1]
+    if ended and precise0 and precise1:
+        if total1 - total0 - sum(s - cpu0.get(t, 0) for t, s in cpu1.items()) > limit:
+            working.update(ended)
+    return sorted(left[t] for t in working)
 
 
 # safetensors dtype names as torch names. A dtype that is not here is not compared.
@@ -45,10 +140,24 @@ def expected_tensors(ref):
 
 
 def pick(names, expected, count, max_mib):
-    """Spread `count` tensors of at most max_mib across `names`, deterministically."""
+    """Spread `count` tensors of at most max_mib across `names`, deterministically; all of them for "all"."""
+    if count == "all":
+        return set(names)
     small = [n for n in names if expected[n][1] <= max_mib << 20]
     step = max(1, len(small) // max(1, count))
     return set(small[::step][:count])
+
+
+def validate_count(a):
+    """--validate: a number of tensors, or "all"."""
+    return "all" if a.validate == "all" else int(a.validate)
+
+
+def share(names, rank, world, salt=""):
+    """The tensors rank keeps of a distributed load: those whose name, after the run's salt, hashes (crc32)
+    to rank mod world. A new salt is drawn for every run, so which rank keeps, and validates, a tensor
+    cannot be known before the load: a loader cannot get away with right bytes only where they are checked."""
+    return {n for n in names if zlib.crc32((salt + n).encode()) % world == rank}
 
 
 def facts(t):
@@ -58,6 +167,13 @@ def facts(t):
 
 def differs(got, want):
     return got[:2] != want[:2] or (want[2] is not None and got[2] != want[2])
+
+
+def placement(tensors, device):
+    """Errors for the tensors, (name, tensor-or-device) pairs, that are not on device: one left in host memory, or
+    mapped from the file, would only be read when it is validated, after the clock has stopped."""
+    bad = [(n, getattr(x, "device", x)) for n, x in tensors if getattr(x, "device", x) != device]
+    return [f"{bad[0][0]}: on {bad[0][1]}, not on {device} ({len(bad)} tensors)"] if bad else []
 
 
 def check(seen, kept, expected, where):
@@ -155,13 +271,17 @@ def single(a):
     import torch
     files, ref = model_files(a)
     expected, where = expected_tensors(ref)
-    keep = pick(sorted(expected), expected, VALIDATE, VALIDATE_MAX_MIB)
+    keep = pick(sorted(expected), expected, validate_count(a), VALIDATE_MAX_MIB)
     name, device = a.child, TESTS[a.child]["device"]
     if device == "cuda":
         torch.zeros(1, device="cuda")
+    start_thread_pool()
 
     held, kept, seen, nbytes = [], {}, {}, 0
+    stats = None if is_remote(a.model_dir) else disk_stats(files)
     ru0, th0 = resource.getrusage(resource.RUSAGE_SELF), thread_cpu()
+    threads0 = set(os.listdir("/proc/self/task"))
+    read0 = disk_read(stats)
     t0 = time.perf_counter()
     for tensor_name, t in load(loader_of(name), files, device):
         seen[tensor_name] = facts(t)
@@ -170,7 +290,9 @@ def single(a):
         if tensor_name in keep:
             kept[tensor_name] = t
     wall = time.perf_counter() - t0
+    read1 = disk_read(stats)
     ru1, th1 = resource.getrusage(resource.RUSAGE_SELF), thread_cpu()
+    after = quiet(threads0) if getattr(a, "strict", False) else None
 
     sys_by_thread = max(th1[t][1] - th0.get(t, (0, 0))[1] for t in th1)
     result = {
@@ -179,10 +301,13 @@ def single(a):
         "max_sys_thread_s": round(sys_by_thread, 2), "minor_faults": ru1.ru_minflt - ru0.ru_minflt,
         "peak_rss_gib": round(ru1.ru_maxrss / (1 << 20), 2),
         "page_cache_after_gib": None if is_remote(a.model_dir) else round(resident(files) / GIB, 2),
+        "disk_read_gib": None if read0 is None else round((read1 - read0) / GIB, 2),
         "validated": len(kept), "pkg": streamer_pkg() if loader_of(name) == "streamer" else None,
         "versions": versions(), "gpus": gpu_names() if device == "cuda" else None,
-        "errors": check(seen, kept, expected, where),
+        "errors": placement(zip(seen, held), torch.device(device, torch.cuda.current_device())
+                            if device == "cuda" else torch.device(device)) + check(seen, kept, expected, where),
     }
+    result.update(quiet_report(after))
     print("RESULT " + json.dumps(result), flush=True)
     sys.stdout.flush()
     os._exit(0)  # skip the loaders' teardown, which can hang where processes are not allowed to signal each other
@@ -192,8 +317,8 @@ def distributed(a):
     """One rank of a distributed test, started by torchrun.
 
     Every rank receives every tensor on its GPU, as a tensor-parallel engine's ranks do. Rank r keeps the
-    tensors whose name hashes (crc32) to r mod world (a 1/world share, so device memory is under real
-    pressure) and drops the rest. load_s is from a barrier before the load to a barrier after the last
+    tensors whose name, after a salt rank 0 draws for the run, hashes (crc32) to r mod world (a 1/world
+    share, so device memory is under real pressure) and drops the rest. load_s is from a barrier before the load to a barrier after the last
     tensor, i.e. the slowest rank.
 
     The clock starts where it does for a loader inside an engine. The job's NCCL group is created as
@@ -213,21 +338,30 @@ def distributed(a):
     files, ref = model_files(a)
     expected, where = expected_tensors(ref)
     names = sorted(expected)
-    keep = {n for n in names if zlib.crc32(n.encode()) % world == rank}
-    chosen = pick([n for n in names if n in keep], expected, -(-VALIDATE // world), VALIDATE_MAX_MIB)
+    lineup = dist.new_group(backend="gloo")
+    salt = [os.urandom(8).hex() if rank == 0 else None]
+    dist.broadcast_object_list(salt, src=0, group=lineup)  # before the clock
+    keep = share(names, rank, world, salt[0])
+    count = validate_count(a)
+    chosen = pick([n for n in names if n in keep], expected, count if count == "all" else -(-count // world),
+                  VALIDATE_MAX_MIB)
     loader = loader_of(a.child)
 
-    kept, seen, nbytes = {}, {}, 0
+    kept, seen, devices, nbytes = {}, {}, {}, 0
     torch.zeros(1, device="cuda")
-    lineup = dist.new_group(backend="gloo")
+    start_thread_pool()
     engine = dist.new_group(backend="nccl")  # stands for the engine's own communicator; never the loader's
+    stats = disk_stats(files) if rank == 0 and not is_remote(a.model_dir) else None
     dist.barrier(group=engine)
     dist.barrier(group=lineup)
     torch.cuda.synchronize()
     ru0 = resource.getrusage(resource.RUSAGE_SELF)
+    threads0 = set(os.listdir("/proc/self/task"))
+    read0 = disk_read(stats)
     t0 = time.perf_counter()
     for name, t in load(loader, files, "cuda", distributed=True):
         seen[name] = facts(t)
+        devices[name] = t.device
         nbytes += seen[name][1]
         if name in keep:
             kept[name] = t
@@ -235,17 +369,24 @@ def distributed(a):
     t_rank = time.perf_counter() - t0
     dist.barrier(group=lineup)
     wall = time.perf_counter() - t0
+    read1 = disk_read(stats)
     ru1 = resource.getrusage(resource.RUSAGE_SELF)
+    after = None
+    if getattr(a, "strict", False):
+        after = quiet(threads0)  # on every rank, so that no rank is validating (reading the files) meanwhile
+        dist.barrier(group=lineup)
 
-    errors = check(seen, {n: kept[n] for n in chosen if n in kept}, expected, where)
+    errors = placement(devices.items(), torch.device("cuda", local))
+    errors += check(seen, {n: kept[n] for n in chosen if n in kept}, expected, where)
     kept_gib = sum(t.numel() * t.element_size() for t in kept.values()) / GIB
     r = {"rank": rank, "rank_s": round(t_rank, 3), "load_s": round(wall, 3), "gib": round(nbytes / GIB, 2),
-         "tensors": len(seen), "kept_gib": round(kept_gib, 2), "validated": len(chosen),
+         "tensors": len(seen), "kept_gib": round(kept_gib, 2), "validated": len(chosen), "salt": salt[0],
+         "disk_read_gib": None if read0 is None else round((read1 - read0) / GIB, 2),
          "cpu_s": round(ru1.ru_utime + ru1.ru_stime - ru0.ru_utime - ru0.ru_stime, 2),
          "peak_rss_gib": round(ru1.ru_maxrss / (1 << 20), 2),
          "peak_gpu_gib": round(torch.cuda.max_memory_allocated() / GIB, 2),
          "pkg": streamer_pkg() if loader == "streamer" else None, "versions": versions(), "gpus": gpu_names(),
-         "errors": errors}
+         "errors": errors, **quiet_report(after)}
     out = [None] * world
     dist.all_gather_object(out, r)
     if rank == 0:
