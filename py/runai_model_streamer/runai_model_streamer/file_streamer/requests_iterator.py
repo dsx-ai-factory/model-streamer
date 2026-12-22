@@ -810,8 +810,8 @@ def _ring_sizing(
     # implies one buffer - which is what the two safetensors metadata reads are on every model load.
     #
     # Note N x B is an ALLOCATION, not a bytes-in-flight figure. On THIS path - a binding limit, so the
-    # ring recycles - requests fall short of a full buffer because tensors are indivisible, so the
-    # read-ahead is less than the limit. (The span path above is different: sizing the buffer to fit
+    # ring recycles - tensors are indivisible, so a request can fall short of a full buffer and the
+    # read-ahead can be less than the limit. (The span path above is different: sizing the buffer to fit
     # the stream also happens to pack it well.) That gap is the cost of
     # fixed-size buffers and is not recoverable by changing N: N is already the maximum over every legal
     # buffer size, since min(target, budget // B) is non-increasing in B and B is either the smallest
