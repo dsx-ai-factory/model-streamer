@@ -525,6 +525,29 @@ On by default. Turning it off yields each tensor as soon as its read finishes.
 
 `1` (ordered)
 
+### RUNAI_STREAMER_LOG_LEVEL
+
+The minimum level of the streamer's logs. The native engine and the Python package read it
+separately:
+
+| Value | Native engine | Python package (`runai_model_streamer` logger) |
+|---|---|---|
+| Names accepted | `SPAM`, `DEBUG`, `INFO`, `WARNING`, `ERROR`, exactly as written | Level names Python's `logging` knows, such as `DEBUG` or `CRITICAL`; the standard names in any case. `SPAM` is used as `DEBUG` |
+| Unset or empty | `WARNING` | `INFO` |
+| `NOTSET` | `WARNING`, silently | No level of its own: the parent logger's level applies, usually the root's `WARNING` |
+| Any other value | `WARNING`, silently | `INFO`, with an error naming the value |
+
+To see either on stderr, set `RUNAI_STREAMER_LOG_TO_STDERR=1`.
+
+#### Values accepted
+
+Native engine: `SPAM`, `DEBUG`, `INFO`, `WARNING`, `ERROR`, exactly as written. Python package: any
+level name its `logging` knows, plus `SPAM`.
+
+#### Default value
+
+`WARNING` for the native engine, `INFO` for the Python package
+
 ### AWS_ENDPOINT_URL
 
 Overrides url endpoint for reading from S3 compatible object store
