@@ -141,6 +141,37 @@ class TestOwnAll(unittest.TestCase):
             [16, 17, 18, 19],
         ])
 
+    def test_iter_owned_pulls_sources_lazily_one_batch_at_a_time(self):
+        slab = torch.arange(20, dtype=torch.uint8)
+        pulled = []
+
+        def sources():
+            for start in range(0, 20, 4):
+                pulled.append(start)
+                yield slab[start:start + 4].as_subclass(_FakeCudaTensor)
+
+        gen = _distributedStreamer.iter_owned(sources(), batch_bytes=8)
+        self.assertEqual(pulled, [])
+        self.assertEqual(next(gen).tolist(), [0, 1, 2, 3])
+        # The first batch closes when the third source would overflow it; nothing beyond is read.
+        self.assertEqual(pulled, [0, 4, 8])
+        self.assertEqual(next(gen).tolist(), [4, 5, 6, 7])
+        self.assertEqual(pulled, [0, 4, 8])
+        self.assertEqual([t.tolist() for t in gen],
+                         [[8, 9, 10, 11], [12, 13, 14, 15], [16, 17, 18, 19]])
+
+    def test_iter_owned_flushes_batch_before_host_or_oversized_buffer(self):
+        slab = torch.arange(24, dtype=torch.uint8)
+        views = [
+            slab[0:2].as_subclass(_FakeCudaTensor),
+            slab[2:4].as_subclass(_FakeCudaTensor),
+            slab[4:6],
+            slab[6:8].as_subclass(_FakeCudaTensor),
+            slab[8:24].as_subclass(_FakeCudaTensor),
+        ]
+        owned = [t.tolist() for t in _distributedStreamer.iter_owned(views, batch_bytes=8)]
+        self.assertEqual(owned, [v.tolist() for v in views])
+
     def test_iter_owned_clones_oversized_tensors_lazily_without_foreach(self):
         slab = torch.arange(30, dtype=torch.uint8)
         views = [

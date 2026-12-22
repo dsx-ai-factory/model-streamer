@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Any, Dict, List, Iterator, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Iterator, NamedTuple, Optional, Tuple
 import torch
 import torch.distributed as dist
 import os
@@ -1698,35 +1698,39 @@ class _distributedStreamer:
         return destinations
 
     @staticmethod
-    def iter_owned(buffers: List[torch.Tensor],
+    def iter_owned(buffers: Iterable[torch.Tensor],
                    batch_bytes: int = _OWN_ALL_BATCH_BYTES) -> Iterator[torch.Tensor]:
         """Yield private copies of buffers in memory-bounded batches.
 
-        Small and medium CUDA buffers are copied together via own_all() up to batch_bytes per
-        batch, and each reference is cleared from the batch list as it is yielded so sequential
-        callers do not hold an entire slot's worth of extra device memory at once. Host buffers
-        and single buffers at or above batch_bytes are cloned lazily one at a time.
+        Consumes buffers lazily: at most one batch of sources (plus the one that closes it) is held
+        at a time. Small CUDA buffers are copied together via own_all() up to batch_bytes per batch,
+        and each result is dropped from the batch as it is yielded so sequential callers do not
+        hold an entire slot's worth of extra device memory at once. Host buffers and single buffers
+        at or above batch_bytes are cloned one at a time.
         """
-        n = len(buffers)
-        i = 0
-        while i < n:
-            if not buffers[i].is_cuda or buffers[i].nbytes >= batch_bytes:
-                yield _distributedStreamer.own(buffers[i])
-                i += 1
+        pending: List[torch.Tensor] = []
+        pending_bytes = 0
+        for buffer in buffers:
+            size = buffer.nbytes
+            single = not buffer.is_cuda or size >= batch_bytes
+            if pending and (single or pending_bytes + size > batch_bytes):
+                batch = _distributedStreamer.own_all(pending)
+                pending = []
+                pending_bytes = 0
+                batch.reverse()
+                while batch:
+                    yield batch.pop()
+            if single:
+                yield _distributedStreamer.own(buffer)
                 continue
-            end = i
-            total = 0
-            while end < n and buffers[end].is_cuda:
-                size = buffers[end].nbytes
-                if end > i and total + size > batch_bytes:
-                    break
-                total += size
-                end += 1
-            batch = _distributedStreamer.own_all(buffers[i:end])
+            pending.append(buffer)
+            pending_bytes += size
+        if pending:
+            batch = _distributedStreamer.own_all(pending)
+            pending = []
             batch.reverse()
             while batch:
                 yield batch.pop()
-            i = end
 
     def stream_predicted(self, source, received_buffer: torch.Tensor, send_stream,
                          outstanding: List, owned: bool = False) -> Iterator:
@@ -1773,7 +1777,7 @@ class _distributedStreamer:
             # Does not block the host: it makes this stream wait on the collective, so the clones
             # the caller makes below are ordered after it.
             work.wait()
-            views = [buffer[row.offset: row.offset + row.size] for row in rows]
+            views = (buffer[row.offset: row.offset + row.size] for row in rows)
             # Each batch's copies are enqueued after work.wait() and before the event below is
             # recorded or the buffer is posted into again.
             items = self.iter_owned(views) if owned else views
@@ -1958,7 +1962,7 @@ class _distributedStreamer:
 
                 # yield
                     rows = batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist()
-                    views = [sent[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows]
+                    views = (sent[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows)
                     items = self.iter_owned(views) if owned else views
                     for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, items):
                         yield orig_req_idx, orig_chunk_idx, view
@@ -1998,7 +2002,7 @@ class _distributedStreamer:
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Received data of size {humanize.naturalsize(total_data_size)}")
 
                 rows = received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist()
-                views = [received_data_buf_view[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows]
+                views = (received_data_buf_view[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows)
                 items = self.iter_owned(views) if owned else views
                 for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, items):
                     yield orig_req_idx, orig_chunk_idx, view
