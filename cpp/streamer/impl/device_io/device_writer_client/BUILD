@@ -7,6 +7,7 @@ runai_cc_auto_library(
     name = "device_writer_client",
     deps = [
         "//common/device",
+        "//device",
         "//streamer/impl/device_io/event_pool",
         "//streamer/impl/device_io/device_writer",
         "//streamer/impl/device_io/staging_pool",

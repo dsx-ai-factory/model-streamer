@@ -34,6 +34,7 @@ class MockDevice : public Device
 {
  public:
     common::ResponseCode bind_thread() override;
+    bool local_cpus(cpu_set_t & cpus) const override;
     common::ResponseCode get_attribute(Attribute attribute, int & value) const override;
     common::ResponseCode memory_info(size_t & free_bytes, size_t & total_bytes) const override;
 
@@ -61,6 +62,11 @@ class MockDevice : public Device
     // --- what a test asserts on ---
 
     std::atomic<unsigned> bind_calls{0};
+
+    // The CPUs local_cpus reports. Empty, as for a host with no topology, unless a test sets it.
+    cpu_set_t local_cpu_set;
+    bool has_local_cpus = false;
+    mutable std::atomic<unsigned> local_cpus_calls{0};
     std::atomic<unsigned> host_allocs{0};       // one per SLAB, not per buffer
     std::atomic<unsigned> host_frees{0};
     std::atomic<unsigned> streams_created{0};
