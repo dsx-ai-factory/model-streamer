@@ -470,7 +470,7 @@ than the largest range the caller asks for.
 The streamer may use fewer than asked where the device cannot hold that many, where the request has
 too few ranges to fill them, or where the value is above `1024`. When unset and a single range is
 larger than the 8-buffer share of the ring target, the default count is lowered so total ring
-memory stays within the 4-buffer footprint for that range.
+memory stays within the larger of the ring target and four times that range.
 
 > [!NOTE]
 > Under distributed streaming every rank must be given the same value. It decides the buffer size

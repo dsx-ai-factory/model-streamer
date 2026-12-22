@@ -49,8 +49,8 @@ RUNAI_STREAMER_DEVICE_RING_SLOTS_ENV_VAR_NAME = "RUNAI_STREAMER_DEVICE_RING_SLOT
 # Eight slots of a smaller size when the ring target sets the slot size: a slot is released sooner,
 # so the readers find a free slot earlier and each broadcast moves less data, for the same total
 # memory. When a single large range forces a slot bigger than the 8-slot share and this setting is
-# unset, device_ring_sizing caps the default count to keep total ring memory within the 4-slot
-# footprint for that range.
+# unset, device_ring_sizing caps the default count so total ring memory stays within the larger of
+# the ring target and four times that range.
 DEFAULT_DEVICE_RING_SLOTS = 8
 _DEFAULT_LARGE_RANGE_RING_SLOTS = 4
 
