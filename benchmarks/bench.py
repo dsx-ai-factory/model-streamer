@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """Measure how fast a model loads here, as a share of what this machine can do.
 
@@ -11,6 +12,7 @@ Linux only. Needs torch, safetensors and runai_model_streamer (torch with NCCL f
     python3 bench.py /mnt/models/Qwen3-8B --loaders all    compared with safetensors and InstantTensor
     python3 bench.py /mnt/models/Qwen3-8B --vllm           and the same loads inside vLLM
     python3 bench.py s3://bucket/Qwen3-8B                  the same from S3
+    python3 bench.py az://container/Qwen3-8B               the same from Azure Blob Storage
 
 By default only the streamer is measured, on its own. Every run is a fresh process on a cold page
 cache, and its tensors are checked against safetensors. suite.sh is the daily run of three models, with one report.
@@ -46,7 +48,7 @@ def check_installed():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model", nargs="?", metavar="MODEL",
-                    help="directory with *.safetensors files, or s3://bucket/prefix")
+                    help="directory with *.safetensors files, s3://bucket/prefix, or az://container/prefix")
     ap.add_argument("--model-dir", help=argparse.SUPPRESS)  # the older spelling of MODEL
     ap.add_argument("--nproc", type=int, help="run the distributed tests on this many ranks, one GPU each")
     ap.add_argument("--device", choices=("cpu", "cuda"),
@@ -60,9 +62,9 @@ def main():
                     help="set for every measured process (repeatable)")
     ap.add_argument("--vllm-args", default="", metavar="JSON",
                     help='extra vLLM engine options for the vLLM tests, e.g. \'{"trust_remote_code": true}\'')
-    ap.add_argument("--ref-dir", help="local copy of an s3:// model, for tensor names and validation "
+    ap.add_argument("--ref-dir", help="local copy of a remote (s3:// or az://) model, for tensor names and validation "
                                       "(default: downloaded once to the scratch directory)")
-    ap.add_argument("--scratch-dir", help=f"where an s3:// model is downloaded to (default: {SCRATCH} here)")
+    ap.add_argument("--scratch-dir", help=f"where a remote (s3:// or az://) model is downloaded to (default: {SCRATCH} here)")
     ap.add_argument("--profile", help=f"machine profile from calibrate.py (default: {DEFAULT_PROFILE} here, "
                                       "made by calibrating first when it is missing)")
     ap.add_argument("--no-calibrate", action="store_true",

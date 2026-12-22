@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """The runner and the report with the measured processes stubbed out: no torch, GPU or Linux needed.
 
@@ -528,6 +529,58 @@ class RunnerTest(unittest.TestCase):
 
     def test_an_s3_run_without_an_s3_ceiling_is_not_scored(self):
         self.assertEqual(profile.ceilings_for("streamer_cpu", PROFILE, remote=True)[0], None)  # no S3 ceiling
+
+    def test_an_azure_model_is_remote_scored_and_reported(self):
+        az_profile = dict(
+            PROFILE,
+            host={"hostname": profile.platform.node(),
+                  "azure": {"uri": "az://models/other", "endpoint": "https://acct.blob.core.windows.net"}},
+            params={**PROFILE["params"], "azure_best": {"concurrency_per_object": 16, "part_mib": 32, "objects": 5}},
+            ceilings_gibps={**PROFILE["ceilings_gibps"], "azure_get_parallel": 2.0},
+        )
+        # Profile matching checks Azure container & endpoint
+        a = argparse.Namespace(model_dir="az://models/Qwen")
+        with mock.patch("calibration.azure.azure_endpoint", return_value="https://acct.blob.core.windows.net"):
+            self.assertIsNone(profile.profile_mismatch(az_profile, a, "azure"))
+        with mock.patch("calibration.azure.azure_endpoint", return_value="https://other.blob.core.windows.net"):
+            self.assertIn("endpoint", profile.profile_mismatch(az_profile, a, "azure"))
+        self.assertIn("container", profile.profile_mismatch(az_profile, argparse.Namespace(model_dir="az://other/Qwen"), "azure"))
+
+        # ceilings_for scores Azure runs against azure_get_parallel
+        self.assertEqual(profile.ceilings_for("streamer_cpu", az_profile, remote="azure")[0], "azure_get_parallel")
+        self.assertEqual(profile.ceilings_for("streamer_cuda", az_profile, remote="azure")[0], "azure_get_parallel")
+
+        # Without azcopy, only streamer can run against az://
+        with mock.patch.object(runner.shutil, "which", return_value=None):
+            self.assertIn("azcopy", runner.unavailable(a, "safetensors_cuda", remote="azure"))
+            self.assertIsNone(runner.unavailable(a, "streamer_cuda", remote="azure"))
+
+        # Verify runner.download() multiplies objects * concurrency_per_object for single-process azcopy
+        scratch = os.path.join(self.dir.name, "scratch_az")
+        with mock.patch("calibration.azure.azure_download", return_value=(0, "")) as az_dl:
+            secs, err = runner.download("az://models/Qwen", scratch, az_profile)
+        self.assertIsNone(err)
+        self.assertIsNotNone(secs)
+        az_dl.assert_called_once_with(
+            "az://models/Qwen", scratch, concurrency=80, part_mib=32, include_pattern="*.safetensors"
+        )
+
+        # Full runner + markdown report for an az:// model
+        with mock.patch.object(runner, "download", return_value=(12.0, None)) as download, \
+                mock.patch.object(runner, "clear"):
+            code, out = self.run_bench(gpus=1, repeats=1, device="cuda", prof=az_profile,
+                                       model_dir="az://models/Qwen", ref_dir=self.dir.name, scratch_dir=scratch)
+        self.assertEqual(code, 0)
+        self.assertEqual(download.call_count, 2)  # safetensors + instanttensor, not streamer
+        by = {s["test"]: s for s in out["results"]}
+        self.assertEqual(by["streamer_cuda"]["ceiling"]["name"], "azure_get_parallel")
+        with open(os.path.splitext(self.out)[0] + ".md") as f:
+            page = f.read()
+        self.assertIn("- Azure: 2 GiB/s parallel GET with azcopy", page)
+        self.assertIn("## Test on Azure Blob Storage (2 GiB/s parallel GET with azcopy)", page)
+        self.assertIn("downloaded to local disk with azcopy, with the aggregate concurrency the calibration "
+                      "measured as fastest (80 parts of 32 MiB in flight)", page)
+        self.assertIsNone(markdown._page_cache([out]))
 
 
 if __name__ == "__main__":

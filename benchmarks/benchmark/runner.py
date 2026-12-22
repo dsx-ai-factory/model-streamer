@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """The benchmark itself: which tests to run, and one fresh measured process per run."""
 import importlib.util
@@ -15,7 +16,7 @@ import time
 
 from . import (ENTRY, GIB, GPU_IDLE_GIB, SCRATCH, SKIPPED, TESTS, TIMEOUT_S, group_of, is_dist, is_vllm,
                loader_of)
-from .files import describe, evict, is_remote, model_files
+from .files import describe, evict, model_files, remote_kind, remote_scheme
 from .profile import get_profile
 from .report import report
 
@@ -101,10 +102,16 @@ def misfit(group, size_gib, nproc=None):
 
 
 def has_config(model, remote):
-    """Whether config.json is next to the weights, which vLLM needs. In a bucket it is looked for with
-    s5cmd; without s5cmd it is taken to be there, and vLLM says so itself when it is not."""
-    if not remote:
+    """Whether config.json is next to the weights, which vLLM needs. In remote storage it is looked for
+    with s5cmd or azcopy; without the CLI it is taken to be there, and vLLM says so itself when it is not."""
+    scheme = remote_kind(remote, model)
+    if not scheme:
         return os.path.exists(os.path.join(model, "config.json"))
+    if scheme == "azure":
+        if not shutil.which("azcopy"):
+            return True
+        from calibration.azure import azure_has_object
+        return azure_has_object(model, "config.json")
     if not shutil.which("s5cmd"):
         return True
     from calibration.s3 import s5cmd
@@ -113,7 +120,7 @@ def has_config(model, remote):
 
 def unavailable(a, test, remote=False):
     """Why a test cannot run here, or None. Its loader has to be installed, and a loader that reads only
-    local files needs s5cmd to download an s3:// model first."""
+    local files needs s5cmd (for s3://) or azcopy (for az://) to download a remote model first."""
     if loader_of(test) == "instanttensor" and importlib.util.find_spec("instanttensor") is None:
         return f"instanttensor is not installed in this Python ({sys.executable}): pip install instanttensor"
     if is_vllm(test):
@@ -121,19 +128,41 @@ def unavailable(a, test, remote=False):
             return f"vllm is not installed in this Python ({sys.executable}): pip install vllm"
         if not has_config(a.model_dir, remote):
             return f"the model's config.json is not in {a.model_dir}, next to the weights"
-    if remote and loader_of(test) != "streamer" and not shutil.which("s5cmd"):
-        return "it reads local files, and downloading the s3:// model needs s5cmd on PATH (pip install s5cmd)"
+    scheme = remote_kind(remote, getattr(a, "model_dir", ""))
+    if scheme and loader_of(test) != "streamer":
+        tool, uri_label, install = (
+            ("azcopy", "az://", "https://aka.ms/downloadazcopy-v10-linux")
+            if scheme == "azure" else ("s5cmd", "s3://", "pip install s5cmd")
+        )
+        if not shutil.which(tool):
+            return f"it reads local files, and downloading the {uri_label} model needs {tool} on PATH ({install})"
     return None
 
 
 def download(uri, scratch, profile):
-    """Download an s3:// model's *.safetensors files into the emptied scratch directory with s5cmd:
-    (seconds, None), or (None, why it failed). The files in flight, the parts in flight per file and
-    the part size are the profile's best S3 setting when it has one, so that the download asks of the
-    storage what the calibration found it serves fastest."""
+    """Download a remote model's *.safetensors files into the emptied scratch directory with s5cmd or azcopy:
+    (seconds, None), or (None, why it failed). The parts in flight and part size are the profile's best
+    remote setting when it has one, so that the download asks of the storage what the calibration found
+    it serves fastest."""
+    clear(scratch)
+    if remote_scheme(uri) == "azure":
+        from calibration.azure import azure_download
+        best = ((profile or {}).get("params") or {}).get("azure_best") or {}
+        # azure_read runs one azcopy per object with concurrency_per_object each; a single
+        # prefix copy needs the aggregate concurrency across all objects.
+        total_conc = best.get("objects", 8) * best.get("concurrency_per_object", 8)
+        t0 = time.perf_counter()
+        rc, err = azure_download(
+            uri, scratch,
+            concurrency=total_conc,
+            part_mib=best.get("part_mib", 8),
+            include_pattern="*.safetensors",
+        )
+        if rc:
+            return None, f"azcopy could not download {uri}: {err}"
+        return time.perf_counter() - t0, None
     from calibration.s3 import s5cmd
     best = ((profile or {}).get("params") or {}).get("s3_best") or {}
-    clear(scratch)
     cmd = s5cmd("--numworkers", str(best.get("objects", 16)), "cp", "-c", str(best.get("concurrency_per_object", 8)),
                 "-p", str(best.get("part_mib", 8)), f"{uri.rstrip('/')}/*.safetensors", scratch.rstrip("/") + "/")
     t0 = time.perf_counter()
@@ -149,12 +178,21 @@ WEIGHTS = ("*.safetensors", "*.bin", "*.pt", "*.pth", "*.ckpt", "*.gguf", "*.h5"
 
 
 def download_rest(uri, scratch):
-    """Download what an s3:// model has besides weights (config.json and the like, which vLLM needs
+    """Download what a remote model has besides weights (config.json and the like, which vLLM needs
     next to them) into the scratch directory: (seconds, what it added there, None), or
     (None, [], why it failed)."""
-    from calibration.s3 import s5cmd
     before = set(os.listdir(scratch))
     t0 = time.perf_counter()
+    if remote_scheme(uri) == "azure":
+        from calibration.azure import azure_download
+        rc, err = azure_download(uri, scratch, exclude_pattern=";".join(WEIGHTS))
+        took = time.perf_counter() - t0
+        added = [os.path.join(scratch, name) for name in sorted(set(os.listdir(scratch)) - before)]
+        if rc:
+            remove(added)
+            return None, [], f"azcopy could not download the files next to the weights of {uri}: {err}"
+        return took, added, None
+    from calibration.s3 import s5cmd
     exclude = [arg for pattern in WEIGHTS for arg in ("--exclude", pattern)]
     p = subprocess.run(s5cmd("cp", *exclude, f"{uri.rstrip('/')}/*", scratch.rstrip("/") + "/"),
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -382,11 +420,11 @@ def vllm_record(a, test, raw, out, err, warnings, download_s=None):
     return r, facts
 
 
-def prepare_s3(a):
-    """What an s3:// model needs on this machine: a scratch directory for the loaders that read only
-    local files, and a local copy of the files for the tensor names and for validation. Without
-    --ref-dir that copy is downloaded once, into the scratch directory, and removed after the run.
-    Returns the directory to remove, or None."""
+def prepare_remote(a):
+    """What a remote (s3:// or az://) model needs on this machine: a scratch directory for the loaders
+    that read only local files, and a local copy of the files for the tensor names and for validation.
+    Without --ref-dir that copy is downloaded once, into the scratch directory, and removed after the
+    run. Returns the directory to remove, or None."""
     a.scratch_dir = a.scratch_dir or SCRATCH
     if a.ref_dir:
         if os.path.realpath(a.ref_dir) == os.path.realpath(a.scratch_dir):
@@ -394,11 +432,19 @@ def prepare_s3(a):
                      "before each download, which would delete the reference copy")
         os.makedirs(a.scratch_dir, exist_ok=True)  # calibration writes its test files here
         return None
-    if not shutil.which("s5cmd"):
-        sys.exit("an s3:// model needs s5cmd on PATH to fetch a reference copy (pip install s5cmd), "
-                 "or a local copy of the same files given with --ref-dir")
-    from calibration.s3 import s3_objects
-    size = sum(n for _, n in s3_objects(a.model_dir))
+    scheme = remote_scheme(a.model_dir)
+    if scheme == "azure":
+        if not shutil.which("azcopy"):
+            sys.exit("an az:// model needs azcopy on PATH to fetch a reference copy "
+                     "(https://aka.ms/downloadazcopy-v10-linux), or a local copy of the same files given with --ref-dir")
+        from calibration.azure import azure_objects
+        size = sum(n for _, n in azure_objects(a.model_dir))
+    else:
+        if not shutil.which("s5cmd"):
+            sys.exit("an s3:// model needs s5cmd on PATH to fetch a reference copy (pip install s5cmd), "
+                     "or a local copy of the same files given with --ref-dir")
+        from calibration.s3 import s3_objects
+        size = sum(n for _, n in s3_objects(a.model_dir))
     os.makedirs(a.scratch_dir, exist_ok=True)
     free = shutil.disk_usage(a.scratch_dir).free
     if free < 2.1 * size:  # the reference copy, and the copy each download-then-load run makes
@@ -413,9 +459,12 @@ def prepare_s3(a):
     return ref
 
 
+prepare_s3 = prepare_remote
+
+
 def main(a):
-    remote = is_remote(a.model_dir)
-    fetched = prepare_s3(a) if remote else None
+    remote = remote_scheme(a.model_dir)
+    fetched = prepare_remote(a) if remote else None
     try:
         run(a, remote)
     finally:
@@ -439,8 +488,10 @@ def run(a, remote):
         os.makedirs(a.log_dir, exist_ok=True)
 
     profile, profile_path = get_profile(a, remote)
-    if remote and profile and not profile["ceilings_gibps"].get("s3_get_parallel"):
+    if remote == "s3" and profile and not profile["ceilings_gibps"].get("s3_get_parallel"):
         print("warning: the profile has no s3_get_parallel; run calibrate.py with --s3-uri", file=sys.stderr)
+    elif remote == "azure" and profile and not profile["ceilings_gibps"].get("azure_get_parallel"):
+        print("warning: the profile has no azure_get_parallel; run calibrate.py with --azure-uri", file=sys.stderr)
 
     runs_of = {n: [] for n in names}
     strategy_of = {n: set() for n in names}

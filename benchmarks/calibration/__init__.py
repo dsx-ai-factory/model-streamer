@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-License-Identifier: Apache-2.0
 """Measure what this machine can physically do, one module per stage, into a machine profile."""
 import json
@@ -12,13 +13,14 @@ from datetime import datetime, timezone
 
 GIB = 2**30
 
-from . import disk, gpu, host, memory, s3  # noqa: E402 - the stages take GIB from here
+from . import azure, disk, gpu, host, memory, s3  # noqa: E402 - the stages take GIB from here
 
 SCHEMA = 1
 CEILINGS = ["disk_direct_read_parallel", "disk_direct_read_single", "disk_buffered_read_cold",
             "host_first_touch_1t", "host_first_touch_nt",
             "host_memcpy_1t", "host_memcpy_nt", "h2d_pinned", "h2d_pageable",
-            "s3_get_single", "s3_get_parallel"]
+            "s3_get_single", "s3_get_parallel",
+            "azure_get_single", "azure_get_parallel"]
 
 
 def median_of(values):
@@ -61,6 +63,14 @@ def run(a):
         os.makedirs(a.path, exist_ok=True)
     if a.s3_uri and not shutil.which("s5cmd"):
         sys.exit("--s3-uri needs s5cmd on PATH (pip install s5cmd)")
+    if getattr(a, "azure_uri", None):
+        try:
+            azure.parse_azure_uri(a.azure_uri)
+            azure.validate_env()
+        except ValueError as exc:
+            sys.exit(str(exc))
+        if not shutil.which("azcopy"):
+            sys.exit("--azure-uri needs azcopy on PATH (https://aka.ms/downloadazcopy-v10-linux)")
 
     meter = Meter(a.repeats)
     disk_read = None
@@ -76,19 +86,22 @@ def run(a):
     if "gpu" not in skip:
         gpu.measure(meter)
     s3_params, s3_best = s3.measure(meter, a) if a.s3_uri else (None, None)
+    azure_params, azure_best = azure.measure(meter, a) if getattr(a, "azure_uri", None) else (None, None)
 
     info = host.host_info(a.path or ".")
     if "disk" in skip:
         info.pop("storage", None)
     if s3_params:
         info["s3"] = s3_params
+    if azure_params:
+        info["azure"] = azure_params
     profile = {
         "schema": SCHEMA, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "host": info,
         "params": {"repeats": a.repeats, "files": a.files, "file_gib": round(file_size / GIB, 3),
                    "mem_gib": round(mem_gib, 2), "threads": a.threads,
                    "disk_tool": None if "disk" in skip else disk.version(), "disk_read": disk_read,
-                   "s3_best": s3_best},
+                   "s3_best": s3_best, "azure_best": azure_best},
         "ceilings_gibps": {n: median_of(meter.raw.get(n, [])) for n in CEILINGS},
         "raw_gibps": meter.raw, "notes": meter.notes,
     }
