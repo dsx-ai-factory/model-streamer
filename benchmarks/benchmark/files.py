@@ -58,6 +58,56 @@ def read_header(path):
     return header
 
 
+def _device_stats(dev):
+    """The /sys stat files for one st_dev, or None where its block device has no readable counter."""
+    try:
+        base = os.path.realpath(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
+        own = [os.path.join(base, "stat")]
+        if not os.path.exists(own[0]):
+            return None
+        slaves = os.path.join(base, "slaves")
+        members = [os.path.join(slaves, m, "stat") for m in sorted(os.listdir(slaves))] if os.path.isdir(slaves) else []
+        if members and not disk_read(own):
+            return members if all(os.path.exists(m) for m in members) else None
+        return own
+    except (OSError, ValueError):
+        return None
+
+
+def disk_stats(paths):
+    """The /sys stat files whose read counters cover every block device holding paths (one path or a
+    sequence of them): each distinct backing device once, or its RAID / device-mapper members when it
+    keeps no counters of its own. None when any file's device cannot be told, as for a network
+    filesystem or without /sys."""
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    if not paths:
+        return None
+    try:
+        devs = list(dict.fromkeys(os.stat(p).st_dev for p in paths))
+    except OSError:
+        return None
+    stats = []
+    for dev in devs:
+        one = _device_stats(dev)
+        if not one:
+            return None
+        stats.extend(one)
+    return list(dict.fromkeys(stats))
+
+
+def disk_read(stats):
+    """Bytes read so far from the devices of disk_stats (sectors read, the third field, are 512 bytes),
+    by anyone on the machine; None without stats."""
+    if not stats:
+        return None
+    total = 0
+    for s in stats:
+        with open(s) as f:
+            total += int(f.read().split()[2]) * 512
+    return total
+
+
 def resident(paths):
     """Bytes of the files that are in the page cache, from mincore."""
     import ctypes
@@ -84,11 +134,14 @@ def resident(paths):
 
 
 def evict(paths):
-    """Drop the files from the page cache. Returns the bytes still resident afterwards."""
+    """Drop the files from the page cache. Returns the bytes still resident afterwards, or None where this
+    user cannot tell: Linux answers mincore on a file only to a user who may write it (or root), and shows
+    every page as resident to anyone else. posix_fadvise drops the pages for any reader."""
+    visible = os.geteuid() == 0 or all(os.access(p, os.W_OK) for p in paths)
     for p in paths:
         fd = os.open(p, os.O_RDONLY)
         try:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(fd)
-    return resident(paths)
+    return resident(paths) if visible else None
