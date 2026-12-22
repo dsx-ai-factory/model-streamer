@@ -433,4 +433,63 @@ TEST_F(ClientMgrTest, StopDuringClientCreationRejectsTheClient)
     EXPECT_EQ(manager.size(), 0u);
 }
 
+TEST_F(ClientMgrTest, DestroyKeepsBorrowedAndIdleClientsAlive)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto guarded = new ClientMgrHelper;
+    auto borrowed = guarded->pop(config);
+    auto idle = guarded->pop(config);
+    guarded->push(idle);
+
+    ASSERT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::BusyError);
+    EXPECT_EQ(guarded->size(), 2u);
+    EXPECT_EQ(guarded->unused(), 1u);
+    EXPECT_EQ(borrowed->manager(), guarded);
+    EXPECT_FALSE(borrowed->stopped);
+    EXPECT_EQ(guarded->pop(config), idle);
+    guarded->push(idle);
+    guarded->push(borrowed);
+    EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
+}
+
+TEST_F(ClientMgrTest, DestroyDuringClientCreationIsRejected)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto guarded = new ClientMgrHelper;
+    std::promise<void> started;
+    std::promise<void> finish;
+    auto release = finish.get_future();
+    Helper::create_hook = [&]() { started.set_value(); release.wait(); };
+    auto result = std::async(std::launch::async, [&]() { return guarded->pop(config); });
+    const auto status = started.get_future().wait_for(std::chrono::seconds(10));
+    EXPECT_EQ(status, std::future_status::ready);
+    if (status == std::future_status::ready)
+    {
+        EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::BusyError);
+    }
+    finish.set_value();
+    Helper * client = nullptr;
+    EXPECT_NO_THROW(client = result.get());
+    Helper::create_hook = nullptr;
+    EXPECT_NE(client, nullptr);
+    if (client != nullptr)
+    {
+        guarded->push(client);
+    }
+    EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
+}
+
+TEST_F(ClientMgrTest, FailedCreationDoesNotPreventDestruction)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto guarded = new ClientMgrHelper;
+    Helper::create_hook = []() { throw std::runtime_error("client construction failed"); };
+    EXPECT_THROW(guarded->pop(config), std::runtime_error);
+    Helper::create_hook = nullptr;
+    EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
+}
+
 }; //namespace runai::llm::streamer::common

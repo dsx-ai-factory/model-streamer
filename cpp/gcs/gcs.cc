@@ -178,7 +178,7 @@ common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::Obj
     common::ResponseCode ret = common::ResponseCode::Success;
     try
     {
-        delete static_cast<GCSClientMgr *>(manager);
+        ret = GCSClientMgr::destroy(static_cast<GCSClientMgr *>(manager));
     }
     catch(const std::exception & e)
     {

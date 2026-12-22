@@ -92,4 +92,20 @@ TEST_F(BackendManagerTest, ReuseAndStopAreLocalToTheManager)
     EXPECT_EQ(rejected, nullptr);
 }
 
+TEST_F(BackendManagerTest, DestroyRejectsBorrowedClient)
+{
+    ASSERT_EQ(s3::obj_manager_get_client(managers[0], backends[0], &config, &clients[0]), Code::Success);
+    const auto result = obj_destroy_manager(managers[0]);
+    if (result == Code::Success)
+    {
+        managers[0] = nullptr;
+        clients[0] = nullptr;
+    }
+    ASSERT_EQ(result, Code::BusyError);
+    ASSERT_EQ(obj_release_client(clients[0]), Code::Success);
+    clients[0] = nullptr;
+    ASSERT_EQ(obj_destroy_manager(managers[0]), Code::Success);
+    managers[0] = nullptr;
+}
+
 }

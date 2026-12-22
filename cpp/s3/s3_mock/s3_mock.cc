@@ -550,6 +550,14 @@ common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::Obj
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
     auto owner = static_cast<MockManager *>(manager);
+    for (const auto & [client, client_manager] : __client_managers)
+    {
+        if (client_manager == owner && __mock_unused.count(client) == 0)
+        {
+            LOG(ERROR) << "Cannot destroy mock manager with borrowed clients";
+            return common::ResponseCode::BusyError;
+        }
+    }
     for (auto it = __client_managers.begin(); it != __client_managers.end(); )
     {
         if (it->second == owner)

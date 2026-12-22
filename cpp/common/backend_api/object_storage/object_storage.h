@@ -198,7 +198,7 @@ ResponseCode_t obj_wait_for_completions(
  */
 ResponseCode_t obj_manager_stop(ObjectManagerHandle_t manager);
 
-/** Destroys this manager and its clients, after all borrowed clients are released. */
+/** Destroys an idle manager; BusyError leaves it intact while clients are borrowed or being created. */
 ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
 
 // --- File Listing ---

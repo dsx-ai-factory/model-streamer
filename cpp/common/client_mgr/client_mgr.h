@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <type_traits>
@@ -18,6 +19,7 @@
 #include "common/exception/exception.h"
 #include "common/backend_api/object_storage/object_storage.h"
 #include "utils/logging/logging.h"
+#include "utils/scope_guard/scope_guard.h"
 
 namespace runai::llm::streamer::common
 {
@@ -55,6 +57,8 @@ struct ClientMgr
     T* pop(const common::backend_api::ObjectClientConfig_t & config);
     void push(T* client);
 
+    static ResponseCode destroy(ClientMgr* manager);
+
     void clear();
 
     void stop();
@@ -65,6 +69,7 @@ struct ClientMgr
  private:
     mutable std::mutex _mutex;
     bool _stopped = false;
+    unsigned _creating_clients = 0;
 
     std::set<T*> _unused_clients;
     std::map<T*, std::unique_ptr<T>> _clients;
@@ -87,6 +92,7 @@ unsigned ClientMgr<T, ClientType>::unused()
 template <typename T, const char* ClientType>
 T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t & config)
 {
+    std::optional<utils::ScopeGuard> creation_finished;
     {
         const auto guard = std::unique_lock<std::mutex>(_mutex);
 
@@ -121,6 +127,12 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
 
             _clients.erase(ptr);
         }
+        creation_finished.emplace([this]()
+        {
+            const auto guard = std::unique_lock<std::mutex>(_mutex);
+            --_creating_clients;
+        });
+        ++_creating_clients;
     }
 
     LOG(DEBUG) << "Creating client for endpoint " << config.endpoint_url;
@@ -144,6 +156,26 @@ void ClientMgr<T, ClientType>::push(T* client)
     const auto guard = std::unique_lock<std::mutex>(_mutex);
     ASSERT(client != nullptr && client->manager() == this);
     _unused_clients.insert(client);
+}
+
+template <typename T, const char* ClientType>
+ResponseCode ClientMgr<T, ClientType>::destroy(ClientMgr* manager)
+{
+    if (manager == nullptr)
+    {
+        return ResponseCode::Success;
+    }
+    {
+        const auto guard = std::unique_lock<std::mutex>(manager->_mutex);
+        if (manager->_creating_clients != 0 || manager->_clients.size() != manager->_unused_clients.size())
+        {
+            LOG(ERROR) << "Cannot destroy " << ClientType << " manager with borrowed clients or clients being created";
+            return ResponseCode::BusyError;
+        }
+        manager->_stopped = true;
+    }
+    delete manager;
+    return ResponseCode::Success;
 }
 
 template <typename T, const char* ClientType>

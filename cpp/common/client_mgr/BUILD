@@ -10,6 +10,7 @@ runai_cc_auto_library(
     deps = [
         "//common/backend_api/object_storage",
         "//common/exception",
+        "//utils/scope_guard",
     ]
 )
 runai_cc_test(

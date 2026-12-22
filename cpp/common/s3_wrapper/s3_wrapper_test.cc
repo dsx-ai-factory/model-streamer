@@ -330,6 +330,20 @@ TEST_F(PluginRegistryTest, FailedManagerCreationClosesBackend)
     EXPECT_NO_THROW(BackendContext::make(ObjectPluginType::ObjStorageS3));
 }
 
+TEST_F(PluginRegistryTest, FailedDestructionKeepsTheManagerForRetry)
+{
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    const auto manager = context->manager_handle();
+    const S3ClientWrapper::Params params(std::make_shared<StorageUri>("s3://bucket/path"), Credentials(), 1024, 1);
+    {
+        S3ClientWrapper client(context, params);
+        EXPECT_THROW(context->cleanup(), Exception);
+        EXPECT_EQ(context->manager_handle(), manager);
+    }
+    EXPECT_NO_THROW(context->cleanup());
+    EXPECT_EQ(context->manager_handle(), nullptr);
+}
+
 TEST_F(PluginRegistryTest, UnknownMockManagerReturnsError)
 {
     auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
