@@ -10,8 +10,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "utils/temp/env/env.h"
+#include "utils/temp/file/file.h"
 
 namespace runai::llm::streamer::device::cuda
 {
@@ -202,6 +204,28 @@ TEST_F(CudaDeviceTest, Local_Cpus_Caches_The_Lookup_Per_Device)
     EXPECT_FALSE(device.local_cpus(cpus));
     EXPECT_FALSE(device.local_cpus(cpus));
     EXPECT_EQ(Recorded::attribute_calls, first_calls);
+}
+
+TEST_F(CudaDeviceTest, Local_Cpus_Reads_And_Keeps_The_Sysfs_Topology)
+{
+    _lib.cuDeviceGetAttribute = &stub_attribute;
+    utils::temp::Dir sysfs;
+    utils::temp::Dir entry(sysfs.path, "ffff:ff:1f.0");
+    const std::string list = "2-3,6\n";
+    utils::temp::File cpulist(entry.path, "local_cpulist", std::vector<uint8_t>(list.begin(), list.end()));
+    CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate, sysfs.path);
+
+    for (int call = 0; call < 3; ++call)
+    {
+        cpu_set_t cpus;
+        CPU_ZERO(&cpus);
+        ASSERT_TRUE(device.local_cpus(cpus));
+        EXPECT_EQ(CPU_COUNT(&cpus), 3);
+        EXPECT_TRUE(CPU_ISSET(2, &cpus));
+        EXPECT_TRUE(CPU_ISSET(3, &cpus));
+        EXPECT_TRUE(CPU_ISSET(6, &cpus));
+    }
+    EXPECT_EQ(Recorded::attribute_calls, 3u);
 }
 
 TEST(CpuListTest, Parses_Ranges_And_Singles)

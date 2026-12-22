@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <utility>
 
 #include "utils/env/env.h"
 #include "utils/logging/logging.h"
@@ -101,11 +102,12 @@ PinnedMode pinned_mode()
     return PinnedMode::Allocate;
 }
 
-CudaDevice::CudaDevice(const CudaLib & lib, CUdevice device, CUcontext context, PinnedMode mode) :
+CudaDevice::CudaDevice(const CudaLib & lib, CUdevice device, CUcontext context, PinnedMode mode, std::string sysfs_pci_root) :
     _lib(lib),
     _device(device),
     _context(context),
-    _pinned_mode(mode)
+    _pinned_mode(mode),
+    _sysfs_pci_root(std::move(sysfs_pci_root))
 {
 }
 
@@ -149,7 +151,7 @@ bool CudaDevice::query_local_cpus(cpu_set_t & cpus) const
     char name[32] = {};
     std::snprintf(name, sizeof(name), "%04x:%02x:%02x.0", static_cast<unsigned>(domain), static_cast<unsigned>(bus), static_cast<unsigned>(slot));
 
-    std::ifstream file(std::string("/sys/bus/pci/devices/") + name + "/local_cpulist");
+    std::ifstream file(_sysfs_pci_root + "/" + name + "/local_cpulist");
     std::string list;
     if (!file || !std::getline(file, list))
     {

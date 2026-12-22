@@ -36,7 +36,8 @@ bool parse_cpu_list(const std::string & text, cpu_set_t & cpus);
 class CudaDevice : public Device
 {
  public:
-    CudaDevice(const CudaLib & lib, CUdevice device, CUcontext context, PinnedMode mode);
+    CudaDevice(const CudaLib & lib, CUdevice device, CUcontext context, PinnedMode mode,
+               std::string sysfs_pci_root = "/sys/bus/pci/devices");
     ~CudaDevice() override;
 
     common::ResponseCode bind_thread() override;
@@ -74,6 +75,7 @@ class CudaDevice : public Device
     const CUdevice          _device;
     const CUcontext         _context;
     const PinnedMode        _pinned_mode;
+    const std::string       _sysfs_pci_root;
     mutable std::once_flag  _local_cpus_once;
     mutable bool            _has_local_cpus = false;
     mutable cpu_set_t       _local_cpus{};
