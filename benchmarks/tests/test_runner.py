@@ -611,6 +611,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(runner.after_the_clock(ranks), ["0.3 GiB read from disk in the 1 s after the clock stopped"])
         self.assertEqual(runner.after_the_clock([dict(r, quiet_read_gib=None) for r in ranks]), [])
 
+    @unittest.skipUnless(os.path.isdir("/proc/self/task"), "needs Linux")
     def test_quiet_counts_only_this_processs_own_reads(self):
         from benchmark import worker
         before = set(os.listdir("/proc/self/task"))

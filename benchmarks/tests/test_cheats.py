@@ -5,7 +5,9 @@ safetensors (skipped without them):
 
     python3 -m unittest discover -s benchmarks/tests
 """
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -104,6 +106,28 @@ class CheatTest(unittest.TestCase):
         self.assertEqual((read, len(left)), (0, 1))
         self.assertEqual(self.errors(loaded), [])
         self.assertEqual(self.worker.busy(left, mark), [])
+
+    def test_validation_on_torchs_thread_pool_is_not_work_after_the_clock(self):
+        # a fresh process: in this one, earlier tests may have started the pool already
+        script = (
+            "import json, os, sys, torch\n"
+            "from benchmark import worker\n"
+            "if sys.argv[1] == 'started': worker.start_thread_pool()\n"
+            "before = set(os.listdir('/proc/self/task'))\n"
+            "loaded = torch.randn(1 << 22).to(torch.bfloat16)\n"
+            "loaded.reshape(-1).view(torch.uint8)[::4096].sum()\n"  # an honest host load touches every page
+            "_, left, mark = worker.quiet(before, 0.01, read=lambda: None)\n"
+            "ref = loaded.clone()\n"
+            "for _ in range(5): torch.equal(loaded.view(torch.uint8), ref.view(torch.uint8))\n"  # validation
+            "print(json.dumps([torch.get_num_threads(), len(left), worker.busy(left, mark)]))\n")
+
+        def load(pool):
+            out = subprocess.run([sys.executable, "-c", script, pool], capture_output=True, text=True, check=True,
+                                 env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)))
+            return json.loads(out.stdout)
+        threads, left, _ = load("cold")
+        self.assertEqual(left, threads - 1)  # the pool would be counted as the load's threads
+        self.assertEqual(load("started")[1:], [0, []])
 
     def test_reading_the_model_after_the_clock_is_caught(self):
         from benchmark import runner

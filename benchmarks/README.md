@@ -84,25 +84,31 @@ When another process already holds memory on a GPU the tests load to, the
 benchmark warns before it starts and records it in the results, because the
 numbers are then not those of an idle machine.
 
-Every run validates `--validate` tensors byte for byte, and checks that
-every tensor reached the destination device. With `--strict`, each run also
-gets these checks, which a default run skips so that it adds no waits or
-warnings:
+Every run of a single-process or distributed test validates `--validate`
+tensors byte for byte, and checks that every tensor reached the destination
+device. The vLLM tests do neither: their tensors stay inside vLLM.
+
+With `--strict`, runs also get these checks, which a default run skips so
+that it adds no waits or warnings. Every test, the vLLM tests included, gets
+these two:
 
 - Before the run, the GPUs it loads to must be idle: no memory in use and no
-  processes on them.
-- After the run, it must leave nothing behind: no processes in its session,
-  no GPU memory or GPU processes, and no growth in `/dev/shm` or locked
-  memory. The benchmark gives the machine up to 15 s to get back to that
-  state. A clean run moves on at once.
+  processes on them. After the run, it must leave nothing behind: no
+  processes in its session, no GPU memory or GPU processes, and no growth in
+  `/dev/shm` or locked memory. The benchmark gives the machine up to 15 s to
+  get back to that state. A clean run moves on at once.
+- No package other than the streamer under test may be a local build.
+
+The single-process and distributed tests also get these two:
+
 - A cold load from local disk must read at least 98% of the model from the
   disk (the device's `/sys/dev/block` counters).
 - For 1 s after the clock stops, the measured process must stay quiet: it
   reads nothing from storage (its own `read_bytes` in `/proc/self/io`,
   so other processes' I/O does not count), and the threads the load started
   do no more work up to the end of validation. A thread that ends idle, as a
-  communicator's watchdog does, is not counted.
-- No package other than the streamer under test may be a local build.
+  communicator's watchdog does, is not counted, and neither is PyTorch's
+  thread pool, which validation uses: it is started before the load.
 
 A failed check is a warning, and with `--strict` every warning fails its
 run.

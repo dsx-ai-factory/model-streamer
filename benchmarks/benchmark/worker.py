@@ -74,6 +74,13 @@ def process_read():
         return None
 
 
+def start_thread_pool():
+    """Start PyTorch's intra-op threads before the load's threads are counted. A load's first parallel op
+    (on the host: touching every page) would start them, and validation keeps them busy after the clock."""
+    import torch
+    torch.ones(1 << 20).sum()
+
+
 def quiet(threads_before, wait_s=QUIET_S, read=process_read):
     """What goes on in the wait_s after the clock stopped, when a loader that finished in time does nothing:
     (bytes this process read from storage meanwhile, or None where that is not counted; {thread id: name} of
@@ -268,6 +275,7 @@ def single(a):
     name, device = a.child, TESTS[a.child]["device"]
     if device == "cuda":
         torch.zeros(1, device="cuda")
+    start_thread_pool()
 
     held, kept, seen, nbytes = [], {}, {}, 0
     stats = None if is_remote(a.model_dir) else disk_stats(files[0])
@@ -341,6 +349,7 @@ def distributed(a):
 
     kept, seen, devices, nbytes = {}, {}, {}, 0
     torch.zeros(1, device="cuda")
+    start_thread_pool()
     engine = dist.new_group(backend="nccl")  # stands for the engine's own communicator; never the loader's
     stats = disk_stats(files[0]) if rank == 0 and not is_remote(a.model_dir) else None
     dist.barrier(group=engine)
