@@ -207,13 +207,16 @@ Since version 0.18.0
 
 Controls how many asynchronous readers serve each mount. A reader is a thread with its own queue.
 
-One mount, one reader, is the default. Storage that answers many requests at once - a scale-out
-filer, or a striped local array - can be read faster by several readers than by one, because a
-single reader can only have its own queue's worth of requests outstanding.
+Unset, every streamer process reads each mount with two readers, whatever the number of processes on
+the node. Storage that answers many requests at once - a scale-out filer, or a striped local array -
+is read faster by several readers than by one, because a single thread submitting, completing and
+copying becomes the limit before the storage does. The queue depth is shared between the readers,
+so two readers do not put more requests in flight than one.
 
-The value is for the NODE, not for one process, and is divided between the streamer processes on
-it the same way `RUNAI_STREAMER_FS_QUEUE_DEPTH` is. Eight readers over eight processes is one each;
-over two processes it is four each.
+When set, the value is for the NODE, not for one process, and is divided between the streamer
+processes on it the same way `RUNAI_STREAMER_FS_QUEUE_DEPTH` is. Eight readers over eight processes
+is one each; over two processes it is four each. Set it to `1` (or to the number of streamer processes
+on the node) to run one reader per mount in each process.
 
 The division drops a remainder. Each process gets the whole part of the share, so the mount is read
 by that number times the processes on the node: twelve readers over eight processes is one each, and
@@ -239,7 +242,7 @@ Positive integer, at most 64. A larger value is capped, with a warning. Zero is 
 
 #### Default value
 
-1
+2 per process (not divided between the processes on the node)
 
 ### RUNAI_STREAMER_CHUNK_BYTESIZE
 

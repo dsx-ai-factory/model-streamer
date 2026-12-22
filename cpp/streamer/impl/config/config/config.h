@@ -49,7 +49,7 @@ struct Config
            std::string fs_no_register_buffers = default_fs_no_register_buffers,
            bool fs_register_buffers = default_fs_register_buffers,
            bool fs_direct_async = default_fs_direct_async,
-           unsigned long fs_workers_per_mount_node = 1);
+           unsigned long fs_workers_per_mount_node = 0);
     Config(bool enforce_minimum = true);
 
  private:
@@ -57,11 +57,12 @@ struct Config
     static std::vector<std::string> split_types(const std::string & value);
 
  public:
-    // What RUNAI_STREAMER_FS_WORKERS_PER_MOUNT asks of the NODE, floored at one and capped. Held so
-    // a malformed value is rejected while a Config is being built, where runai_file_streamer_start
-    // turns it into InvalidParameterError naming the variable - the request path would report
-    // UnknownError, which tells a caller to abandon the streamer. NOT the number a process uses:
-    // that is fs_workers_per_mount(), which divides this late.
+    // What RUNAI_STREAMER_FS_WORKERS_PER_MOUNT asks of the NODE, floored at one and capped, or 0
+    // when unset (each process then uses default_fs_workers_per_process). Held so a malformed value
+    // is rejected while a Config is being built, where runai_file_streamer_start turns it into
+    // InvalidParameterError naming the variable - the request path would report UnknownError, which
+    // tells a caller to abandon the streamer. NOT the number a process uses: that is
+    // fs_workers_per_mount(), which divides this late.
     unsigned fs_workers_per_mount_node;
 
  private:
@@ -135,11 +136,16 @@ struct Config
     // useful on a mount, and still a number a node can allocate.
     static constexpr unsigned max_fs_workers_per_mount = 64;
 
+    // Readers per async mount in each process when RUNAI_STREAMER_FS_WORKERS_PER_MOUNT is unset.
+    static constexpr unsigned default_fs_workers_per_process = 2;
+
     // RUNAI_STREAMER_FS_WORKERS_PER_MOUNT: how many independent readers one mount gets.
     //
-    // One is the default, and it is one thread with one ring. On storage fast enough to outrun a
-    // single thread - a scale-out filer answers many parallel requests far better than one stream -
-    // several workers read it the way several processes would, each owning its own engine.
+    // Unset, each PROCESS gets default_fs_workers_per_process readers per async mount, whatever the
+    // tensor parallelism. When set, the value is node-wide and divided between the processes (at
+    // least one each). One thread with one ring cannot keep a striped NVMe array or a scale-out
+    // filer busy - several workers read it the way several processes would, each owning its own
+    // engine. The queue depth stays a shared budget, so more readers do not mean more in flight.
     //
     // READ IN TWO PLACES and so defined in one: the pools build this many threads per mount, and
     // the assigner must cut that mount's work into this many workloads or the extra threads have
@@ -149,8 +155,6 @@ struct Config
     // RUNAI_STREAMER_PROCESS_GROUP_SIZE - which the Python layer does not write until it streams,
     // long after a Config exists. Resolving it here would read the unset default and skip the
     // division. The same reason AsyncIoSettings is built on the first workload.
-    //
-    // Costs pinned memory and queue depth per worker, so it is opt in.
     static unsigned fs_workers_per_mount();
 
     // Caps a worker count at max_concurrency and narrows it, naming the variable it came from. Takes
