@@ -97,6 +97,9 @@ struct PluginLibrary
    PluginApi api;
 
  private:
+   friend struct PluginRegistry;
+   bool _exit_cleanup_registered = false;
+
    // Every entry point is required: a missing one fails the load, before any client is created or any read
    // is submitted (a full-API conformance check on the plugin).
    void resolve_api();
@@ -109,6 +112,9 @@ struct PluginRegistry
    using Loader = std::function<std::shared_ptr<PluginLibrary>(const ObjectPluginType &)>;
 
    static PluginRegistry & instance();
+
+   void set_process_exit_cleanup(void (*cleanup)());
+   common::ResponseCode register_process_exit_cleanup(const std::shared_ptr<PluginLibrary> & library);
 
    // Returns the loaded library of this type, loading it on first call. Concurrent callers of one type load
    // it once; callers of other types do not wait. A load that throws is not recorded: the next caller retries.
@@ -141,6 +147,7 @@ struct PluginRegistry
    std::mutex _mutex;
    std::map<PluginID, std::shared_ptr<Entry>> _entries;
    Loader _loader;
+   void (*_exit_cleanup)() = nullptr;
 };
 
 // Owns one streamer's backend and manager; client wrappers share the context.

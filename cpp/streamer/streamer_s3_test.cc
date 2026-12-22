@@ -6,6 +6,8 @@
 #include "streamer/streamer.h"
 
 #include <gtest/gtest.h>
+#include <cstdlib>
+#include <unistd.h>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -1303,3 +1305,75 @@ TEST_F(StreamerTest, ListFiles_S3_ErrorPropagates)
 }
 
 }; // namespace runai::llm::streamer
+
+namespace runai::llm::streamer
+{
+
+TEST(StreamerExitTest, OpenStreamersAreClosedBeforeBackendShutdown)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT({
+        ::alarm(15);
+        utils::Dylib library("libstreamers3.so");
+        library.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+        library.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>(
+            "runai_s3_mock_set_backend_shutdown_policy")(
+                common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
+
+        void * first = nullptr;
+        void * second = nullptr;
+        if (runai_file_streamer_start(&first) != 0 || runai_file_streamer_start(&second) != 0)
+        {
+            ::_exit(3);
+        }
+        if (runai_file_streamer_list_files(first, "gs://bucket/models/", 1,
+            nullptr, 0, nullptr, 0, [](const char *, size_t, void *) {}, nullptr) != 0)
+        {
+            ::_exit(4);
+        }
+        // Each plugin needs an exit hook after its own initialization.
+        std::atexit([]()
+        {
+            utils::Dylib library("libstreamers3.so");
+            auto clients = library.dlsym<int(*)()>("runai_mock_s3_clients");
+            auto opens = library.dlsym<size_t(*)()>("runai_mock_s3_backend_opens");
+            auto closes = library.dlsym<size_t(*)()>("runai_mock_s3_backend_closes");
+            if (clients() != 0 || opens() != closes())
+            {
+                ::_exit(2);
+            }
+        });
+        if (runai_file_streamer_list_files(second, "s3://bucket/models/", 1,
+            nullptr, 0, nullptr, 0, [](const char *, size_t, void *) {}, nullptr) != 0)
+        {
+            ::_exit(4);
+        }
+        library.dlsym<void(*)(bool)>("runai_mock_s3_hold_completions")(true);
+        auto waiting = library.dlsym<unsigned(*)()>("runai_mock_s3_waiting_for_completions");
+        const char * paths[] = {"s3://bucket/object"};
+        unsigned counts[] = {1};
+        size_t offsets[] = {0};
+        size_t sizes[] = {16};
+        char buffer[16] = {};
+        void * destinations[] = {buffer};
+        SubmissionId id = 0;
+        if (runai_file_streamer_request(second, &id, 1, paths, counts, offsets, sizes,
+            destinations, RunaiFileStreamerDevice{}) != 0)
+        {
+            ::_exit(5);
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (waiting() == 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        if (waiting() == 0)
+        {
+            ::_exit(6);
+        }
+        runai_file_streamer_end(first);
+        std::exit(0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+}

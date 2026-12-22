@@ -173,6 +173,27 @@ PluginRegistry & PluginRegistry::instance()
     return registry;
 }
 
+void PluginRegistry::set_process_exit_cleanup(void (*cleanup)())
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    _exit_cleanup = cleanup;
+}
+
+common::ResponseCode PluginRegistry::register_process_exit_cleanup(const std::shared_ptr<PluginLibrary> & library)
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    if (_exit_cleanup != nullptr && !library->_exit_cleanup_registered)
+    {
+        // Register after backend initialization so streamers close before the SDK shuts down.
+        if (std::atexit(_exit_cleanup) != 0)
+        {
+            return common::ResponseCode::UnknownError;
+        }
+        library->_exit_cleanup_registered = true;
+    }
+    return common::ResponseCode::Success;
+}
+
 void PluginRegistry::set_loader(Loader loader)
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
@@ -310,7 +331,11 @@ BackendContext::BackendContext(std::shared_ptr<PluginLibrary> library) :
         PluginRegistry::instance().release_if_unused(type);
         throw Exception(ret);
     }
-    ret = _library->api.create_manager(&_manager_handle);
+    ret = PluginRegistry::instance().register_process_exit_cleanup(_library);
+    if (ret == ResponseCode::Success)
+    {
+        ret = _library->api.create_manager(&_manager_handle);
+    }
     if (ret != ResponseCode::Success)
     {
         _library->api.close_backend(_backend_handle);
