@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Uploads through the S3 plugin's own entry points, against the SeaweedFS that `make s3` starts.
+
+The plugin is called directly, with ctypes: the streamer's write calls are built on these entry points.
+"""
+
+import ctypes
+import os
+import threading
+import unittest
+import uuid
+
+import boto3
+from botocore.exceptions import ClientError
+
+SUCCESS = 0
+FAILED = ctypes.c_size_t(-1).value
+MIB = 1024 * 1024
+
+SOURCE = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_char), ctypes.c_size_t)
+DONE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int)
+
+
+class ConfigParam(ctypes.Structure):
+    _fields_ = [("key", ctypes.c_char_p), ("value", ctypes.c_char_p)]
+
+
+class ClientConfig(ctypes.Structure):
+    _fields_ = [
+        ("endpoint_url", ctypes.c_char_p),
+        ("default_storage_chunk_size", ctypes.c_size_t),
+        ("initial_params", ctypes.POINTER(ConfigParam)),
+        ("num_initial_params", ctypes.c_uint),
+        ("concurrent_readers", ctypes.c_uint),
+    ]
+
+
+def plugin_path():
+    directory = os.getenv("S3_PLUGIN_DIR")
+    if not directory:
+        import runai_model_streamer.libstreamer as libstreamer
+        directory = os.path.join(os.path.dirname(libstreamer.__file__), "lib")
+    return os.path.join(directory, "libstreamers3.so")
+
+
+class Upload:
+    """One object handed to the plugin by a source callback, and the result the plugin reports."""
+
+    def __init__(self, data, fail_at=None):
+        self.data = data
+        self.offset = 0
+        # the source fails at the first call that starts at or past this offset
+        self.fail_at = fail_at
+        self.result = None
+        self.ended = threading.Event()
+        self.source = SOURCE(self._read)
+        self.done = DONE(self._done)
+
+    def _read(self, _context, destination, length):
+        if self.fail_at is not None and self.offset >= self.fail_at:
+            return FAILED
+        count = min(length, len(self.data) - self.offset)
+        ctypes.memmove(destination, self.data[self.offset:self.offset + count], count)
+        self.offset += count
+        return count
+
+    def _done(self, _context, result):
+        self.result = result
+        self.ended.set()
+
+
+class TestS3Upload(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.bucket = os.environ["AWS_BUCKET"]
+        cls.endpoint = os.environ["AWS_ENDPOINT_URL"]
+        cls.s3 = boto3.client(
+            "s3",
+            endpoint_url=cls.endpoint,
+            aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+        )
+
+        cls.plugin = ctypes.CDLL(plugin_path())
+        cls.plugin.obj_upload_start.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, SOURCE, ctypes.c_void_p, DONE, ctypes.c_void_p]
+
+        cls.backend = ctypes.c_void_p()
+        assert cls.plugin.obj_open_backend(ctypes.byref(cls.backend)) == SUCCESS
+        cls.manager = ctypes.c_void_p()
+        assert cls.plugin.obj_create_manager(ctypes.byref(cls.manager)) == SUCCESS
+
+        cls.params = (ConfigParam * 3)(
+            ConfigParam(b"access_key_id", os.environ["AWS_ACCESS_KEY_ID"].encode()),
+            ConfigParam(b"secret_access_key", os.environ["AWS_SECRET_ACCESS_KEY"].encode()),
+            ConfigParam(b"region", b"us-east-1"),
+        )
+        cls.config = ClientConfig(cls.endpoint.encode(), 8 * MIB, cls.params, 3, 1)
+
+    @classmethod
+    def tearDownClass(cls):
+        assert cls.plugin.obj_destroy_manager(cls.manager) == SUCCESS
+        assert cls.plugin.obj_close_backend(cls.backend) == SUCCESS
+
+    def setUp(self):
+        self.key = f"upload/{uuid.uuid4().hex}"
+        self.path = f"s3://{self.bucket}/{self.key}".encode()
+        self.client = ctypes.c_void_p()
+        self.assertEqual(
+            self.plugin.obj_manager_get_write_client(
+                self.manager, self.backend, ctypes.byref(self.config), ctypes.byref(self.client)),
+            SUCCESS)
+
+    def tearDown(self):
+        self.assertEqual(self.plugin.obj_release_client(self.client), SUCCESS)
+
+    def upload(self, data, total_size, fail_at=None):
+        upload = Upload(data, fail_at)
+        self.assertEqual(
+            self.plugin.obj_upload_start(self.client, self.path, total_size, upload.source, None, upload.done, None),
+            SUCCESS)
+        self.assertTrue(upload.ended.wait(120), "the upload did not end")
+        return upload
+
+    def stored(self):
+        return self.s3.get_object(Bucket=self.bucket, Key=self.key)["Body"].read()
+
+    def assert_not_stored(self):
+        with self.assertRaises(ClientError) as raised:
+            self.s3.head_object(Bucket=self.bucket, Key=self.key)
+        self.assertEqual(raised.exception.response["ResponseMetadata"]["HTTPStatusCode"], 404)
+
+    def test_object_of_several_parts(self):
+        # the default part size of a write client is 16 MiB
+        data = os.urandom(40 * MIB + 123)
+        upload = self.upload(data, len(data))
+        self.assertEqual(upload.result, SUCCESS)
+        self.assertEqual(self.stored(), data)
+
+    def test_small_object(self):
+        data = os.urandom(1000)
+        upload = self.upload(data, len(data))
+        self.assertEqual(upload.result, SUCCESS)
+        self.assertEqual(self.stored(), data)
+
+    def test_unknown_size(self):
+        for size in (1000, 16 * MIB, 20 * MIB + 5):
+            with self.subTest(size=size):
+                data = os.urandom(size)
+                upload = self.upload(data, 0)
+                self.assertEqual(upload.result, SUCCESS)
+                self.assertEqual(self.stored(), data)
+
+    def test_failing_source_stores_nothing(self):
+        data = os.urandom(40 * MIB)
+        upload = self.upload(data, len(data), fail_at=32 * MIB)
+        self.assertNotEqual(upload.result, SUCCESS)
+        self.assert_not_stored()
+        uploads = self.s3.list_multipart_uploads(Bucket=self.bucket).get("Uploads", [])
+        self.assertEqual([u for u in uploads if u["Key"] == self.key], [])
+
+    def test_failed_upload_leaves_the_older_object(self):
+        older = os.urandom(1000)
+        self.s3.put_object(Bucket=self.bucket, Key=self.key, Body=older)
+        data = os.urandom(20 * MIB)
+        upload = self.upload(data, len(data), fail_at=16 * MIB)
+        self.assertNotEqual(upload.result, SUCCESS)
+        self.assertEqual(self.stored(), older)
+
+    def test_client_uploads_again_after_a_failure(self):
+        data = os.urandom(20 * MIB)
+        self.assertNotEqual(self.upload(data, len(data), fail_at=0).result, SUCCESS)
+        upload = self.upload(data, len(data))
+        self.assertEqual(upload.result, SUCCESS)
+        self.assertEqual(self.stored(), data)
+
+    def test_denied_access_is_reported_by_the_done_callback(self):
+        params = (ConfigParam * 3)(
+            ConfigParam(b"access_key_id", os.environ["AWS_ACCESS_KEY_ID"].encode()),
+            ConfigParam(b"secret_access_key", b"not-the-secret"),
+            ConfigParam(b"region", b"us-east-1"),
+        )
+        config = ClientConfig(self.endpoint.encode(), 8 * MIB, params, 3, 1)
+        self.assertEqual(self.plugin.obj_release_client(self.client), SUCCESS)
+        self.assertEqual(
+            self.plugin.obj_manager_get_write_client(
+                self.manager, self.backend, ctypes.byref(config), ctypes.byref(self.client)),
+            SUCCESS)
+
+        data = os.urandom(1000)
+        self.assertNotEqual(self.upload(data, len(data)).result, SUCCESS)
+        self.assert_not_stored()
+
+
+if __name__ == "__main__":
+    unittest.main()

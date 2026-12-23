@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "common/response/response.h"
@@ -200,6 +201,47 @@ ResponseCode_t obj_manager_stop(ObjectManagerHandle_t manager);
 
 /** Destroys an idle manager; BusyError leaves it intact while clients are borrowed or being created. */
 ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
+
+// --- Uploads ---
+
+// Copies the next bytes of the object, in order, into destination and returns how many it copied.
+// It may block until it has length bytes. Fewer than length ends the object; OBJECT_WRITE_FAILED aborts
+// the upload, and nothing is stored. Called on a thread of the plugin.
+using ObjectWriteSource_t = size_t (*)(void* source_context, char* destination, size_t length);
+constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
+
+// Called once when the upload ended, on a thread of the plugin: Success when the object is stored.
+using ObjectWriteDone_t = void (*)(void* done_context, ResponseCode_t result);
+
+/**
+ * Optional. Like obj_manager_get_client, for a client that uploads. A manager never hands such a client
+ * to obj_manager_get_client. Released with obj_release_client.
+ */
+ResponseCode_t obj_manager_get_write_client(
+    ObjectManagerHandle_t manager,
+    ObjectBackendHandle_t backend_handle,
+    const ObjectClientConfig_t* client_initial_config,
+    ObjectClientHandle_t* out_client_handle
+);
+
+/**
+ * Optional. Starts the upload of one object and returns; a client runs one upload at a time.
+ * - client_handle - a client from obj_manager_get_write_client
+ * - path - full URI of the object
+ * - total_size - size of the object in bytes, or 0 when it is not known
+ * - source_callback - called for the bytes of the object, never after done_callback
+ * - done_callback - called once if this returns success, possibly before it returns; not called otherwise
+ * The object is visible only after done_callback reports success.
+ */
+ResponseCode_t obj_upload_start(
+    ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    ObjectWriteSource_t source_callback,
+    void* source_context,
+    ObjectWriteDone_t done_callback,
+    void* done_context
+);
 
 // --- File Listing ---
 

@@ -36,6 +36,24 @@ extern "C" common::backend_api::ResponseCode_t obj_manager_get_client(
     common::backend_api::ObjectClientHandle_t* out_client_handle
 );
 
+extern "C" common::backend_api::ResponseCode_t obj_manager_get_write_client(
+    common::backend_api::ObjectManagerHandle_t manager,
+    common::backend_api::ObjectBackendHandle_t backend_handle,
+    const common::backend_api::ObjectClientConfig_t* client_initial_config,
+    common::backend_api::ObjectClientHandle_t* out_client_handle
+);
+
+// The upload runs on a thread of the mock, which asks the source callback for the object part by part.
+extern "C" common::backend_api::ResponseCode_t obj_upload_start(
+    common::backend_api::ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    common::backend_api::ObjectWriteSource_t source_callback,
+    void* source_context,
+    common::backend_api::ObjectWriteDone_t done_callback,
+    void* done_context
+);
+
 extern "C" common::backend_api::ResponseCode_t obj_release_client(
     common::backend_api::ObjectClientHandle_t client_handle
 );
@@ -76,6 +94,21 @@ extern "C" void runai_mock_s3_set_files(const char** paths, const size_t* sizes,
 extern "C" void runai_mock_s3_set_list_files_response(common::backend_api::ResponseCode_t response);
 //   the is_recursive argument observed by the last obj_list_files call (-1 if never called)
 extern "C" int runai_mock_s3_last_list_files_is_recursive();
+
+// Test hooks for uploads:
+//   clients borrowed with obj_manager_get_write_client and not destroyed
+extern "C" int runai_mock_s3_write_clients();
+//   obj_upload_start calls that started an upload since the last cleanup
+extern "C" size_t runai_mock_s3_uploads();
+//   bytes the mock asks the source callback for in one call (default 1 MiB)
+extern "C" void runai_mock_s3_set_upload_part_size(size_t bytes);
+//   size of the object stored under path, or SIZE_MAX when there is none
+extern "C" size_t runai_mock_s3_object_size(const char* path);
+//   copies up to capacity bytes of the stored object; returns the bytes copied
+extern "C" size_t runai_mock_s3_read_object(const char* path, char* destination, size_t capacity);
+//   uploads fail with response_code once they have read after_bytes bytes (SIZE_MAX: after the whole
+//   object); nothing is stored. Success restores normal behavior.
+extern "C" void runai_mock_s3_fail_uploads(common::backend_api::ResponseCode_t response_code, size_t after_bytes);
 
 extern "C" void runai_mock_s3_set_response_time_ms(unsigned milliseconds);
 // Sets the in-flight window captured when a client is acquired.

@@ -14,9 +14,12 @@
 #include <aws/core/http/Scheme.h>
 #include <aws/s3-crt/model/GetObjectRequest.h>
 #include <aws/s3-crt/model/ListObjectsV2Request.h>
+#include <aws/s3-crt/model/PutObjectRequest.h>
 
 #include <cstring>
 #include <algorithm>
+#include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <utility>
 #include <optional>
@@ -201,11 +204,13 @@ bool S3ClientBase::verify_credentials(const common::backend_api::ObjectClientCon
             _use_virtual_addressing == other._use_virtual_addressing);
 }
 
-S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
+S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config, bool write) :
     S3ClientBase(config),
     _stop(false),
+    _write(write),
     _application_retries_enabled(utils::getenv<unsigned long>("RUNAI_STREAMER_S3_TIMEOUT", 0UL) > 0),
     _zero_copy(utils::getenv<bool>("RUNAI_STREAMER_S3_ZERO_COPY", true)),
+    _client_config(write),
     _responder(nullptr)
 {
     if (!_zero_copy)
@@ -420,6 +425,121 @@ common::backend_api::ResponseCode_t S3Client::async_read(const char* path,
     });
 
     return _stop ? common::ResponseCode::FinishedError : common::ResponseCode::Success;
+}
+
+namespace
+{
+
+// The body of an upload: forward only, each read asks the source callback for the bytes.
+class SourceBuf : public std::streambuf
+{
+ public:
+    SourceBuf(common::backend_api::ObjectWriteSource_t source_callback, void * source_context, size_t total_size) :
+        _source_callback(source_callback),
+        _source_context(source_context),
+        _left(total_size == 0 ? static_cast<size_t>(-1) : total_size)
+    {}
+
+ protected:
+    std::streamsize xsgetn(char * destination, std::streamsize count) override
+    {
+        const auto wanted = std::min(static_cast<size_t>(count), _left);
+        if (wanted == 0)
+        {
+            return 0;
+        }
+
+        const auto copied = _source_callback(_source_context, destination, wanted);
+        if (copied == common::backend_api::OBJECT_WRITE_FAILED || copied > wanted)
+        {
+            // The istream catches it and reports a failed read; a short read would end the object instead.
+            throw std::runtime_error("upload source failed");
+        }
+        if (copied < wanted)
+        {
+            _left = 0;
+        }
+        else if (_left != static_cast<size_t>(-1))
+        {
+            _left -= copied;
+        }
+        return static_cast<std::streamsize>(copied);
+    }
+
+    int_type underflow() override
+    {
+        if (xsgetn(&_one, 1) != 1)
+        {
+            return traits_type::eof();
+        }
+        setg(&_one, &_one, &_one + 1);
+        return traits_type::to_int_type(_one);
+    }
+
+ private:
+    const common::backend_api::ObjectWriteSource_t _source_callback;
+    void * const _source_context;
+    size_t _left;
+    char _one = 0;
+};
+
+struct SourceStream : Aws::IOStream
+{
+    SourceStream(common::backend_api::ObjectWriteSource_t source_callback, void * source_context, size_t total_size) :
+        Aws::IOStream(nullptr),
+        buffer(source_callback, source_context, total_size)
+    {
+        rdbuf(&buffer);
+    }
+
+    SourceBuf buffer;
+};
+
+} // namespace
+
+common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
+                                            common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
+                                            common::backend_api::ObjectWriteDone_t done_callback, void* done_context)
+{
+    if (!_write || path == nullptr || source_callback == nullptr || done_callback == nullptr)
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    if (_stop)
+    {
+        return common::ResponseCode::FinishedError;
+    }
+
+    const auto uri = common::s3::StorageUri(path);
+
+    Aws::S3Crt::Model::PutObjectRequest request;
+    request.SetBucket(Aws::String(uri.bucket));
+    request.SetKey(Aws::String(uri.path));
+    if (total_size != 0)
+    {
+        request.SetContentLength(static_cast<long long>(total_size));
+    }
+    request.SetBody(Aws::MakeShared<SourceStream>("RunaiUpload", source_callback, source_context, total_size));
+
+    _client->PutObjectAsync(request,
+        [done_callback, done_context, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
+                                                                 const Aws::S3Crt::Model::PutObjectRequest &,
+                                                                 const Aws::S3Crt::Model::PutObjectOutcome & outcome,
+                                                                 const std::shared_ptr<const Aws::Client::AsyncCallerContext> &)
+        {
+            auto result = common::ResponseCode::Success;
+            if (!outcome.IsSuccess())
+            {
+                const auto & err = outcome.GetError();
+                LOG(ERROR) << "Failed to upload " << name << " " << err.GetExceptionName() << ": " << err.GetMessage()
+                           << " (http_status=" << static_cast<int>(err.GetResponseCode()) << ")";
+                result = common::ResponseCode::FileAccessError;
+            }
+            done_callback(done_context, result);
+        });
+
+    return common::ResponseCode::Success;
 }
 
 void S3Client::stop()

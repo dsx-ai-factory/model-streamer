@@ -70,4 +70,33 @@ TEST_F(ClientConfigurationTest, The_Target_Is_Per_Client)
     EXPECT_DOUBLE_EQ(ClientConfiguration().config.throughputTargetGbps, 25.0);
 }
 
-}; // namespace runai::llm::streamer::impl::s3
+// A client that uploads has settings of its own: the read variables do not reach it, and the write
+// variables do not reach a read client.
+TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Part_Size_And_Target)
+{
+    using Skip = Aws::S3Crt::ClientConfiguration::CONTENT_LENGTH_CONFIGURATION;
+
+    utils::temp::UnsetEnv write_part(std::string("RUNAI_STREAMER_S3_WRITE_PART_SIZE"));
+    utils::temp::UnsetEnv write_target(std::string("RUNAI_STREAMER_S3_WRITE_TARGET_GBPS"));
+    utils::temp::Env read_part(std::string("RUNAI_STREAMER_S3_CLIENT_PART_SIZE"), 32UL * 1024 * 1024);
+    utils::temp::Env read_target(std::string("RUNAI_STREAMER_S3_TARGET_GBPS"), 7UL);
+
+    const ClientConfiguration write(true);
+    EXPECT_EQ(write.config.partSize, default_write_part_bytesize);
+    EXPECT_EQ(write.config.throughputTargetGbps, static_cast<double>(default_write_target_gbps));
+    EXPECT_EQ(write.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
+
+    utils::temp::Env part(std::string("RUNAI_STREAMER_S3_WRITE_PART_SIZE"), 64UL * 1024 * 1024);
+    utils::temp::Env target(std::string("RUNAI_STREAMER_S3_WRITE_TARGET_GBPS"), 100UL);
+
+    const ClientConfiguration overridden(true);
+    EXPECT_EQ(overridden.config.partSize, 64u * 1024 * 1024);
+    EXPECT_EQ(overridden.config.throughputTargetGbps, 100.0);
+
+    const ClientConfiguration read;
+    EXPECT_EQ(read.config.partSize, 32u * 1024 * 1024);
+    EXPECT_EQ(read.config.throughputTargetGbps, 7.0);
+    EXPECT_NE(read.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
+}
+
+}
