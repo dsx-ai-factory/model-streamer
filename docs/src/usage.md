@@ -85,6 +85,23 @@ A name that does not exist in the checkpoint raises an error. A corrupted file i
 
 When streaming from multiple files, a requested name that exists in more than one file also raises an error - which file it should come from would be ambiguous. This only applies when `tensor_names` is used; loading a whole checkpoint with a name duplicated across files (`tensor_names=None`) is unaffected.
 
+#### Excluding tensors (exclude_tensor_names)
+
+To load every tensor except a specific set (for example, skipping giant CPU-resident tables during a GPU pass), pass `exclude_tensor_names` to `stream_file()` / `stream_files()`:
+
+```python
+from runai_model_streamer import SafetensorsStreamer
+
+with SafetensorsStreamer() as streamer:
+    streamer.stream_files(file_paths, exclude_tensor_names={"model.layers.1.engram.embed.weight"})
+    for name, tensor in streamer.get_tensors():
+        tensor.to('cuda:0')
+```
+
+`exclude_tensor_names` accepts any container type (set, list, tuple) and is mutually exclusive with `tensor_names`. `None` or an empty container loads every tensor. Unlike `tensor_names`, unknown names in `exclude_tensor_names` are ignored rather than raising an error, and duplicate names across files are handled the same as an unfiltered load. Whole-file header and truncation validation still runs on every file regardless of which tensors are excluded.
+
+Excluded tensors are never read from storage and do not count toward the largest-tensor sizing floor for host or distributed device buffers.
+
 #### Tensor count and total size (files_to_tensors_metadata, total_size)
 
 `stream_file()` and `stream_files()` read the header of every file before they return. Once they return, and before `get_tensors()` yields anything, two attributes describe what will be streamed:
@@ -92,7 +109,7 @@ When streaming from multiple files, a requested name that exists in more than on
 - `files_to_tensors_metadata` is a `dict`. Each key is the index of a file in the `paths` list (`0`, `1`, ...). With `is_distributed=True` the paths are sorted first, so the index is the file's position in `sorted(paths)`. Each value is a `list` with one entry per tensor that will be streamed from that file, in the order the tensors are stored in the file. An entry has the tensor's `name`, `shape` and `dtype`.
 - `total_size` is the number of bytes of all those tensors.
 
-Both reflect `tensor_names`: only requested tensors are listed and counted. A file with no requested tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
+Both reflect `tensor_names` and `exclude_tensor_names`: only kept tensors are listed and counted. A file with no kept tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
 
 For two files, the first with 3 tensors and the second with 2, `files_to_tensors_metadata` is `{0: [t0, t1, t2], 1: [t3, t4]}`. So `get_tensors()` will yield 5 tensors.
 
@@ -202,11 +219,11 @@ The mode should be selected according to the communication speed between the nod
 By default, distributed streaming is done in local mode.
 To enable global mode, set `RUNAI_STREAMER_DIST_GLOBAL=1`.
 
-##### tensor_names must be identical on every rank
+##### tensor_names and exclude_tensor_names must be identical on every rank
 
-When using `tensor_names` (see [Loading a subset of tensors](#loading-a-subset-of-tensors-tensor_names)) with `is_distributed=True`, every rank must be given the exact same set of names - distributed streaming assumes every rank is reading the same selection from the checkpoint.
+When using `tensor_names` (see [Loading a subset of tensors](#loading-a-subset-of-tensors-tensor_names)) or `exclude_tensor_names` (see [Excluding tensors](#excluding-tensors-exclude_tensor_names)) with `is_distributed=True`, every rank must be given the exact same set of names - distributed streaming assumes every rank is reading the same selection from the checkpoint.
 
-> **Warning:** This is not checked or enforced. If ranks are given different `tensor_names`, the most likely outcome is a **hang**, not a clean error: ranks end up needing a different number of broadcast rounds, so a rank that finishes early leaves the others waiting on a collective operation that will never complete, until it times out (`RUNAI_STREAMER_DIST_TIMEOUT`, default 600 seconds). Compute `tensor_names` identically on every rank (e.g. derive it from the same source, such as a shard index) - do not rely on this being caught for you.
+> **Warning:** This is not checked or enforced. If ranks are given different `tensor_names` or `exclude_tensor_names`, the most likely outcome is a **hang**, not a clean error: ranks end up needing a different number of broadcast rounds, so a rank that finishes early leaves the others waiting on a collective operation that will never complete, until it times out (`RUNAI_STREAMER_DIST_TIMEOUT`, default 600 seconds). Compute the selection identically on every rank (e.g. derive it from the same source, such as a shard index) - do not rely on this being caught for you.
 
 #### Streaming from S3
 

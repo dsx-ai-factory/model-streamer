@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -98,6 +99,29 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
                 our[name] = tensor.clone()
 
         self.assertEqual(set(our.keys()), {one_name})
+
+    @patch(__name__ + '.SafetensorsStreamer')
+    def test_safetensors_streamer_S3_MOCK_with_exclude_tensor_names(self, mock_streamer_class):
+        """The mock shim must forward exclude_tensor_names on stream_file and stream_files."""
+        fake_s3_path = f"s3://my-fake-bucket/{self.file_dir}/{self.file_name}"
+
+        patcher = StreamerPatcher(local_bucket_path=self.local_dir)
+        mock_streamer_class.side_effect = patcher.create_mock_streamer
+
+        with safe_open(self.local_file_path, framework="pt", device="cpu") as f:
+            all_names = set(f.keys())
+        excluded = next(iter(all_names))
+
+        for stream in (
+            lambda run_sf: run_sf.stream_file(fake_s3_path, None, "cpu", exclude_tensor_names={excluded}),
+            lambda run_sf: run_sf.stream_files([fake_s3_path], None, "cpu", exclude_tensor_names={excluded}),
+        ):
+            our = {}
+            with SafetensorsStreamer() as run_sf:
+                stream(run_sf)
+                for name, tensor in run_sf.get_tensors():
+                    our[name] = tensor.clone()
+            self.assertEqual(set(our.keys()), all_names - {excluded})
 
     @patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "16"})
     @patch(__name__ + '.SafetensorsStreamer')

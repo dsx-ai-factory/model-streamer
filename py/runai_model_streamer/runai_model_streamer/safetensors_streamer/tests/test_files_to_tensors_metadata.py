@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Samruddhi Chitnis
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 import json
@@ -92,6 +93,14 @@ class TestFilesToTensorsMetadata(unittest.TestCase):
             self.assertEqual(self.names(streamer), {0: ["w0"], 1: []})
             self.assertEqual(streamer.total_size, 24)
             self.assertEqual(len(list(streamer.get_tensors())), 1)
+
+    def test_exclude_tensor_names_omits_excluded_tensors_and_keeps_every_file_key(self):
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([self.file_a, self.file_b], exclude_tensor_names={"w1", "w3", "w4"})
+            # A file whose tensors are all excluded keeps its key, with an empty list.
+            self.assertEqual(self.names(streamer), {0: ["w0", "w2"], 1: []})
+            self.assertEqual(streamer.total_size, 24 + 5)
+            self.assertEqual(len(list(streamer.get_tensors())), 2)
 
     def test_total_size_is_the_sum_of_tensor_bytes(self):
         with SafetensorsStreamer() as streamer:
