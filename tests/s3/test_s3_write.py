@@ -8,6 +8,7 @@ There is no Python API for writing, so the three calls are made with ctypes on l
 
 import ctypes
 import os
+import time
 import unittest
 import uuid
 
@@ -191,6 +192,44 @@ class TestS3Write(unittest.TestCase):
         ret, submission = self.write(handle, buffer, [(0, 10)])
         self.assertEqual(ret, SUCCESS)
         self.expect_ranges(submission, 1)
+        ret, close_id = self.close(handle, True)
+        self.assertEqual(ret, SUCCESS)
+        self.expect_close(close_id)
+        self.assertEqual(self.stored(), data)
+
+    def test_commit_long_after_the_ranges(self):
+        # The upload waits for the commit with every byte but the last one handed to the store's client.
+        # The wait is longer than the client's request timeout, for an object of one part and of several.
+        for size in (1000, 20 * MIB + 7):
+            with self.subTest(size=size):
+                self.key = f"write/{uuid.uuid4().hex}"
+                self.path = f"s3://{self.bucket}/{self.key}"
+                data = os.urandom(size)
+                buffer = ctypes.create_string_buffer(data, len(data))
+                handle = self.open(self.path, len(data))
+                ret, submission = self.write(handle, buffer, [(0, len(data))])
+                self.assertEqual(ret, SUCCESS)
+                self.expect_ranges(submission, 1)
+
+                time.sleep(4)
+                self.assert_not_stored()
+
+                ret, close_id = self.close(handle, True)
+                self.assertEqual(ret, SUCCESS)
+                self.expect_close(close_id)
+                self.assertEqual(self.stored(), data)
+
+    def test_ranges_long_after_the_open(self):
+        # A caller that is slower than the client's request timeout between its ranges.
+        data = os.urandom(20 * MIB)
+        buffer = ctypes.create_string_buffer(data, len(data))
+        handle = self.open(self.path, len(data))
+        for offset, size in self.chunks(len(data), 5 * MIB):
+            ret, submission = self.write(handle, buffer, [(offset, size)])
+            self.assertEqual(ret, SUCCESS)
+            self.expect_ranges(submission, 1)
+            time.sleep(1.5)
+
         ret, close_id = self.close(handle, True)
         self.assertEqual(ret, SUCCESS)
         self.expect_close(close_id)
