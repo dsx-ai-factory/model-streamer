@@ -61,7 +61,8 @@ struct Helper : IClient
         return params;
     }
 
-    Helper(const common::backend_api::ObjectClientConfig_t & config) :
+    explicit Helper(const common::backend_api::ObjectClientConfig_t & config, bool write = false) :
+        write(write),
         endpoint_url(to_optional(config.endpoint_url)),
         initial_params(copy_params(config)),
         counter(++global_counter),
@@ -93,6 +94,8 @@ struct Helper : IClient
 
     bool stopped = false;
     void stop() { stopped = true; }
+
+    const bool write;
 
     const OptionalString endpoint_url;
     const std::vector<Param> initial_params;
@@ -492,4 +495,85 @@ TEST_F(ClientMgrTest, FailedCreationDoesNotPreventDestruction)
     EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
 }
 
-}; //namespace runai::llm::streamer::common
+// A read never gets a client built for uploads, and an upload never gets a read client, whatever is idle.
+TEST_F(ClientMgrTest, WriteClientsAreKeptApartFromReadClients)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+
+    auto writer = manager.pop_write(config);
+    EXPECT_TRUE(writer->write);
+    EXPECT_EQ(writer->manager(), &manager);
+    manager.push(writer);
+
+    auto reader = manager.pop(config);
+    EXPECT_NE(reader, writer);
+    EXPECT_FALSE(reader->write);
+    EXPECT_EQ(manager.size(), 2u);
+    EXPECT_EQ(manager.unused(), 1u);
+    manager.push(reader);
+
+    auto second_writer = manager.pop_write(config);
+    EXPECT_EQ(second_writer, writer);
+    auto third_writer = manager.pop_write(config);
+    EXPECT_NE(third_writer, writer);
+    EXPECT_NE(third_writer, reader);
+    EXPECT_TRUE(third_writer->write);
+
+    EXPECT_EQ(manager.pop(config), reader);
+    EXPECT_EQ(manager.size(), 3u);
+    EXPECT_EQ(manager.unused(), 0u);
+
+    manager.push(reader);
+    manager.push(second_writer);
+    manager.push(third_writer);
+    EXPECT_EQ(manager.unused(), 3u);
+}
+
+TEST_F(ClientMgrTest, StaleWriteClientIsReplaced)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto writer = manager.pop_write(config);
+    const auto id = writer->id;
+    manager.push(writer);
+
+    common::s3::S3ClientWrapper::Params other(create_uri(), common::s3::Credentials("other", "other", nullptr, nullptr, nullptr),
+                                              utils::random::number<size_t>(), 8);
+    std::vector<backend_api::ObjectConfigParam_t> other_params;
+    const auto other_config = other.to_config(other_params);
+
+    auto replaced = manager.pop_write(other_config);
+    EXPECT_NE(replaced->id, id);
+    EXPECT_TRUE(replaced->write);
+    EXPECT_EQ(manager.size(), 1u);
+    manager.push(replaced);
+
+    // a write client is recorded as one after its replacement too
+    auto reader = manager.pop(other_config);
+    EXPECT_NE(reader, replaced);
+    manager.push(reader);
+}
+
+TEST_F(ClientMgrTest, StopAndDestroyCoverWriteClients)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+
+    auto owned = new ClientMgrHelper;
+    auto reader = owned->pop(config);
+    auto writer = owned->pop_write(config);
+    owned->push(reader);
+
+    EXPECT_EQ(ClientMgrHelper::destroy(owned), ResponseCode::BusyError);
+
+    owned->stop();
+    EXPECT_TRUE(reader->stopped);
+    EXPECT_TRUE(writer->stopped);
+    EXPECT_THROW(owned->pop_write(config), Exception);
+
+    owned->push(writer);
+    EXPECT_EQ(ClientMgrHelper::destroy(owned), ResponseCode::Success);
+}
+
+}

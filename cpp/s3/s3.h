@@ -63,6 +63,23 @@ extern "C" common::backend_api::ResponseCode_t obj_manager_get_client(
     common::backend_api::ObjectClientHandle_t* out_client_handle
 );
 
+extern "C" common::backend_api::ResponseCode_t obj_manager_get_write_client(
+    common::backend_api::ObjectManagerHandle_t manager,
+    common::backend_api::ObjectBackendHandle_t backend_handle,
+    const common::backend_api::ObjectClientConfig_t* client_initial_config,
+    common::backend_api::ObjectClientHandle_t* out_client_handle
+);
+
+extern "C" common::backend_api::ResponseCode_t obj_upload_start(
+    common::backend_api::ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    common::backend_api::ObjectWriteSource_t source_callback,
+    void* source_context,
+    common::backend_api::ObjectWriteDone_t done_callback,
+    void* done_context
+);
+
 extern "C" common::backend_api::ResponseCode_t obj_release_client(
     common::backend_api::ObjectClientHandle_t client_handle
 );

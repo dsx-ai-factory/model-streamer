@@ -196,6 +196,63 @@ common::backend_api::ResponseCode_t obj_manager_get_client(common::backend_api::
     return ret;
 }
 
+common::backend_api::ResponseCode_t obj_manager_get_write_client(common::backend_api::ObjectManagerHandle_t manager,
+                                                                 common::backend_api::ObjectBackendHandle_t backend_handle,
+                                                                 const common::backend_api::ObjectClientConfig_t* client_initial_config,
+                                                                 common::backend_api::ObjectClientHandle_t* out_client_handle)
+{
+    common::ResponseCode ret = common::ResponseCode::Success;
+    try
+    {
+        if (!manager || !backend_handle || !client_initial_config || !out_client_handle)
+        {
+            return common::ResponseCode::InvalidParameterError;
+        }
+        *out_client_handle = nullptr;
+        *out_client_handle = static_cast<S3ClientMgr *>(manager)->pop_write(*client_initial_config);
+    }
+    catch(const common::Exception & e)
+    {
+        LOG(ERROR) << "Failed to create S3 write client: " << e.what();
+        ret = e.error();
+    }
+    catch(const std::exception & e)
+    {
+        LOG(ERROR) << "Failed to create S3 write client";
+        ret = common::ResponseCode::UnknownError;
+    }
+    return ret;
+}
+
+common::backend_api::ResponseCode_t obj_upload_start(common::backend_api::ObjectClientHandle_t client_handle,
+                                                     const char* path,
+                                                     size_t total_size,
+                                                     common::backend_api::ObjectWriteSource_t source_callback,
+                                                     void* source_context,
+                                                     common::backend_api::ObjectWriteDone_t done_callback,
+                                                     void* done_context)
+{
+    try
+    {
+        if (!client_handle)
+        {
+            LOG(ERROR) << "Attempt to upload with null s3 client";
+            return common::ResponseCode::InvalidParameterError;
+        }
+        return static_cast<S3Client *>(client_handle)->upload_start(path, total_size, source_callback, source_context, done_callback, done_context);
+    }
+    catch(const common::Exception & e)
+    {
+        LOG(ERROR) << "Failed to start an upload to " << (path ? path : "") << ": " << e.what();
+        return e.error();
+    }
+    catch(const std::exception & e)
+    {
+        LOG(ERROR) << "Caught exception while starting an upload";
+    }
+    return common::ResponseCode::UnknownError;
+}
+
 common::backend_api::ResponseCode_t obj_release_client(common::backend_api::ObjectClientHandle_t client_handle)
 {
     common::ResponseCode ret = common::ResponseCode::Success;

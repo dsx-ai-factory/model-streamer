@@ -40,7 +40,7 @@ size_t inflight_window_bytes(size_t chunk_bytesize, double target_gbps)
     return result;
 }
 
-ClientConfiguration::ClientConfiguration()
+ClientConfiguration::ClientConfiguration(bool write)
 {
     // Undocumented, for benchmarking. The CRT splits a read larger than this into parts and fetches
     // them in parallel, so raising it to the read size REMOVES that parallelism: measured at 5.7x
@@ -79,7 +79,16 @@ ClientConfiguration::ClientConfiguration()
         config.throughputTargetGbps = target_gbps;
     }
 
-    LOG(DEBUG) << "S3 target throughput is " << config.throughputTargetGbps << " Gbps per client,"
+    if (write)
+    {
+        config.partSize = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_WRITE_PART_SIZE", default_write_part_bytesize);
+        config.throughputTargetGbps = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_WRITE_TARGET_GBPS", default_write_target_gbps);
+
+        // The body of an upload is a forward-only stream, which the SDK cannot measure by seeking.
+        config.contentLengthConfiguration = Aws::S3Crt::ClientConfiguration::CONTENT_LENGTH_CONFIGURATION::SKIP_CONTENT_LENGTH;
+    }
+
+    LOG(DEBUG) << "S3 " << (write ? "write " : "") << "target throughput is " << config.throughputTargetGbps << " Gbps per client,"
                << " with a part size of " << config.partSize << " bytes";
 
     // if the transfer speed is less than the low speed limit for request_timeout_ms milliseconds the transfer is aborted and retried

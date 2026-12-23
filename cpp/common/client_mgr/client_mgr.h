@@ -55,6 +55,10 @@ struct ClientMgr
     ClientMgr<T, ClientType> & operator=(const ClientMgr<T, ClientType> &) = delete;
 
     T* pop(const common::backend_api::ObjectClientConfig_t & config);
+
+    // A client built for uploads, T(config, true). pop never returns one.
+    T* pop_write(const common::backend_api::ObjectClientConfig_t & config);
+
     void push(T* client);
 
     static ResponseCode destroy(ClientMgr* manager);
@@ -71,7 +75,14 @@ struct ClientMgr
     bool _stopped = false;
     unsigned _creating_clients = 0;
 
+    template <typename Factory>
+    T* borrow(const common::backend_api::ObjectClientConfig_t & config, std::set<T*> & unused, bool write, Factory create);
+
+    unsigned idle() const { return _unused_clients.size() + _unused_write_clients.size(); }
+
     std::set<T*> _unused_clients;
+    std::set<T*> _unused_write_clients;
+    std::set<T*> _write_clients;
     std::map<T*, std::unique_ptr<T>> _clients;
 };
 
@@ -86,11 +97,24 @@ template <typename T, const char* ClientType>
 unsigned ClientMgr<T, ClientType>::unused()
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
-    return _unused_clients.size();
+    return idle();
 }
 
 template <typename T, const char* ClientType>
 T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t & config)
+{
+    return borrow(config, _unused_clients, false, [&config]() { return std::make_unique<T>(config); });
+}
+
+template <typename T, const char* ClientType>
+T* ClientMgr<T, ClientType>::pop_write(const common::backend_api::ObjectClientConfig_t & config)
+{
+    return borrow(config, _unused_write_clients, true, [&config]() { return std::make_unique<T>(config, true); });
+}
+
+template <typename T, const char* ClientType>
+template <typename Factory>
+T* ClientMgr<T, ClientType>::borrow(const common::backend_api::ObjectClientConfig_t & config, std::set<T*> & unused, bool write, Factory create)
 {
     std::optional<utils::ScopeGuard> creation_finished;
     {
@@ -101,7 +125,6 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
             throw Exception(ResponseCode::FinishedError);
         }
 
-        auto & unused = _unused_clients;
         while (!unused.empty())
         {
             auto ptr = *unused.begin();
@@ -125,6 +148,7 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
                 return ptr;
             }
 
+            _write_clients.erase(ptr);
             _clients.erase(ptr);
         }
         creation_finished.emplace([this]()
@@ -136,7 +160,7 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
     }
 
     LOG(DEBUG) << "Creating client for endpoint " << config.endpoint_url;
-    auto client = std::make_unique<T>(config);
+    auto client = create();
 
     const auto guard = std::unique_lock<std::mutex>(_mutex);
     if (_stopped)
@@ -146,6 +170,10 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
     auto ptr = client.get();
     ptr->_manager = this;
     _clients[ptr] = std::move(client);
+    if (write)
+    {
+        _write_clients.insert(ptr);
+    }
     return ptr;
 }
 
@@ -155,7 +183,7 @@ void ClientMgr<T, ClientType>::push(T* client)
     LOG(DEBUG) << "Releasing " << ClientType << " client";
     const auto guard = std::unique_lock<std::mutex>(_mutex);
     ASSERT(client != nullptr && client->manager() == this);
-    _unused_clients.insert(client);
+    (_write_clients.count(client) ? _unused_write_clients : _unused_clients).insert(client);
 }
 
 template <typename T, const char* ClientType>
@@ -167,7 +195,7 @@ ResponseCode ClientMgr<T, ClientType>::destroy(ClientMgr* manager)
     }
     {
         const auto guard = std::unique_lock<std::mutex>(manager->_mutex);
-        if (manager->_creating_clients != 0 || manager->_clients.size() != manager->_unused_clients.size())
+        if (manager->_creating_clients != 0 || manager->_clients.size() != manager->idle())
         {
             LOG(ERROR) << "Cannot destroy " << ClientType << " manager with borrowed clients or clients being created";
             return ResponseCode::BusyError;
@@ -185,7 +213,7 @@ void ClientMgr<T, ClientType>::clear()
 
     const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-    unsigned count = _unused_clients.size();
+    unsigned count = idle();
 
     if (count != _clients.size())
     {
@@ -195,6 +223,8 @@ void ClientMgr<T, ClientType>::clear()
 
     _clients.clear();
     _unused_clients.clear();
+    _unused_write_clients.clear();
+    _write_clients.clear();
 }
 
 template <typename T, const char* ClientType>

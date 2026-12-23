@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -603,6 +604,179 @@ TEST_F(PluginRegistryTest, DifferentPluginsLoadInParallel)
     EXPECT_FALSE(timed_out);
     EXPECT_NE(s3_library, nullptr);
     EXPECT_NE(gcs_library, nullptr);
+}
+
+// Uploads through the wrapper, against the mock plugin.
+struct UploadTest : PluginRegistryTest
+{
+    using Code = common::ResponseCode;
+
+    // The bytes of one object and the end of its upload.
+    struct Source
+    {
+        explicit Source(size_t size) : data(utils::random::buffer(size)) {}
+
+        static size_t read(void * context, char * destination, size_t length)
+        {
+            auto & self = *static_cast<Source *>(context);
+            if (self.fail_at <= self.offset)
+            {
+                return common::backend_api::OBJECT_WRITE_FAILED;
+            }
+            const size_t count = std::min(length, self.data.size() - self.offset);
+            std::copy_n(self.data.data() + self.offset, count, destination);
+            self.offset += count;
+            ++self.calls;
+            return count;
+        }
+
+        static void ended(void * context, Code result)
+        {
+            static_cast<Source *>(context)->done.set_value(result);
+        }
+
+        Code wait()
+        {
+            auto result = done.get_future();
+            EXPECT_EQ(result.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+            return result.get();
+        }
+
+        std::vector<uint8_t> data;
+        size_t offset = 0;
+        size_t calls = 0;
+        size_t fail_at = static_cast<size_t>(-1);
+        std::promise<Code> done;
+    };
+
+    void TearDown() override
+    {
+        s3->dlsym<void(*)(Code, size_t)>("runai_mock_s3_fail_uploads")(Code::Success, static_cast<size_t>(-1));
+        s3->dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(1024 * 1024);
+        PluginRegistryTest::TearDown();
+    }
+
+    size_t stored_size() { return s3->dlsym<size_t(*)(const char *)>("runai_mock_s3_object_size")(path.c_str()); }
+
+    std::vector<uint8_t> stored()
+    {
+        std::vector<uint8_t> object(stored_size() == static_cast<size_t>(-1) ? 0 : stored_size());
+        s3->dlsym<size_t(*)(const char *, char *, size_t)>("runai_mock_s3_read_object")(path.c_str(), reinterpret_cast<char *>(object.data()), object.size());
+        return object;
+    }
+
+    const std::string path = "s3://bucket/" + utils::random::string();
+    const S3ClientWrapper::Params params{std::make_shared<StorageUri>(path), Credentials(), 1024, 1};
+};
+
+TEST_F(UploadTest, ObjectIsStoredWhenTheUploadEnds)
+{
+    s3->dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(1000);
+    Source source(10 * 1000 + 17);
+    {
+        S3ClientWrapper writer(BackendContext::make(ObjectPluginType::ObjStorageS3), params, true);
+        ASSERT_EQ(writer.upload_start(path.c_str(), source.data.size(), Source::read, &source, Source::ended, &source), Code::Success);
+        EXPECT_EQ(source.wait(), Code::Success);
+    }
+    EXPECT_EQ(source.calls, 11u);
+    EXPECT_EQ(stored(), source.data);
+}
+
+// With no size the object ends at the first read that returns fewer bytes than asked.
+TEST_F(UploadTest, UnknownSizeEndsAtAShortRead)
+{
+    s3->dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(4096);
+    for (size_t size : {size_t(0), size_t(100), size_t(4096), size_t(3 * 4096 + 1)})
+    {
+        Source source(size);
+        S3ClientWrapper writer(BackendContext::make(ObjectPluginType::ObjStorageS3), params, true);
+        ASSERT_EQ(writer.upload_start(path.c_str(), 0, Source::read, &source, Source::ended, &source), Code::Success);
+        EXPECT_EQ(source.wait(), Code::Success);
+        EXPECT_EQ(stored(), source.data);
+    }
+}
+
+TEST_F(UploadTest, FailingSourceStoresNothing)
+{
+    s3->dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(1000);
+    Source source(5000);
+    source.fail_at = 2000;
+    S3ClientWrapper writer(BackendContext::make(ObjectPluginType::ObjStorageS3), params, true);
+    ASSERT_EQ(writer.upload_start(path.c_str(), source.data.size(), Source::read, &source, Source::ended, &source), Code::Success);
+    EXPECT_EQ(source.wait(), Code::FileAccessError);
+    EXPECT_EQ(source.calls, 2u);
+    EXPECT_EQ(stored_size(), static_cast<size_t>(-1));
+}
+
+TEST_F(UploadTest, StoreFailureIsReportedOnceAndStoresNothing)
+{
+    s3->dlsym<void(*)(Code, size_t)>("runai_mock_s3_fail_uploads")(Code::FileAccessError, 3000);
+    s3->dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(1000);
+    Source source(5000);
+    S3ClientWrapper writer(BackendContext::make(ObjectPluginType::ObjStorageS3), params, true);
+    ASSERT_EQ(writer.upload_start(path.c_str(), source.data.size(), Source::read, &source, Source::ended, &source), Code::Success);
+    EXPECT_EQ(source.wait(), Code::FileAccessError);
+    EXPECT_EQ(source.calls, 3u);
+    EXPECT_EQ(stored_size(), static_cast<size_t>(-1));
+}
+
+TEST_F(UploadTest, WriteClientsAreBorrowedApartFromReadClients)
+{
+    auto write_clients = s3->dlsym<int(*)()>("runai_mock_s3_write_clients");
+    auto clients = s3->dlsym<int(*)()>("runai_mock_s3_clients");
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    {
+        S3ClientWrapper writer(context, params, true);
+        EXPECT_EQ(write_clients(), 1);
+    }
+    {
+        // the idle write client is not reused for reading
+        S3ClientWrapper reader(context, params);
+        EXPECT_EQ(clients(), 2);
+        EXPECT_EQ(write_clients(), 1);
+
+        Source source(10);
+        EXPECT_EQ(reader.upload_start(path.c_str(), source.data.size(), Source::read, &source, Source::ended, &source), Code::InvalidParameterError);
+    }
+    {
+        S3ClientWrapper writer(context, params, true);
+        EXPECT_EQ(clients(), 2);
+    }
+}
+
+TEST_F(UploadTest, StoppedManagerStartsNoUpload)
+{
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    S3ClientWrapper writer(context, params, true);
+    context->stop();
+    Source source(10);
+    EXPECT_EQ(writer.upload_start(path.c_str(), source.data.size(), Source::read, &source, Source::ended, &source), Code::FinishedError);
+    EXPECT_EQ(s3->dlsym<size_t(*)()>("runai_mock_s3_uploads")(), 0u);
+}
+
+// A plugin without the upload entry points still loads and reads; only a write client is refused.
+TEST_F(UploadTest, PluginWithoutUploadEntryPoints)
+{
+    PluginRegistry::instance().set_loader([](const ObjectPluginType & type)
+    {
+        auto library = std::make_shared<PluginLibrary>(type);
+        library->api.manager_get_write_client = nullptr;
+        library->api.upload_start = nullptr;
+        return library;
+    });
+
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    EXPECT_FALSE(context->api().uploads());
+    EXPECT_NO_THROW(S3ClientWrapper(context, params));
+    try
+    {
+        S3ClientWrapper writer(context, params, true);
+        FAIL() << "expected a write client to be refused";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.error(), Code::InvalidParameterError);
+    }
 }
 
 TEST(BackendHandle, GetPluginType_S3)

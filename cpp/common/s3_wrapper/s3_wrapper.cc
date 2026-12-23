@@ -161,6 +161,22 @@ void PluginLibrary::resolve_api()
     require(api.free_file_list,              "obj_free_file_list");
     require(api.get_backend_shutdown_policy, "obj_get_backend_shutdown_policy");
     require(api.get_backend_config,          "obj_get_backend_config");
+
+    auto optional = [this](auto & fn, const char * name)
+    {
+        using Fn = typename std::remove_reference<decltype(fn)>::type;
+        try
+        {
+            fn = dylib_ptr->dlsym<Fn>(name);
+        }
+        catch (...)
+        {
+            fn = nullptr;
+        }
+    };
+
+    optional(api.manager_get_write_client, "obj_manager_get_write_client");
+    optional(api.upload_start,             "obj_upload_start");
 }
 
 PluginRegistry::PluginRegistry() :
@@ -445,12 +461,12 @@ void S3ClientWrapper::stop()
     }
 }
 
-S3ClientWrapper::S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params) :
+S3ClientWrapper::S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params, bool write) :
     _context(std::move(context)),
     _s3_client(nullptr)
 {
     ASSERT(_context != nullptr) << "Backend context is missing";
-    _s3_client = create_client(params);
+    _s3_client = create_client(params, write);
     LOG(SPAM) << "Created client for uri " << *params.uri;
 }
 
@@ -472,8 +488,14 @@ S3ClientWrapper::~S3ClientWrapper()
 }
 
 
-void * S3ClientWrapper::create_client(const Params & params)
+void * S3ClientWrapper::create_client(const Params & params, bool write)
 {
+    if (write && !_context->api().uploads())
+    {
+        LOG(ERROR) << "The " << _context->type().name() << " plugin does not upload";
+        throw Exception(ResponseCode::InvalidParameterError);
+    }
+
     auto start = std::chrono::steady_clock::now();
 
     common::backend_api::ObjectClientHandle_t client;
@@ -481,7 +503,8 @@ void * S3ClientWrapper::create_client(const Params & params)
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
 
-    auto ret = _context->api().manager_get_client(_context->manager_handle(), _context->backend_handle(), &config, &client);
+    const auto get_client = write ? _context->api().manager_get_write_client : _context->api().manager_get_client;
+    auto ret = get_client(_context->manager_handle(), _context->backend_handle(), &config, &client);
     if (ret != ResponseCode::Success)
     {
         LOG(ERROR) << "Failed to create S3 client for uri " << *params.uri << " and endpoint " << config.endpoint_url;
@@ -515,6 +538,17 @@ common::ResponseCode S3ClientWrapper::async_read_response(std::vector<backend_ap
         event_buffer.resize(out_num_events_retrieved);
     }
     return ret;
+}
+
+common::ResponseCode S3ClientWrapper::upload_start(const char * path, size_t total_size,
+                                                   backend_api::ObjectWriteSource_t source_callback, void * source_context,
+                                                   backend_api::ObjectWriteDone_t done_callback, void * done_context)
+{
+    if (_context->api().upload_start == nullptr)
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+    return _context->api().upload_start(_s3_client, path, total_size, source_callback, source_context, done_callback, done_context);
 }
 
 common::ResponseCode S3ClientWrapper::list_files(

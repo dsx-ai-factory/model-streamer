@@ -70,7 +70,8 @@ struct S3ClientBase : common::IClient
 
 struct S3Client : S3ClientBase
 {
-    S3Client(const common::backend_api::ObjectClientConfig_t & config);
+    // write: a client that uploads, with the write configuration
+    explicit S3Client(const common::backend_api::ObjectClientConfig_t & config, bool write = false);
 
     common::backend_api::ResponseCode_t async_read(const char* path,
                                                    common::backend_api::ObjectRange_t range,
@@ -83,6 +84,14 @@ struct S3Client : S3ClientBase
     // Appends (full_uri, size) pairs to results; handles S3 pagination internally.
     common::ResponseCode list_files(const char* prefix, int is_recursive,
                                     std::vector<std::pair<std::string, size_t>>& results);
+
+    // Starts the upload of one object as a single request whose body is read through source_callback, and
+    // returns. done_callback is called once if this returns Success, possibly before it returns.
+    // Only on a client created for writing, one upload at a time: source_callback may block a thread of
+    // the client, which would stall its other requests.
+    common::ResponseCode upload_start(const char* path, size_t total_size,
+                                      common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
+                                      common::backend_api::ObjectWriteDone_t done_callback, void* done_context);
 
     // Stop sending requests to the object store
     // Requests that were already sent cannot be cancelled, since the Aws S3CrtClient does not support aborting requests
@@ -102,6 +111,7 @@ struct S3Client : S3ClientBase
 
  private:
     std::atomic<bool> _stop;
+    const bool _write;
     const bool _application_retries_enabled;   // RUNAI_STREAMER_S3_TIMEOUT > 0, cached at client creation
     const bool _zero_copy;                     // RUNAI_STREAMER_S3_ZERO_COPY, default on, cached at client creation
     ClientConfiguration _client_config;
