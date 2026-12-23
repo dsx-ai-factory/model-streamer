@@ -66,6 +66,7 @@ python3 benchmarks/bench.py /mnt/models/Qwen3-8B --tests streamer_cuda \
 | `--vllm` | off | Also time the same loads inside vLLM |
 | `--tests a,b` | chosen by the options above | Run exactly the named tests |
 | `--env K=V` | none | Set a variable for the measured processes (repeatable) |
+| `--clean-env` | off | Run measured processes with a clean environment, keeping only essentials and `--env` |
 | `--vllm-args JSON` | none | Extra vLLM engine options for the vLLM tests, for example `'{"trust_remote_code": true}'` |
 | `--ref-dir DIR` | downloaded | Local copy of an S3 model, used for validation |
 | `--scratch-dir DIR` | `bench_scratch` | Where an S3 model is downloaded to |
@@ -98,6 +99,8 @@ these two:
   `/dev/shm` or locked memory. The benchmark gives the machine up to 15 s to
   get back to that state. A clean run moves on at once.
 - No package other than the streamer under test may be a local build.
+- Neither `LD_PRELOAD` nor `PYTHONSTARTUP` may be set in the measured process's
+  environment (use `--clean-env` to strip inherited overrides).
 
 The single-process and distributed tests also get these two:
 
@@ -367,8 +370,15 @@ comes one entry per test:
 - `group` is the destination: `cpu`, `cuda` or `dist`. `speedup` is against the
   safetensors test of the same group, and is absent when that test did not run.
 - A run carries `errors` (wrong data) or `warnings` (for example a cache that
-  was not cold) only when it has some. A run that gave no result is
-  `{"failed": "..."}`.
+  was not cold) only when it has some, along with `warning_codes` (stable
+  machine-readable codes for those warnings). Each run also carries `checks`,
+  mapping each check that ran (`page_cache`, `validation`, and under `--strict`
+  also `env_hygiene`, `machine_idle_before`, `machine_clean_after`, `disk_read`,
+  `post_clock_quiet`, `local_builds`) to `"pass"`, `"fail"`, or `"skipped"`. A
+  run that gave no result is `{"failed": "..."}`.
+- `settings.env` records both `--env` overrides and any inherited
+  `RUNAI_STREAMER_*` variables that were in effect (omitted when `--clean-env`
+  strips them). `settings.clean_env` is `true` when `--clean-env` was passed.
 - A distributed run adds `rank_s` (each rank's time) and `peak_gpu_gib`.
   Its `cpu_s` is summed over the ranks and `peak_rss_gib` is the largest
   rank's.

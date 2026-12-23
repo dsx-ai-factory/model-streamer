@@ -177,7 +177,8 @@ def _page_cache(outs):
     if not local:
         return None
     runs = [run for out in local for s in out["results"] for run in s["runs"]]
-    left = sum(any("still in the page cache" in w for w in run.get("warnings", [])) for run in runs)
+    left = sum("page_cache_residual" in run.get("warning_codes", [])
+               or any("still in the page cache" in w for w in run.get("warnings", [])) for run in runs)
     unchecked = sum(run.get("page_cache_checked") is False for run in runs)
     parts = []
     if left:
