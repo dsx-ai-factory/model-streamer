@@ -25,6 +25,7 @@ import uuid
 SUCCESS = 0
 MIB = 1024 * 1024
 GIB = 1024 * MIB
+COMPARE_BYTES = 64 * MIB
 
 
 class Device(ctypes.Structure):
@@ -76,8 +77,8 @@ class HostSource:
             count = min(len(block), size - offset)
             ctypes.memmove(self.address + offset, block, count)
 
-    def equals(self, other_address):
-        return ctypes.string_at(self.address, self.size) == ctypes.string_at(other_address, self.size)
+    def read(self, offset, count):
+        return ctypes.string_at(self.address + offset, count)
 
 
 def make_source(args, index):
@@ -141,8 +142,11 @@ def verify(lib, streamer, paths, sources, args):
             (ctypes.c_size_t * 1)(0), (ctypes.c_size_t * 1)(args.size),
             (ctypes.c_void_p * 1)(ctypes.addressof(destination)), Device(0, 0)), f"read {path}")
         drain(lib, streamer, {read_id.value: 1})
-        if not source.equals(ctypes.addressof(destination)):
-            raise RuntimeError(f"{path} does not match the bytes that were written")
+        # In pieces: ctypes.string_at takes its length as a C int.
+        for offset in range(0, args.size, COMPARE_BYTES):
+            count = min(COMPARE_BYTES, args.size - offset)
+            if source.read(offset, count) != ctypes.string_at(ctypes.addressof(destination) + offset, count):
+                raise RuntimeError(f"{path} does not match the bytes that were written, within {count} bytes of offset {offset}")
 
 
 def main():
