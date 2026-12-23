@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from runai_model_streamer.libstreamer import (
@@ -8,7 +9,7 @@ from runai_model_streamer.libstreamer import (
     RUNAI_FILE_STREAMER_DEVICE_CPU,
     RunaiFileStreamerDeviceType,
 )
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 import ctypes
 import logging
 

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Tuple, Dict, Optional
+from typing import Dict, Optional
 from enum import Enum, auto
 
 import google.auth
