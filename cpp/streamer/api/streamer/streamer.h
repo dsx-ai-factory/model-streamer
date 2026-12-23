@@ -316,12 +316,17 @@ int runai_file_streamer_write_open(
 //
 // The call is rejected, changes nothing and owes no response when: a handle is unknown, named twice or
 // already closed, a range with bytes has a null source, or a range ends past the size given at open
-// (InvalidParameterError); src_device is not host memory (UnsupportedDeviceType).
+// (InvalidParameterError); src_device cannot be used (UnsupportedDeviceType, InvalidDevice,
+// DeviceUnavailable).
 //
 // A call with no ranges succeeds and owes no response, as for a read.
 //
 // UnknownError means the streamer failed inside the call. A submission it returns is still answered, one
 // response per range. An object of the call may have missed its ranges: its commit fails, so discard it.
+//
+// SOURCE DEVICE - one per call, as for reads. For RUNAI_FILE_STREAMER_DEVICE_CUDA the sources are device
+// pointers of that device, and the bytes are copied from the device straight into the upload. A copy that
+// fails answers its range with a device error and fails the object.
 int runai_file_streamer_write_request(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

@@ -86,6 +86,7 @@ TEST_F(CudaLoader, Loads_The_Mock_And_Resolves_Every_Symbol)
     // missing symbol returns an empty CudaLib and get() answers null, which the assertion above
     // catches.
     EXPECT_NE(lib->cuMemcpyHtoDAsync, nullptr) << "resolved through the _v2 name";
+    EXPECT_NE(lib->cuMemcpyDtoHAsync, nullptr) << "resolved through the _v2 name";
     EXPECT_NE(lib->cuEventDestroy, nullptr) << "resolved through the _v2 name";
 }
 
