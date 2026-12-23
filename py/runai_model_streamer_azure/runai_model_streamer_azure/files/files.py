@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Optional, List, Tuple
@@ -8,6 +9,7 @@ from runai_model_streamer_azure.credentials.credentials import AzureCredentials,
 
 import fnmatch
 import os
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 import posixpath
 from pathlib import Path
 
@@ -17,6 +19,9 @@ from azure.storage.blob import BlobServiceClient, BlobProperties
 # Application ID for telemetry (prepended to User-Agent)
 # Reference: https://azure.github.io/azure-sdk/general_azurecore.html#user-agent-format
 _USER_AGENT = "azpartner-runai"
+
+# Most blob downloads pull_files keeps in flight at once.
+_MAX_CONCURRENT_DOWNLOADS = 8
 
 
 def _create_client(credentials: Optional[AzureCredentials] = None) -> BlobServiceClient:
@@ -125,16 +130,31 @@ def pull_files(
     if len(files) == 0:
         return
 
+    # Every destination is checked before any download starts, so a key that escapes dst fails the
+    # call without writing anything.
+    destinations = [_safe_destination_path(dst, base_dir, file) for file in files]
+    for destination_file in destinations:
+        os.makedirs(Path(destination_file).parent, exist_ok=True)
+
+    # Keys such as "a//b" and "a/b" map to the same file. The last-listed key wins, and only it is
+    # downloaded, so two workers never write one file.
+    downloads = [(file, destination_file) for destination_file, file in dict(zip(destinations, files)).items()]
+
     container_client = client.get_container_client(container_name)
 
-    for file in files:
-        destination_file = _safe_destination_path(dst, base_dir, file)
-        local_dir = Path(destination_file).parent
-        os.makedirs(local_dir, exist_ok=True)
-        
+    def download(file: str, destination_file: str) -> None:
         blob_client = container_client.get_blob_client(file)
         with open(destination_file, "wb") as download_file:
-            download_file.write(blob_client.download_blob().readall())
+            blob_client.download_blob().readinto(download_file)
+
+    with ThreadPoolExecutor(max_workers=min(_MAX_CONCURRENT_DOWNLOADS, len(downloads))) as pool:
+        futures = [pool.submit(download, file, destination_file) for file, destination_file in downloads]
+        done, pending = wait(futures, return_when=FIRST_EXCEPTION)
+        for future in pending:
+            future.cancel()
+        for future in futures:
+            if future in done and future.exception() is not None:
+                raise future.exception()
 
 
 def list_files(
