@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
+# SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -66,8 +67,10 @@ def pull_files(model_path: str,
                 ignore_pattern: Optional[List[str]] = None,
                 s3_credentials : Optional[S3Credentials] = None) -> None:
     """
-    Pull all safetensors files in the given path.
-    This function is recursive.
+    Recursively download files from an s3://, gs:// or az:// prefix to the local directory dst.
+
+    All file types are included by default. If supplied, allow_pattern selects matching
+    object keys and ignore_pattern excludes matches from that selection.
     """
     if is_s3_path(model_path):
         return s3_pull_files(model_path, dst, allow_pattern, ignore_pattern, s3_credentials)
