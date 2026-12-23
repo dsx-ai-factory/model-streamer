@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -31,8 +32,8 @@ size_t usable(size_t block)
 
 // RUNAI_STREAMER_DIRECT_BLOCK as a number, or DirectBlockSize when it is not set.
 //
-// A value that is not a number THROWS, deliberately, and is not caught: std::stoul raises on "abc"
-// and on an empty string, and a fatal ASSERT fires on trailing garbage like "4096x".
+// A value that is not a number THROWS, deliberately, and is not caught: the parse raises on "abc",
+// on an empty string and on trailing garbage like "4096x".
 //
 // That is what every other numeric variable already does - RUNAI_STREAMER_CONCURRENCY=abc makes
 // runai_file_streamer_start return InvalidParameterError - and a typo must not be answered by quietly serving a
