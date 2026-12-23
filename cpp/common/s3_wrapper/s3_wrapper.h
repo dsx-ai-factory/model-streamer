@@ -83,6 +83,12 @@ struct PluginApi
    void (*free_file_list)(common::backend_api::ObjectFileEntry_t*, unsigned) = nullptr;
    common::backend_api::ObjectShutdownPolicy_t (*get_backend_shutdown_policy)() = nullptr;
    common::backend_api::ResponseCode_t (*get_backend_config)(common::backend_api::ObjectBackendHandle_t, const char*, char*, unsigned int*) = nullptr;
+
+   // Optional: null in a plugin that does not upload.
+   common::ResponseCode (*manager_get_write_client)(common::backend_api::ObjectManagerHandle_t, common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
+   common::ResponseCode (*upload_start)(common::backend_api::ObjectClientHandle_t, const char*, size_t, common::backend_api::ObjectWriteSource_t, void*, common::backend_api::ObjectWriteDone_t, void*) = nullptr;
+
+   bool uploads() const { return manager_get_write_client != nullptr && upload_start != nullptr; }
 };
 
 // One loaded object storage plugin library and its resolved entry points. Immutable after construction.
@@ -100,8 +106,8 @@ struct PluginLibrary
    friend struct PluginRegistry;
    bool _exit_cleanup_registered = false;
 
-   // Every entry point is required: a missing one fails the load, before any client is created or any read
-   // is submitted (a full-API conformance check on the plugin).
+   // Every entry point but the upload ones is required: a missing one fails the load, before any client is
+   // created or any read is submitted (a full-API conformance check on the plugin).
    void resolve_api();
 };
 
@@ -217,7 +223,8 @@ struct S3ClientWrapper
       };
 
       // Builds a client from the streamer's backend context.
-      S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params);
+      // write: a client that uploads; throws InvalidParameterError when the plugin does not upload.
+      S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params, bool write = false);
 
       // Builds a client from a context of its own, made for the plugin that params.uri selects.
       S3ClientWrapper(const Params & params);
@@ -230,6 +237,11 @@ struct S3ClientWrapper
 
       common::ResponseCode async_read(const Params & params, backend_api::ObjectRequestId_t request_id, const Range & ranges, char * buffer);
       common::ResponseCode async_read_response(std::vector<backend_api::ObjectCompletionEvent_t> & event_buffer, unsigned max_events_to_retrieve);
+
+      // Starts the upload of the object at path, see obj_upload_start. Only on a client built for writing.
+      common::ResponseCode upload_start(const char * path, size_t total_size,
+                                        backend_api::ObjectWriteSource_t source_callback, void * source_context,
+                                        backend_api::ObjectWriteDone_t done_callback, void * done_context);
 
       // This streamer's advertised in-flight window, or SIZE_MAX when the key is unavailable.
       size_t max_inflight_bytes();
@@ -250,7 +262,7 @@ struct S3ClientWrapper
       static constexpr size_t default_chunk_bytesize = 8 * 1024 * 1024;
 
  private:
-      void * create_client(const Params & params);
+      void * create_client(const Params & params, bool write);
 
  private:
       std::shared_ptr<BackendContext> _context;
