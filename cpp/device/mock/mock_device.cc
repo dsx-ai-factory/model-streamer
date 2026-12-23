@@ -248,6 +248,17 @@ common::ResponseCode MockDevice::memcpy_d2d_async(void * dst, const void * src, 
     return common::ResponseCode::Success;
 }
 
+common::ResponseCode MockDevice::memcpy_d2h_async(void * dst, const void * src, size_t bytesize, StreamHandle)
+{
+    const unsigned copy = ++host_copies;
+    if (fail_d2h_at != 0 && copy >= fail_d2h_at)
+    {
+        return common::ResponseCode::DeviceTransferError;
+    }
+    std::memcpy(dst, src, bytesize);
+    return common::ResponseCode::Success;
+}
+
 common::ResponseCode MockDevice::memset_async(void * dst, unsigned char value, size_t bytesize, StreamHandle)
 {
     std::memset(dst, value, bytesize);

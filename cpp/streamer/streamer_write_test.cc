@@ -564,17 +564,23 @@ TEST_F(StreamerWriteTest, RejectedWriteRequestChangesNothing)
                                                     sources.data(), RunaiFileStreamerDevice{}), static_cast<int>(Code::InvalidParameterError));
     }
 
-    // a GPU source
+    // a source device of a type that does not exist
     {
         unsigned num_ranges = 1;
         size_t offset = 0;
         size_t size = 10;
         void * source = const_cast<uint8_t *>(data.data());
         uint64_t named = handle;
-        RunaiFileStreamerDevice gpu{};
-        gpu.type = RUNAI_FILE_STREAMER_DEVICE_CUDA;
-        EXPECT_EQ(runai_file_streamer_write_request(streamer, &id, 1, &named, &num_ranges, &offset, &size, &source, gpu),
+        RunaiFileStreamerDevice unknown{};
+        unknown.type = static_cast<RunaiFileStreamerDeviceType>(99);
+        EXPECT_EQ(runai_file_streamer_write_request(streamer, &id, 1, &named, &num_ranges, &offset, &size, &source, unknown),
                   static_cast<int>(Code::UnsupportedDeviceType));
+
+        RunaiFileStreamerDevice negative{};
+        negative.type = RUNAI_FILE_STREAMER_DEVICE_CUDA;
+        negative.id = -1;
+        EXPECT_EQ(runai_file_streamer_write_request(streamer, &id, 1, &named, &num_ranges, &offset, &size, &source, negative),
+                  static_cast<int>(Code::InvalidDevice));
     }
 
     // nothing was owed and nothing was recorded: the object is still complete only with all of its bytes

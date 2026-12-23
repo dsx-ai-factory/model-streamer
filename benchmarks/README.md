@@ -481,6 +481,9 @@ Speedup is against Safetensors to the same destination.
 python3 benchmarks/write_bench.py s3://my-bucket/prefix --size-gib 32 --objects 4 --verify
 ```
 
+`--device cuda` writes from GPU memory, one object per GPU in turn, and `--device cuda:0` puts every object
+on one GPU. Both need `torch`.
+
 It opens `--objects` objects at once, hands over all their ranges, commits them, and reports GiB/s from
 the first range to the last close response. `--verify` reads the objects of the last run back with the
 streamer and compares them with what was written. The objects stay in the bucket under

@@ -56,6 +56,7 @@ class MockDevice : public Device
 
     common::ResponseCode memcpy_h2d_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) override;
     common::ResponseCode memcpy_d2d_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) override;
+    common::ResponseCode memcpy_d2h_async(void * dst, const void * src, size_t bytesize, StreamHandle stream) override;
     common::ResponseCode memset_async(void * dst, unsigned char value, size_t bytesize, StreamHandle stream) override;
 
     // --- what a test asserts on ---
@@ -87,6 +88,10 @@ class MockDevice : public Device
     // Make every event_record fail, with the copy itself still enqueued. That is the one case where a
     // copy is on the stream and no event marks it, so nothing can wait for it.
     std::atomic<bool> fail_event_record{false};
+
+    // Copies from the device to the host, and the Nth of them that fails, counting from 1. Zero means never.
+    std::atomic<unsigned> host_copies{0};
+    std::atomic<unsigned> fail_d2h_at{0};
 
     // Make every stream_synchronize fail, so a caller that cannot wait for the stream either has no
     // way left to know when a copy stops reading from its buffer.
