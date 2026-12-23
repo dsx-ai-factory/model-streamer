@@ -1,50 +1,48 @@
 ## Installation
 
-Model Streamer is a Python package available for installation in PyPi. Installing the streamer is done in your Python project using `pip` or by adding `runai-model-streamer` to your `requirements.txt` file.
+Model Streamer wheels on [PyPI](https://pypi.org/project/runai-model-streamer/) support Linux on
+`x86_64` and `aarch64` (ARM64). Both require glibc 2.28 or later (`manylinux_2_28`).
 
-### Setup
-
-The Run:ai Streamer comes with precompiled C++ code compatible to run on any Linux machine. Installing the streamer with the pip command is supported for x86_64 processors.
-
-### Installation
-
-To install the streamer, run:
+For local files, add `runai-model-streamer` to `requirements.txt` or install it with `pip`.
 
 ```bash
 pip install runai-model-streamer
 ```
 
-> **Note:** To install a specific version of the package, use `runai-model-streamer==0.3.1`. Visit our PyPi or GitHub repository for the list of available versions.
+For object storage, use the command for your provider. Each command installs Model Streamer
+and the matching storage package.
 
-To stream models from object storage, run the following command as well:
+### Amazon S3
 
 ```bash
 pip install 'runai-model-streamer[s3]'
 ```
 
-> **Warning:** Make sure you install the S3 dependency in the same version of your runai-model-streamer by running `pip install 'runai-model-streamer[s3]==0.3.1'`.
+### Google Cloud Storage (GCS)
+
+```bash
+pip install 'runai-model-streamer[gcs]'
+```
 
 <a id="azureCapabilityInstallation"></a>
 
 ### Azure Blob Storage
 
-To stream models from Azure Blob Storage, install the Azure package:
-
 ```bash
 pip install 'runai-model-streamer[azure]'
 ```
 
-> **Warning:** Make sure you install the Azure dependency in the same version of your runai-model-streamer by running `pip install 'runai-model-streamer[azure]==0.3.1'`. 
-
 ### Matching versions
 
-The object storage packages ship a shared library that `runai-model-streamer` loads at runtime. They
-are one product built together, not independent plugins, so **always install them at the same version
-as `runai-model-streamer`**:
+Model Streamer loads a shared library from each storage package at runtime. **Keep all storage
+packages at the same version as `runai-model-streamer`**. Upgrading the core package alone can
+leave older storage packages installed. Model Streamer may then fail to load a backend or
+configure it incorrectly.
+
+To pin a release, replace `<version>` with a version from PyPI. For the core package alone,
+use `runai-model-streamer==<version>` in `requirements.txt`. For object storage, put the version
+after the extra name so that `pip` installs both packages at the same version, as in this S3 example.
 
 ```bash
-pip install runai-model-streamer==0.17.0 'runai-model-streamer[s3]==0.17.0'
+pip install 'runai-model-streamer[s3]==<version>'
 ```
-
-Mixed versions are not supported. `pip` does not prevent them, and the streamer cannot detect every
-mismatch, so a mixed installation may fail to load the backend or configure it incorrectly.
