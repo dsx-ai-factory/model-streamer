@@ -59,6 +59,10 @@ constexpr std::array<const char *, static_cast<size_t>(ResponseCode::__Max)> __m
     "An allocation on the device path was refused - device memory, or host memory to be pinned; ask for less, or release what is already held",
     "The transfer to the device failed; these ranges were not written and the destination is unchanged",
     "The device driver failed; the driver and the installed libraries do not agree, or the context is gone",
+    "Writing is not enabled on this streamer; set RUNAI_STREAMER_WRITE_ENABLED before the streamer is created",
+    "The limit on objects open for writing is reached; open again after the response to a close (RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY)",
+    "The object cannot be committed because bytes are missing; send the missing ranges, or discard it",
+    "The object was discarded before this range was copied",
 };
 
 // The published numbers ARE the contract: a compiled caller holds them, and Python hardcodes four of

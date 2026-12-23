@@ -32,6 +32,8 @@
 #include "streamer/impl/async_io/async_io_settings/async_io_settings.h"
 #include "streamer/impl/filesystem_worker/filesystem_worker.h"
 #include "streamer/impl/object_storage_worker/object_storage_worker.h"
+#include "streamer/impl/write/object_storage_write_worker/object_storage_write_worker.h"
+#include "streamer/impl/write/write_workload/write_workload.h"
 #include "streamer/impl/assigner/assigner.h"
 #include "streamer/impl/batches/batches.h"
 #include "common/exception/exception.h"
@@ -74,6 +76,18 @@ Streamer::Streamer(Config config, Environment environment) :
                                                          [slot](const std::shared_ptr<common::s3::StorageUri> & uri) { return slot->get_or_create(uri); });
         },
         _config->concurrency, _config->s3_concurrency),
+    // Captures `this` for the responder, which is constructed after the pools: the factory runs only from
+    // write_open. A worker keeps its own references, so it does not depend on the streamer afterwards.
+    _write_pools(
+        [this, state = _credentials_state, slot = _backend_slot, config = _config](std::shared_ptr<WriteSignal> signal)
+            -> std::unique_ptr<utils::Worker<WriteWorkload>>
+        {
+            return std::make_unique<ObjectStorageWriteWorker>(
+                [state]() { return state->get(); },
+                [slot](const std::shared_ptr<common::s3::StorageUri> & uri) { return slot->get_or_create(uri); },
+                _responder, config, std::move(signal));
+        }),
+    _write_sessions(_config->obj_write_concurrency),
     // One PERSISTENT responder for the streamer's lifetime, shared by all submissions and
     // demuxed by submission_id. increment() grows its expected count per accepted submission.
     _responder(std::make_shared<common::Responder>(0, common::QueueMode::PERSISTENT))
@@ -291,6 +305,12 @@ common::Response Streamer::response(unsigned timeout_ms, bool & submission_done)
 
     if (r.ret != common::ResponseCode::FinishedError && r.ret != common::ResponseCode::TimedOut)
     {
+        // The response to a close ends its write: the handle leaves the table and its pool becomes idle.
+        if (const auto handle = _write_sessions.on_response(r); handle.has_value())
+        {
+            _write_pools.release(handle.value());
+        }
+
         submission_done = consume_submission_response(r.submission_id);
     }
 
@@ -547,6 +567,186 @@ common::ResponseCode Streamer::async_request(
         _stats.record(stats);
     }
 
+    return common::ResponseCode::Success;
+}
+
+common::ResponseCode Streamer::write_open(const std::string & path, size_t total_size, WriteHandle * out_handle)
+{
+    if (!_config->write_enabled)
+    {
+        LOG(ERROR) << "Writing is not enabled; set RUNAI_STREAMER_WRITE_ENABLED before the streamer is created";
+        return common::ResponseCode::WriteDisabled;
+    }
+
+    const auto uri = try_parse_uri(path);
+    if (uri == nullptr || out_handle == nullptr)
+    {
+        LOG(ERROR) << "Cannot open " << path << " for writing: it is not an object storage URI";
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    if (const auto ret = _backend_slot->bind(common::s3::BackendContext::get_libstreamers_plugin_type(uri)); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    // Loads the plugin, which is local, and sets up the teardown of its clients. The store is not contacted.
+    handle_s3(0, path);
+    if (!_backend_slot->get_or_create(uri)->api().uploads())
+    {
+        LOG(ERROR) << "Cannot open " << path << " for writing: its object storage plugin does not upload";
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    if (const auto ret = _write_sessions.open(path, total_size, out_handle); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    _write_pools.assign(*out_handle);
+    return common::ResponseCode::Success;
+}
+
+common::ResponseCode Streamer::async_write_request(
+    std::vector<HandleRanges> & request,
+    common::Device device,
+    SubmissionId * out_submission_id)
+{
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = 0;
+    }
+
+    if (!_config->write_enabled)
+    {
+        return common::ResponseCode::WriteDisabled;
+    }
+
+    if (!device.is_host())
+    {
+        LOG(ERROR) << "Writing from " << device << " is not supported";
+        return common::ResponseCode::UnsupportedDeviceType;
+    }
+
+    size_t total_ranges = 0;
+    size_t total_bytes = 0;
+    for (const auto & file : request)
+    {
+        total_ranges += file.ranges.size();
+        for (const auto & range : file.ranges)
+        {
+            total_bytes += range.size;
+        }
+    }
+    if (total_ranges > std::numeric_limits<unsigned>::max())
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    // The last check that can refuse the call: it records the bytes as handed over.
+    if (const auto ret = _write_sessions.accept(request); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    const SubmissionId submission_id = _submissions.generate();
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = submission_id;
+    }
+
+    // One workload for each handle of the call, with its ranges as tasks in the order given. A batch holds
+    // ranges that continue each other, so a range that does not opens a new batch; the worker refuses it.
+    // No chunk boundary applies to a write, so the chunk size is the largest one.
+    constexpr size_t no_chunks = std::numeric_limits<size_t>::max();
+    std::vector<WriteWorkload> workloads;
+    workloads.reserve(request.size());
+    for (unsigned file_index = 0; file_index < request.size(); ++file_index)
+    {
+        const auto & file = request[file_index];
+        if (file.ranges.empty())
+        {
+            continue;
+        }
+
+        const auto path = _write_sessions.path(file.handle);
+
+        const common::s3::S3ClientWrapper::Params params(try_parse_uri(path), _config->s3_block_bytesize, _config->s3_concurrency);
+        WriteWorkload workload(file.handle, WriteWorkload::Kind::Write, path, _write_sessions.total_size(file.handle));
+
+        Tasks tasks;
+        const auto add_batch = [&]()
+        {
+            workload.batches.emplace_back(submission_id, 0, file_index, path, params, std::move(tasks), _responder, _config, no_chunks, device);
+            tasks = Tasks();
+        };
+
+        for (unsigned index = 0; index < file.ranges.size(); ++index)
+        {
+            const auto & range = file.ranges[index];
+            if (!tasks.empty() && tasks.back().info.end != range.offset)
+            {
+                add_batch();
+            }
+            auto range_request = std::make_shared<Request>(range.offset, file_index, index, 1, range.size,
+                                                           const_cast<char *>(static_cast<const char *>(range.src)));
+            tasks.emplace_back(std::move(range_request), range.offset, range.size, 0);
+        }
+        add_batch();
+        workloads.push_back(std::move(workload));
+    }
+
+    const auto expected_responses = static_cast<unsigned>(total_ranges);
+    _submissions.add(submission_id, expected_responses, total_bytes);
+    _responder->increment(expected_responses);
+
+    for (auto & workload : workloads)
+    {
+        _write_pools.push(std::move(workload));
+    }
+
+    return common::ResponseCode::Success;
+}
+
+common::ResponseCode Streamer::write_close(WriteHandle handle, bool commit, SubmissionId * out_submission_id)
+{
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = 0;
+    }
+
+    if (!_config->write_enabled)
+    {
+        return common::ResponseCode::WriteDisabled;
+    }
+
+    std::string path;
+    size_t total_size = 0;
+    try
+    {
+        path = _write_sessions.path(handle);
+        total_size = _write_sessions.total_size(handle);
+    }
+    catch (const common::Exception & e)
+    {
+        LOG(ERROR) << "Write handle " << handle << " is not open";
+        return e.error();
+    }
+
+    const SubmissionId close_id = _submissions.generate();
+    if (const auto ret = _write_sessions.close(handle, commit, close_id); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = close_id;
+    }
+
+    _submissions.add(close_id, 1, 0);
+    _responder->increment(1);
+    _write_pools.push(WriteWorkload(handle, commit ? WriteWorkload::Kind::Commit : WriteWorkload::Kind::Discard, path, total_size, close_id));
     return common::ResponseCode::Success;
 }
 

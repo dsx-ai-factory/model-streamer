@@ -1,0 +1,138 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include "streamer/impl/write/write_sessions/write_sessions.h"
+
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+#include "common/exception/exception.h"
+
+namespace runai::llm::streamer::impl
+{
+
+namespace
+{
+
+using Code = common::ResponseCode;
+
+const char byte = 0;
+
+HandleRanges ranges(WriteHandle handle, std::vector<std::pair<size_t, size_t>> list)
+{
+    HandleRanges result{handle, {}};
+    for (const auto & [offset, size] : list)
+    {
+        result.ranges.push_back(WriteRange{offset, size, &byte});
+    }
+    return result;
+}
+
+TEST(WriteSessions, HandlesAreNeverReused)
+{
+    WriteSessions sessions(2);
+    WriteHandle first = 0;
+    WriteHandle second = 0;
+    ASSERT_EQ(sessions.open("s3://bucket/a", 10, &first), Code::Success);
+    ASSERT_EQ(sessions.open("s3://bucket/b", 0, &second), Code::Success);
+    EXPECT_NE(first, 0u);
+    EXPECT_NE(first, second);
+    EXPECT_EQ(sessions.path(first), "s3://bucket/a");
+    EXPECT_EQ(sessions.total_size(first), 10u);
+    EXPECT_EQ(sessions.total_size(second), 0u);
+
+    ASSERT_EQ(sessions.close(first, false, 5), Code::Success);
+    ASSERT_EQ(sessions.on_response(common::Response(5, 0, 0, Code::Success)), first);
+
+    WriteHandle third = 0;
+    ASSERT_EQ(sessions.open("s3://bucket/c", 0, &third), Code::Success);
+    EXPECT_NE(third, first);
+    EXPECT_NE(third, second);
+    EXPECT_THROW(sessions.path(first), common::Exception);
+}
+
+TEST(WriteSessions, LimitCountsUntilTheCloseResponse)
+{
+    WriteSessions sessions(1);
+    WriteHandle handle = 0;
+    WriteHandle refused = 0;
+    ASSERT_EQ(sessions.open("s3://bucket/a", 0, &handle), Code::Success);
+    EXPECT_EQ(sessions.open("s3://bucket/b", 0, &refused), Code::WriteLimitReached);
+    EXPECT_EQ(refused, 0u);
+
+    ASSERT_EQ(sessions.close(handle, true, 9), Code::Success);
+    EXPECT_EQ(sessions.open("s3://bucket/b", 0, &refused), Code::WriteLimitReached);
+
+    // a response of another submission is not the close
+    EXPECT_FALSE(sessions.on_response(common::Response(8, 0, 0, Code::Success)).has_value());
+    EXPECT_EQ(sessions.size(), 1u);
+
+    EXPECT_EQ(sessions.on_response(common::Response(9, 0, 0, Code::FileAccessError)), handle);
+    EXPECT_EQ(sessions.size(), 0u);
+    EXPECT_EQ(sessions.open("s3://bucket/b", 0, &refused), Code::Success);
+}
+
+TEST(WriteSessions, AcceptChecksTheWholeCallFirst)
+{
+    WriteSessions sessions(4);
+    WriteHandle sized = 0;
+    WriteHandle open_ended = 0;
+    ASSERT_EQ(sessions.open("s3://bucket/a", 100, &sized), Code::Success);
+    ASSERT_EQ(sessions.open("s3://bucket/b", 0, &open_ended), Code::Success);
+
+    EXPECT_EQ(sessions.accept({}), Code::EmptyRequestError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {})}), Code::EmptyRequestError);
+    EXPECT_EQ(sessions.accept({ranges(sized + 50, {{0, 10}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{0, 10}}), ranges(sized, {{10, 10}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{0, 0}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{0, 101}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{100, 1}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{101, 1}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{static_cast<size_t>(-1), 2}})}), Code::InvalidParameterError);
+
+    HandleRanges null_source{sized, {WriteRange{0, 10, nullptr}}};
+    EXPECT_EQ(sessions.accept({null_source}), Code::InvalidParameterError);
+
+    // the valid first object of a rejected call is not recorded
+    EXPECT_EQ(sessions.accept({ranges(sized, {{0, 100}}), ranges(open_ended, {{0, 0}})}), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.close(sized, true, 1), Code::WriteIncomplete);
+
+    EXPECT_EQ(sessions.accept({ranges(open_ended, {{static_cast<size_t>(-1), 2}})}), Code::InvalidParameterError);
+
+    // an object of unknown size has no end to run past
+    EXPECT_EQ(sessions.accept({ranges(open_ended, {{1UL << 40, 10}})}), Code::Success);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{0, 60}, {60, 40}}), ranges(open_ended, {{0, 1}})}), Code::Success);
+    EXPECT_EQ(sessions.close(sized, true, 1), Code::Success);
+}
+
+TEST(WriteSessions, CloseRules)
+{
+    WriteSessions sessions(4);
+    WriteHandle sized = 0;
+    WriteHandle open_ended = 0;
+    ASSERT_EQ(sessions.open("s3://bucket/a", 100, &sized), Code::Success);
+    ASSERT_EQ(sessions.open("s3://bucket/b", 0, &open_ended), Code::Success);
+
+    EXPECT_EQ(sessions.close(sized + 50, true, 1), Code::InvalidParameterError);
+
+    // bytes missing: a commit is refused, a discard is not
+    ASSERT_EQ(sessions.accept({ranges(sized, {{0, 99}})}), Code::Success);
+    EXPECT_EQ(sessions.close(sized, true, 1), Code::WriteIncomplete);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{99, 1}})}), Code::Success);
+    EXPECT_EQ(sessions.close(sized, false, 1), Code::Success);
+
+    // an accepted close ends the handle for every later call
+    EXPECT_EQ(sessions.close(sized, false, 2), Code::InvalidParameterError);
+    EXPECT_EQ(sessions.accept({ranges(sized, {{0, 1}})}), Code::InvalidParameterError);
+
+    // an object of unknown size is whatever was handed over
+    EXPECT_EQ(sessions.close(open_ended, true, 3), Code::Success);
+}
+
+} // namespace
+
+}; // namespace runai::llm::streamer::impl

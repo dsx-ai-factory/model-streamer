@@ -60,4 +60,25 @@ runai_cc_test(
     ],
 )
 
+runai_cc_test(
+    name = "streamer_write_test",
+    # dlopens libstreamers3.so, like streamer_s3_test
+    tags = ["no_tsan"],
+    srcs = ["streamer_write_test.cc"],
+    deps = [":streamer",
+            "//common/response_code",
+            "//utils/random",
+            "//utils/temp/env",
+            "//utils/dylib",
+            "//s3/s3_mock:libstreamers3.so",
+    ],
+    linkstatic=False,
+    data = [
+        "//s3/s3_mock:libstreamers3.so",
+    ],
+    linkopts = [
+        "-Wl,-rpath,$$ORIGIN/../s3/s3_mock",
+    ],
+)
+
 exports_files(["streamer.ldscript"])

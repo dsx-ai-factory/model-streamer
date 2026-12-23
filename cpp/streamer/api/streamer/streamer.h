@@ -10,6 +10,7 @@
 // must be able to include it.
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "streamer/device.h"
 #include "streamer/response_code.h"
@@ -259,6 +260,83 @@ int runai_file_streamer_list_files(
     unsigned                 num_ignore_patterns,
     RunaiFileStreamerFileListCallback    callback,
     void *                   user_data
+);
+
+// Writing an object to object storage from memory: open, hand over ranges, close.
+//
+// Refused with WriteDisabled unless RUNAI_STREAMER_WRITE_ENABLED was set when the streamer was created.
+// None of the three calls waits for the store. Results arrive through runai_file_streamer_response, like
+// the results of reads, and like reads these calls must not run in parallel on one streamer.
+//
+// An object becomes visible in the store only through a successful commit. Until then nothing is visible,
+// and an older object under the same path is untouched.
+
+// Opens dst_path for writing and returns a handle for it. Does not contact the store: a missing bucket or
+// denied access is reported by a later response.
+//
+// dst_path    : an object storage URI whose plugin supports writing (S3). InvalidParameterError otherwise.
+// total_size  : the final size of the object in bytes, or 0 when it is not known. Give it when it is
+//               known: without it a commit cannot be checked for missing bytes, and an object that
+//               needs more than 10,000 parts of RUNAI_STREAMER_S3_WRITE_PART_SIZE fails late.
+// out_handle  : names the object in runai_file_streamer_write_request and runai_file_streamer_write_close.
+//
+// At most RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY (default 8) objects are open at once on one streamer;
+// beyond that the call returns WriteLimitReached and opens nothing. An object is open from this call
+// until the RESPONSE to its close is returned by runai_file_streamer_response.
+int runai_file_streamer_write_open(
+    void * streamer,
+    const char * dst_path,
+    size_t total_size,
+    uint64_t * out_handle /* return parameter */
+);
+
+// Hands over ranges to write: range_sizes[i] bytes at src_ptrs[i] go to offset dst_offsets[i] of their
+// object. The arrays are laid out as in runai_file_streamer_request: flat, grouped by object in the order
+// of dst_handles, num_ranges[f] consecutive entries for object f.
+//
+// ORDER - the ranges of an object must continue it where the previous range ended, starting at offset 0,
+// each byte once. A range out of order is accepted by this call and answered with InvalidParameterError;
+// the object then fails and nothing is published.
+//
+// SOURCE LIFETIME - a range's memory must stay valid and unchanged until its response.
+//
+// RESPONSE COUNT - one response per range. For a range, file_index is the position of its object in
+// dst_handles and index is its position among that object's ranges. Success means the bytes were copied
+// out of the caller's memory, NOT that they are stored. An error means the object will not be published.
+//
+// The call is rejected, changes nothing and owes no response when: a handle is unknown, named twice or
+// already closed, a range has a null source, no bytes, or ends past the size given at open
+// (InvalidParameterError); the call carries no range (EmptyRequestError); src_device is not host memory
+// (UnsupportedDeviceType).
+int runai_file_streamer_write_request(
+    void * streamer,
+    RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,
+    unsigned num_files,
+    uint64_t * dst_handles,
+    unsigned * num_ranges,
+    size_t * dst_offsets,
+    size_t * range_sizes,
+    void ** src_ptrs,
+    RunaiFileStreamerDevice src_device
+);
+
+// Ends one object: commit (nonzero) publishes it, discard (zero) drops it. The handle takes no more ranges.
+//
+// The result is ONE response, carrying *out_submission_id with file_index and index 0, returned after
+// every range response of the object:
+//   commit  : Success means the object exists. An error means nothing was published.
+//   discard : Success means the upload has stopped. Ranges not yet copied are answered WriteDiscarded.
+//
+// A commit can be sent as soon as all bytes are handed over; the range responses need not have arrived.
+// When a size was given at open and fewer bytes were handed over, a commit returns WriteIncomplete and the
+// object stays open: send the missing ranges, or discard it.
+//
+// runai_file_streamer_end discards every object whose upload has not ended, a commit not yet answered included.
+int runai_file_streamer_write_close(
+    void * streamer,
+    RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,
+    uint64_t dst_handle,
+    int commit
 );
 
 #ifdef __cplusplus

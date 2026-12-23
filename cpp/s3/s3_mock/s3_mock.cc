@@ -100,6 +100,9 @@ size_t __mock_uploads = 0;
 size_t __mock_upload_part_size = 1024 * 1024;
 common::ResponseCode __mock_upload_failure = common::ResponseCode::Success;
 size_t __mock_upload_failure_after = static_cast<size_t>(-1);
+std::mutex __upload_gate_mutex;
+std::condition_variable __upload_gate_cv;
+bool __upload_gate_held = false;
 
 std::vector<std::pair<std::string, size_t>> __mock_files;
 common::backend_api::ResponseCode_t __mock_list_files_response = common::ResponseCode::Success;
@@ -392,6 +395,11 @@ static void run_upload(std::string path, size_t total_size,
             break;
         }
 
+        {
+            auto gate = std::unique_lock<std::mutex>(__upload_gate_mutex);
+            __upload_gate_cv.wait(gate, []() { return !__upload_gate_held; });
+        }
+
         const size_t left = total_size == 0 ? part_size : std::min(part_size, total_size - object.size());
         if (left == 0)
         {
@@ -464,6 +472,15 @@ common::backend_api::ResponseCode_t obj_upload_start(
                                                        source_callback, source_context, done_callback, done_context,
                                                        __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
     return common::ResponseCode::Success;
+}
+
+void runai_mock_s3_hold_uploads(bool hold)
+{
+    {
+        const auto gate = std::unique_lock<std::mutex>(__upload_gate_mutex);
+        __upload_gate_held = hold;
+    }
+    __upload_gate_cv.notify_all();
 }
 
 int runai_mock_s3_write_clients()
@@ -929,6 +946,8 @@ void runai_mock_s3_cleanup()
     __backend_opens.store(0);
     __backend_closes.store(0);
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
+
+    runai_mock_s3_hold_uploads(false);
 
     std::map<common::backend_api::ObjectClientHandle_t, std::thread> uploads;
     {

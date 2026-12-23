@@ -30,6 +30,9 @@
 #include "streamer/impl/device_io/device_issuer/device_issuer.h"
 #include "streamer/impl/device_io/device_writer/device_writer.h"
 #include "streamer/impl/pools/backend_pools.h"
+#include "streamer/impl/write/write_pools/write_backend_pools.h"
+#include "streamer/impl/write/write_request/write_request.h"
+#include "streamer/impl/write/write_sessions/write_sessions.h"
 #include "posix_io/mount_capabilities/mount_capabilities.h"
 #include "streamer/impl/async_io/async_io_stats/async_io_stats.h"
 #include "streamer/impl/async_io/async_io_worker/async_io_worker.h"
@@ -86,6 +89,22 @@ struct Streamer
     common::Response response(unsigned timeout_ms, bool & submission_done);
 
  
+    // Opens path for writing; total_size of 0 means the size is not known. Does not contact the store.
+    // WriteDisabled unless writing is enabled, InvalidParameterError for a path that is not an object
+    // storage URI or whose plugin does not upload, WriteLimitReached at the limit of open handles.
+    common::ResponseCode write_open(const std::string & path, size_t total_size, WriteHandle * out_handle);
+
+    // Hands over ranges to write, each to the handle it names. One response is issued per range, when its
+    // bytes are copied out of the caller's memory. A call that is rejected changes nothing.
+    common::ResponseCode async_write_request(
+      std::vector<HandleRanges> & request,
+      common::Device device,
+      SubmissionId * out_submission_id = nullptr);
+
+    // Ends the write of a handle: commit publishes the object, discard drops it. One response is issued,
+    // after the handle's range responses. The handle leaves the table when response() returns it.
+    common::ResponseCode write_close(WriteHandle handle, bool commit, SubmissionId * out_submission_id = nullptr);
+
     // Set the filesystem strategy candidates. Set-once, and rejected once resolution has happened -
     common::ResponseCode set_fs_strategy(const std::string & candidates);
 
@@ -237,6 +256,11 @@ struct Streamer
     // Lazily-created worker pools, one per backend kind. Occupies the slot the single ThreadPool used
     // to, so object-storage workers still join between _s3_stop (S3Stop) and _s3 (S3Cleanup) on teardown.
     BackendPools _pools;
+
+    // After _pools and before _s3_stop, like _pools: the write workers end their uploads and return their
+    // clients after the manager is stopped and before it is destroyed.
+    WriteBackendPools _write_pools;
+    WriteSessions _write_sessions;
     std::unique_ptr<S3Stop> _s3_stop;
     std::unique_ptr<utils::FdLimitSetter> _fd_limit;
     std::shared_ptr<common::Responder> _responder;

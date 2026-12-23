@@ -1,0 +1,138 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "common/responder/responder.h"
+#include "common/response_code/response_code.h"
+#include "common/s3_credentials/s3_credentials.h"
+#include "common/s3_wrapper/s3_wrapper.h"
+#include "common/storage_uri/storage_uri.h"
+#include "streamer/impl/batch/batch.h"
+#include "streamer/impl/config/config/config.h"
+#include "streamer/impl/write/write_pools/write_backend_pools.h"
+#include "streamer/impl/write/write_workload/write_workload.h"
+#include "utils/threadpool/threadpool.h"
+
+namespace runai::llm::streamer::impl
+{
+
+// Writes one object at a time to object storage, as one upload that the plugin reads through a callback.
+//
+// Two threads meet here. The pool's thread runs execute and drain: it starts the upload, queues the ranges
+// handed over, and sends every response. A thread of the plugin runs source and done: it copies the bytes
+// out of the caller's memory, and waits inside source when the caller has handed over nothing more.
+//
+// The worker holds one client for its whole life, because the plugin runs one upload at a time on a client.
+class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
+{
+ public:
+    using CredentialsProvider = std::function<common::s3::Credentials()>;
+    using BackendProvider = std::function<std::shared_ptr<common::s3::BackendContext>(const std::shared_ptr<common::s3::StorageUri> &)>;
+
+    // backend_provider returns the streamer's backend context; null builds the client with a context of its own.
+    // signal is notified by the pool after it queues a workload for this worker.
+    ObjectStorageWriteWorker(CredentialsProvider credentials_provider,
+                             BackendProvider backend_provider,
+                             std::shared_ptr<common::Responder> responder,
+                             std::shared_ptr<const Config> config,
+                             std::shared_ptr<WriteSignal> signal);
+
+    // Waits for the end of an upload that is still running, after making its source fail.
+    ~ObjectStorageWriteWorker() override;
+
+    void execute(WriteWorkload && workload, std::atomic<bool> & stopped) override;
+
+    // Waits for a workload or for progress of the upload, then sends the responses that are due. When the
+    // pool stops, an upload with no commit is aborted and one with a commit runs to its end.
+    void drain(std::atomic<bool> & stopped) override;
+
+    bool idle() const override;
+
+ private:
+    enum class Closing { None, Commit, Discard };
+
+    // Bytes of one range not yet copied out of the caller's memory.
+    struct Segment
+    {
+        const char * src;
+        size_t size;
+    };
+
+    // The write in progress.
+    struct Upload
+    {
+        WriteHandle handle = 0;
+        std::string path;
+        size_t total_size = 0;   // 0 when not known
+
+        // Used by the pool's thread only.
+        std::deque<Batch> batches;   // ranges not answered yet, in offset order
+        size_t next = 0;             // offset the next range must start at
+        bool started = false;        // the plugin was asked to upload
+
+        // Guarded by the worker's mutex.
+        std::deque<Segment> segments;
+        size_t copied = 0;           // bytes copied out of the caller's memory
+        bool copying = false;        // the plugin's thread reads the caller's memory now
+        char tail = 0;               // the last byte of an object of known size,
+        bool tail_held = false;      // kept until a commit so that the plugin cannot finish early
+        Closing closing = Closing::None;
+        SubmissionId close_id = 0;
+        bool abort = false;          // source must fail
+        common::ResponseCode error = common::ResponseCode::Success;   // why the upload failed
+        bool ended = false;          // done was called
+        common::ResponseCode result = common::ResponseCode::Success;
+    };
+
+    static size_t source_callback(void * context, char * destination, size_t length);
+    static void done_callback(void * context, common::ResponseCode result);
+
+    size_t source(char * destination, size_t length);
+    void done(common::ResponseCode result);
+
+    void write(WriteWorkload & workload);
+    void close(const WriteWorkload & workload);
+
+    // Asks the plugin to upload, once. A failure fails the upload.
+    void start();
+
+    // Fails the upload; its source fails from now on.
+    void fail(common::ResponseCode code);
+
+    // Makes source fail and waits until the plugin's thread is out of the caller's memory.
+    void quiesce();
+
+    // Answers the ranges that are fully copied.
+    void answer_copied();
+
+    // Answers every range not yet answered with code.
+    void answer_rest(common::ResponseCode code);
+
+    // Sends the responses that are due, and ends the write when its upload has ended.
+    void progress(bool stopped);
+
+    CredentialsProvider _credentials_provider;
+    BackendProvider _backend_provider;
+    std::shared_ptr<common::Responder> _responder;
+    std::shared_ptr<const Config> _config;
+    std::shared_ptr<WriteSignal> _signal;
+
+    std::unique_ptr<common::s3::S3ClientWrapper> _client;
+
+    std::mutex _mutex;
+    std::condition_variable _changed;
+    std::unique_ptr<Upload> _upload;
+};
+
+}; // namespace runai::llm::streamer::impl
