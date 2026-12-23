@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -684,8 +685,31 @@ TEST_F(StreamerWriteTest, EndDiscardsOpenObjects)
     EXPECT_EQ(stored_size(held_path), NOT_STORED);
 }
 
-// A commit that the worker took before the end runs to its end.
-TEST_F(StreamerWriteTest, EndLetsAnAcceptedCommitFinish)
+TEST_F(StreamerWriteTest, EndDiscardsACommitNotYetAnswered)
+{
+    const auto path = new_path();
+    const auto data = utils::random::buffer(5000);
+    const auto handle = open(path, data.size());
+
+    hold_uploads(true);
+    SubmissionId id = 0;
+    ASSERT_EQ(write(handle, data, {{0, 5000}}, &id), Code::Success);
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+    EXPECT_EQ(next(200).code, Code::TimedOut);
+
+    // the upload goes on only after the end has told it to stop
+    std::thread release([this]()
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        hold_uploads(false);
+    });
+    end();
+    release.join();
+    EXPECT_EQ(stored_size(path), NOT_STORED);
+}
+
+TEST_F(StreamerWriteTest, EndKeepsAnObjectWhoseCommitWasAnswered)
 {
     const auto path = new_path();
     const auto data = utils::random::buffer(5000);

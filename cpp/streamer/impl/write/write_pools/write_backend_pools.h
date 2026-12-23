@@ -47,6 +47,9 @@ class WriteBackendPools
 
     explicit WriteBackendPools(WorkerFactory object_storage_factory);
 
+    // Tells every pool to end before any is joined, so that the uploads end together and not in turn.
+    ~WriteBackendPools();
+
     // Gives the handle an idle pool, or a new one.
     void assign(WriteHandle handle);
 

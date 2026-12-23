@@ -113,10 +113,17 @@ struct ThreadPool
 
     ~ThreadPool()
     {
+        // Threads are joined by utils::Thread's destructor when _threads is destroyed, after this body.
+        stop();
+    }
+
+    // Tells the threads to end, without waiting for them. For an owner of several pools that must all be
+    // told before any is joined.
+    void stop()
+    {
         // Set the abort flag BEFORE stopping the deque: a worker that enters drain_batch() then observes
         // `stopped` and takes the fast abort_all path instead of a full backend completion wait. Then stop the
-        // deque to wake any thread parked in the blocking pop() so it can exit. (Threads are joined by
-        // utils::Thread's destructor when _threads is destroyed, after this body.)
+        // deque to wake any thread parked in the blocking pop() so it can exit.
         stopped = true;
         _deque.stop(_threads.size());
     }
