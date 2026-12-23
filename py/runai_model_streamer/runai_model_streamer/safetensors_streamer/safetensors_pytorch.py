@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -201,27 +202,21 @@ class SafetensorsMetadata:
 
         header_sizes: Dict[int, int] = {}
 
-        # Wrap the first loop to catch truncation during size read
-        try:
-            for file_index, ready_chunk_index, buffer in fs.get_chunks():
-                if buffer.nelement() < 8:
-                    raise ValueError(f"File {filenames[file_index]} is truncated or empty.")
+        for file_index, ready_chunk_index, buffer in fs.get_chunks():
+            if buffer.nelement() < 8:
+                raise ValueError(f"File {filenames[file_index]} is truncated or empty.")
 
-                size = struct.unpack(
-                    LITTLE_ENDIAN_LONG_LONG_STRUCT_FORMAT, buffer.numpy()
-                )[0]
+            size = struct.unpack(
+                LITTLE_ENDIAN_LONG_LONG_STRUCT_FORMAT, buffer.numpy()
+            )[0]
 
-                if size > MAX_HEADER_SIZE:
-                    raise ValueError(
-                        f"Corrupted File: Header size {size} in {filenames[file_index]} "
-                        f"exceeds limit of {MAX_HEADER_SIZE} bytes."
-                    )
+            if size > MAX_HEADER_SIZE:
+                raise ValueError(
+                    f"Corrupted File: Header size {size} in {filenames[file_index]} "
+                    f"exceeds limit of {MAX_HEADER_SIZE} bytes."
+                )
 
-                header_sizes[file_index] = size
-        except Exception as e:
-            if isinstance(e, ValueError):
-                raise e
-            raise ValueError(f"Streamer failed to read header size (likely truncated file): {str(e)}")
+            header_sizes[file_index] = size
 
         # 2. Read the JSON Header Body
         raw_headers: Dict[int, Tuple[int, bytes]] = {}
@@ -238,13 +233,8 @@ class SafetensorsMetadata:
             memory_limit=memory_limit,
         )
 
-        try:
-            for file_index, ready_chunk_index, buffer in fs.get_chunks():
-                raw_headers[file_index] = (header_sizes[file_index], bytes(buffer.numpy()))
-        except Exception as e:
-            if isinstance(e, ValueError):
-                raise e
-            raise ValueError(f"Streamer failed to read header body (likely truncated file): {str(e)}")
+        for file_index, ready_chunk_index, buffer in fs.get_chunks():
+            raw_headers[file_index] = (header_sizes[file_index], bytes(buffer.numpy()))
 
         return raw_headers
 
