@@ -10,8 +10,10 @@
 #include <vector>
 
 #include "common/exception/exception.h"
+#ifndef _WIN32
 #include "posix_io/io_uring_probe/io_uring_probe.h"
 #include "posix_io/libaio_probe/libaio_probe.h"
+#endif
 #include "utils/logging/logging.h"
 
 namespace runai::llm::streamer::impl
@@ -37,6 +39,10 @@ common::ResponseCode availability_of(Strategy strategy)
 
     case Strategy::IoUringBuffered:
     case Strategy::IoUringDirect:
+#ifdef _WIN32
+    case Strategy::LibaioDirect:
+        return common::ResponseCode::FsStrategyUnavailable;
+#else
         // Both use the same ring. What differs is how each FILE is opened, and that is decided when it
         // is opened - it depends on the mount, and on whether the destination is congruent with the
         // file offset. So availability here asks only whether this host has io_uring at all.
@@ -47,6 +53,7 @@ common::ResponseCode availability_of(Strategy strategy)
         // io_uring_setup. Probed anyway, because /proc/sys/fs/aio-max-nr is node wide and shared with
         // every other pod, so a busy node can refuse a context however healthy the kernel is.
         return posix_io::LibaioProbe::instance().capability().error;
+#endif
     }
 
     return common::ResponseCode::UnknownError;
