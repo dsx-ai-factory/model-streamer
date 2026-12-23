@@ -187,10 +187,10 @@ Positive integer, at most 1024. A larger value is capped, with a warning.
 ### RUNAI_STREAMER_FS_DIRECT_ASYNC
 
 Whether `io_uring_direct` hands direct reads to the kernel's io-wq workers (`IOSQE_ASYNC`) on mounts
-backed by a block device (local NVMe, RAID, EBS and other block volumes). This speeds up loads into
-newly allocated host memory.
+backed by a block device (local NVMe, RAID, EBS and other block volumes). By default direct reads are
+submitted inline from the reader's thread.
 
-Set to `0` to issue every direct read inline, as before. Buffered reads and `libaio_direct` are not
+Set to `1` to hand direct reads to io-wq workers. Buffered reads and `libaio_direct` are not
 affected.
 
 #### Values accepted
@@ -199,7 +199,7 @@ Boolean: `1` or `0`
 
 #### Default value
 
-`1`
+`0`
 
 ### RUNAI_STREAMER_FS_WORKERS_PER_MOUNT
 
