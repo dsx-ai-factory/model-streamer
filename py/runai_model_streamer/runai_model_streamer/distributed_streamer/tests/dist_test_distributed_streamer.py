@@ -16,6 +16,7 @@ import shutil
 import pickle
 import time
 import random
+import threading
 from unittest.mock import patch
 
 from runai_model_streamer.distributed_streamer import distributed_streamer as distributed_streamer_module
@@ -756,6 +757,43 @@ class TestDistributedStreamer(unittest.TestCase):
 
         if self.rank == 0:
             print(f"\n✅ Asymmetric-eviction recovery verified on all {self.world_size} ranks.")
+
+    def test_1_a_warmup_device_change_on_one_rank_is_rebuilt_by_every_rank(self):
+        """Every rank, for real, through the warm-up device vote when only one rank moved.
+
+        A rank whose resolved device differs from its warm-up's must release the warm-up group and
+        create a new one - a collective - so its peers, whose devices did not move, must rebuild
+        with it rather than keep their warm-up groups and leave it alone in dist.new_group."""
+        if self.world_size < 2:
+            self.skipTest("a one-rank device change needs at least two ranks")
+
+        module = distributed_streamer_module
+        streamer = DistributedStreamer()
+        streamer.params.find_local_ranks()
+        self.assertIn(("discovery",), module._group_cache)
+
+        def finished_warmup(resolved_device):
+            warmup = module._Warmup("cpu", resolved_device, "nccl", prior_group=None)
+            warmup.thread = threading.Thread(target=lambda: None)
+            warmup.thread.start()
+            warmup.free_memory = 1 << 40
+            return warmup
+
+        moved = torch.device("meta") if self.rank == 1 else torch.device("cpu")
+        self.assertFalse(streamer._warmup_device_agreed(finished_warmup(moved), "cpu"))
+        self.assertTrue(streamer._warmup_device_agreed(finished_warmup(torch.device("cpu")), "cpu"))
+
+        streamer._warmup = finished_warmup(moved)
+        with patch.object(streamer, "_decide_distribution", return_value=(True, "nccl")), \
+                patch.object(module, "can_measure_device_memory", return_value=True), \
+                patch.object(module, "dist_device_bytes_required", return_value=0), \
+                patch.object(streamer, "get_min_device_free_memory", return_value=1 << 40) as rebuilt:
+            streamer.set_is_distributed(True, "cpu")
+        rebuilt.assert_called_once_with("cpu")
+        self.assertIsNone(streamer._warmup)
+
+        if self.rank == 0:
+            print(f"\n✅ Warm-up device vote verified on all {self.world_size} ranks.")
 
     def test_1_the_job_falls_back_everywhere_after_an_asymmetric_vote_failure(self):
         """Every rank, for real, to the plain-streaming fallback after an asymmetric vote failure.
