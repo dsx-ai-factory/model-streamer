@@ -677,7 +677,7 @@ common::ResponseCode Streamer::async_write_request(
         Tasks tasks;
         const auto add_batch = [&]()
         {
-            workload.add_batch(Batch(submission_id, 0, file_index, path, params, std::move(tasks), _responder, _config, no_chunks, device));
+            workload.batches.emplace_back(submission_id, 0, file_index, path, params, std::move(tasks), _responder, _config, no_chunks, device);
             tasks = Tasks();
         };
 
