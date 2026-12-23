@@ -53,6 +53,21 @@ int main(void)
     rc = runai_file_streamer_request(streamer, &id, 0, NULL, NULL, NULL, NULL, NULL, host);
     check(rc == RUNAI_FILE_STREAMER_RESPONSE_SUCCESS, "empty request is accepted");
 
+    // The write calls, on a streamer where writing is not enabled: every one is refused, and each is
+    // reached through the shared object, so a call missing from the export list fails the link.
+    uint64_t handle = 7;
+    rc = runai_file_streamer_write_open(streamer, "s3://bucket/key", 0, &handle);
+    check(rc == RUNAI_FILE_STREAMER_RESPONSE_WRITE_DISABLED, "write_open is refused unless writing is enabled");
+    check(handle == 0, "write_open leaves no handle when it is refused");
+
+    id = 12345;
+    rc = runai_file_streamer_write_request(streamer, &id, 0, NULL, NULL, NULL, NULL, NULL, host);
+    check(rc == RUNAI_FILE_STREAMER_RESPONSE_WRITE_DISABLED, "write_request is refused unless writing is enabled");
+    check(id == 0, "write_request leaves no submission id when it is refused");
+
+    rc = runai_file_streamer_write_close(streamer, &id, 1, 1);
+    check(rc == RUNAI_FILE_STREAMER_RESPONSE_WRITE_DISABLED, "write_close is refused unless writing is enabled");
+
     runai_file_streamer_end(streamer);
 
     printf("%s\n", failures == 0 ? "c_api_test OK" : "c_api_test FAILED");

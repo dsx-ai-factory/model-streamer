@@ -676,6 +676,37 @@ Positive integer, in Gbps
 
 The AWS CRT default of 10, per client
 
+### RUNAI_STREAMER_WRITE_ENABLED
+
+Allows writing objects on a streamer (`runai_file_streamer_write_open` and the calls that follow it). It is
+read once, when the streamer is created. While it is off, the write calls return `WriteDisabled` and reads
+work as before.
+
+The switch guards against writing by mistake. It is not a security boundary: the store's own permissions
+decide what an identity may write.
+
+#### Values accepted
+
+Boolean `0` or `1`
+
+#### Default value
+
+`0`
+
+### RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY
+
+How many objects can be open for writing at once on one streamer. Each open object has its own upload and
+its own client. Beyond the limit `runai_file_streamer_write_open` returns `WriteLimitReached`; an object
+counts as open until the response to its close is returned.
+
+#### Values accepted
+
+Positive integer
+
+#### Default value
+
+`8`
+
 ### RUNAI_STREAMER_OBJ_WRITE_CHECKSUM
 
 Whether an upload carries a checksum that the store compares with the bytes it received. With it, the
