@@ -321,6 +321,7 @@ class SafetensorsStreamer:
         # Empty = certainly a caller bug, reject it up front.
         if tensor_names is not None and len(tensor_names) == 0:
             raise ValueError("tensor_names must not be empty - pass None to load every tensor")
+
         # Normalize once for O(1) membership below.
         if tensor_names is not None:
             tensor_names = frozenset(tensor_names)
@@ -370,7 +371,7 @@ class SafetensorsStreamer:
             (file_offset, tensors_metadata, tensor_sizes) = safetensors_metadatas[i]
             path = paths[i]
 
-            if tensor_names is None and not exclude_tensor_names:
+            if tensor_names is None and exclude_tensor_names is None:
                 self.files_to_tensors_metadata[i] = tensors_metadata
                 self.total_size += sum(tensor_sizes)
                 file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
@@ -381,8 +382,13 @@ class SafetensorsStreamer:
             if tensor_names is not None:
                 kept_metadata = [tm for tm in tensors_metadata if tm.name in tensor_names]
                 all_kept_names.extend(tm.name for tm in kept_metadata)
-            else:
+            elif exclude_tensor_names is not None:
                 kept_metadata = [tm for tm in tensors_metadata if tm.name not in exclude_tensor_names]
+            else:
+                raise RuntimeError(
+                    "Internal error: entered tensor filtering path with neither tensor_names "
+                    "nor exclude_tensor_names set"
+                )
             kept_offsets = [file_offset + tm.offsets.start for tm in kept_metadata]
             kept_sizes = [tm.get_bytesize() for tm in kept_metadata]
 
