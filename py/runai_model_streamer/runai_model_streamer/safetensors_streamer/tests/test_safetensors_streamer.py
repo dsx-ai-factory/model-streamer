@@ -20,6 +20,7 @@ from runai_model_streamer.file_streamer.requests_iterator import (
     RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME,
     RUNAI_STREAMER_RING_BUFFERS_ENV_VAR_NAME,
     RUNAI_STREAMER_MAX_PADS_PER_BUFFER_ENV_VAR_NAME,
+    RunaiStreamerMemoryLimitException,
 )
 from runai_model_streamer.safetensors_streamer import safetensors_pytorch
 
@@ -702,6 +703,172 @@ class TestSafetensorsStreamer(unittest.TestCase):
         with SafetensorsStreamer() as streamer:
             with self.assertRaisesRegex(ValueError, "truncated"):
                 streamer.stream_file(path, None, "cpu", tensor_names={"A"})
+
+    # -------------------------------------------------------------------------
+    # TENSOR_SLICES TESTS
+    # -------------------------------------------------------------------------
+
+    def test_tensor_slices_reads_exact_dim0_rows_and_preserves_unsliced_tensors(self):
+        table = torch.arange(80, dtype=torch.int32).reshape(10, 8)
+        small = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+        other = torch.arange(12, dtype=torch.uint8).reshape(3, 4)
+        p1 = os.path.join(self.test_dir, "sliced1.safetensors")
+        p2 = os.path.join(self.test_dir, "sliced2.safetensors")
+        save_file({"table": table, "small": small}, p1)
+        save_file({"other": other}, p2)
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_file(p1, None, "cpu", tensor_slices={"table": (3, 7)})
+            loaded = dict(streamer.get_tensors())
+        self.assertEqual(loaded["table"].shape, (4, 8))
+        self.assertTrue(torch.equal(loaded["table"], table[3:7]))
+        self.assertTrue(torch.equal(loaded["small"], small))
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([p1, p2], None, "cpu", tensor_slices={"table": (0, 2), "other": (1, 3)})
+            loaded_multi = dict(streamer.get_tensors())
+        self.assertTrue(torch.equal(loaded_multi["table"], table[0:2]))
+        self.assertTrue(torch.equal(loaded_multi["small"], small))
+        self.assertTrue(torch.equal(loaded_multi["other"], other[1:3]))
+
+        # None and empty mapping leave every tensor unsliced.
+        for empty_slices in (None, {}):
+            with SafetensorsStreamer() as streamer:
+                streamer.stream_file(p1, None, "cpu", tensor_slices=empty_slices)
+                loaded_full = dict(streamer.get_tensors())
+            self.assertTrue(torch.equal(loaded_full["table"], table))
+            self.assertTrue(torch.equal(loaded_full["small"], small))
+
+    def test_tensor_slices_empty_slice_and_zero_row_tensor(self):
+        table = torch.arange(80, dtype=torch.int32).reshape(10, 8)
+        empty = torch.empty((0, 8), dtype=torch.float32)
+        p1 = os.path.join(self.test_dir, "empty_slice.safetensors")
+        save_file({"table": table, "empty": empty}, p1)
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files(
+                [p1],
+                None,
+                "cpu",
+                tensor_names={"table", "empty"},
+                tensor_slices={"table": (5, 5), "empty": (0, 0)},
+            )
+            loaded = dict(streamer.get_tensors())
+
+        self.assertEqual(loaded["table"].shape, (0, 8))
+        self.assertEqual(loaded["table"].dtype, torch.int32)
+        self.assertEqual(loaded["empty"].shape, (0, 8))
+        self.assertEqual(loaded["empty"].dtype, torch.float32)
+
+    def test_tensor_slices_with_tensor_names_and_unmatched_key_raises(self):
+        table = torch.arange(32, dtype=torch.float32).reshape(8, 4)
+        other = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+        p1 = os.path.join(self.test_dir, "slice_filter.safetensors")
+        save_file({"table": table, "other": other}, p1)
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files(
+                [p1], None, "cpu", tensor_names={"table"}, tensor_slices={"table": (2, 6)}
+            )
+            loaded = dict(streamer.get_tensors())
+        self.assertEqual(set(loaded.keys()), {"table"})
+        self.assertTrue(torch.equal(loaded["table"], table[2:6]))
+
+        with SafetensorsStreamer() as streamer:
+            with self.assertRaisesRegex(ValueError, "missing_key"):
+                streamer.stream_file(p1, None, "cpu", tensor_slices={"missing_key": (0, 1)})
+            with self.assertRaisesRegex(ValueError, "other"):
+                streamer.stream_file(
+                    p1, None, "cpu", tensor_names={"table"}, tensor_slices={"other": (0, 2)}
+                )
+
+    def test_tensor_slices_validation(self):
+        table = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+        scalar = torch.tensor(3.0, dtype=torch.float32)
+        p1 = os.path.join(self.test_dir, "bad_slice.safetensors")
+        save_file({"table": table, "scalar": scalar}, p1)
+
+        with SafetensorsStreamer() as streamer:
+            for bad_slices in (
+                {"table": (2, 5)},
+                {"table": (3, 1)},
+                {"table": (-1, 2)},
+                {"scalar": (0, 1)},
+                {"table": (False, 2)},
+                {"table": (0, 1.5)},
+                {"table": (0, 1, 2)},
+                {123: (0, 1)},
+                [("table", (0, 1))],
+            ):
+                with self.assertRaises(ValueError):
+                    streamer.stream_file(p1, None, "cpu", tensor_slices=bad_slices)
+
+    @patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "4096"})
+    def test_tensor_slices_lowers_memory_limit_floor(self):
+        big = torch.arange(4096, dtype=torch.float32).reshape(64, 64)  # 16384 bytes > 4096
+        small = torch.arange(64, dtype=torch.float32).reshape(8, 8)    # 256 bytes < 4096
+        path = os.path.join(self.test_dir, "slice_limit.safetensors")
+        save_file({"big": big, "small": small}, path)
+
+        with SafetensorsStreamer() as streamer:
+            with self.assertRaises(RunaiStreamerMemoryLimitException):
+                streamer.stream_file(path, None, "cpu")
+
+        # 8 rows of big = 2048 bytes < 4096.
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_file(path, None, "cpu", tensor_slices={"big": (16, 24)})
+            loaded = dict(streamer.get_tensors())
+        self.assertTrue(torch.equal(loaded["big"], big[16:24]))
+        self.assertTrue(torch.equal(loaded["small"], small))
+
+    def test_tensor_slices_packed_1d_and_2d_f4(self):
+        if not hasattr(torch, "float4_e2m1fn_x2"):
+            self.skipTest("PyTorch build does not support float4_e2m1fn_x2")
+
+        meta_1d = safetensors_pytorch.SafetensorMetadata(
+            "w1d",
+            {"dtype": "F4", "shape": [8], "data_offsets": [100, 104]},
+        )
+        sliced, rel_offset, byte_size = meta_1d.slice_dim0(2, 6)
+        self.assertEqual(sliced.shape, [4])
+        self.assertEqual(sliced.get_storage_shape(), [2])
+        self.assertEqual(rel_offset, 101)
+        self.assertEqual(byte_size, 2)
+
+        empty_sliced, empty_offset, empty_bytes = meta_1d.slice_dim0(2, 2)
+        self.assertEqual(empty_sliced.shape, [0])
+        self.assertEqual(empty_sliced.get_storage_shape(), [0])
+        self.assertEqual(empty_offset, 101)
+        self.assertEqual(empty_bytes, 0)
+
+        for start, end in [(1, 3), (0, 3), (1, 4), (1, 5)]:
+            with self.assertRaisesRegex(ValueError, "multiples of 2"):
+                meta_1d.slice_dim0(start, end)
+
+        meta_2d = safetensors_pytorch.SafetensorMetadata(
+            "w2d",
+            {"dtype": "F4", "shape": [4, 8], "data_offsets": [100, 116]},
+        )
+        sliced_2d, rel_offset_2d, byte_size_2d = meta_2d.slice_dim0(1, 3)
+        self.assertEqual(sliced_2d.shape, [2, 8])
+        self.assertEqual(sliced_2d.get_storage_shape(), [2, 4])
+        self.assertEqual(rel_offset_2d, 104)
+        self.assertEqual(byte_size_2d, 8)
+
+        f4_path = os.path.join(self.test_dir, "packed_1d_f4.safetensors")
+        header = json.dumps(
+            {"w": {"dtype": "F4", "shape": [8], "data_offsets": [0, 4]}}
+        ).encode("utf-8")
+        with open(f4_path, "wb") as fp:
+            fp.write(struct.pack("<Q", len(header)))
+            fp.write(header)
+            fp.write(bytes([0x12, 0x34, 0x56, 0x78]))
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_file(f4_path, None, "cpu", tensor_slices={"w": (2, 6)})
+            loaded = dict(streamer.get_tensors())
+        self.assertEqual(loaded["w"].dtype, torch.float4_e2m1fn_x2)
+        self.assertEqual(loaded["w"].view(torch.uint8).tolist(), [0x34, 0x56])
 
 
 class TestOwnedTensorsEndToEnd(unittest.TestCase):

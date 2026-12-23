@@ -67,6 +67,30 @@ A name that does not exist in the checkpoint raises an error. A corrupted file i
 
 When streaming from multiple files, a requested name that exists in more than one file also raises an error - which file it should come from would be ambiguous. This only applies when `tensor_names` is used; loading a whole checkpoint with a name duplicated across files (`tensor_names=None`) is unaffected.
 
+#### Slicing tensors along dimension 0 (tensor_slices)
+
+To fetch only a contiguous row range `[start_row, end_row)` along dimension 0 of specific tensors (for example, each tensor-parallel rank reading only its `1/TP` share of a large embedding table), pass `tensor_slices` to `stream_file()` / `stream_files()`:
+
+```python
+from runai_model_streamer import SafetensorsStreamer
+
+with SafetensorsStreamer() as streamer:
+    streamer.stream_files(
+        file_paths,
+        tensor_names={"model.layers.1.engram.embed.weight"},
+        tensor_slices={"model.layers.1.engram.embed.weight": (row_start, row_end)},
+    )
+    for name, tensor in streamer.get_tensors():
+        ...
+```
+
+Only the byte range covering `[start_row, end_row)` is read from storage and counted toward the largest-tensor sizing floor. Unmentioned tensors in the stream are read in full.
+
+- Bounds must satisfy `0 <= start_row <= end_row <= shape[0]` with integer endpoints; 0-D tensors cannot be sliced.
+- An empty range `[i, i)` yields a zero-row tensor with shape `(0, *shape[1:])` and the tensor's dtype.
+- For 1-D packed `F4` tensors (two values per byte), both endpoints must be multiples of 2.
+- Every key in `tensor_slices` must match a tensor in the stream (an unknown key or one filtered out by `tensor_names` raises `ValueError`).
+
 #### Tensor count and total size (files_to_tensors_metadata, total_size)
 
 `stream_file()` and `stream_files()` read the header of every file before they return. Once they return, and before `get_tensors()` yields anything, two attributes describe what will be streamed:
@@ -74,7 +98,7 @@ When streaming from multiple files, a requested name that exists in more than on
 - `files_to_tensors_metadata` is a `dict`. Each key is the index of a file in the `paths` list (`0`, `1`, ...). With `is_distributed=True` the paths are sorted first, so the index is the file's position in `sorted(paths)`. Each value is a `list` with one entry per tensor that will be streamed from that file, in the order the tensors are stored in the file. An entry has the tensor's `name`, `shape` and `dtype`.
 - `total_size` is the number of bytes of all those tensors.
 
-Both reflect `tensor_names`: only requested tensors are listed and counted. A file with no requested tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
+Both reflect `tensor_names` and `tensor_slices`: only requested tensors are listed and counted, and sliced entries report their sliced `shape` and byte size. A file with no requested tensors keeps its key, with an empty list. Each `stream_files()` call replaces the values of the previous one.
 
 For two files, the first with 3 tensors and the second with 2, `files_to_tensors_metadata` is `{0: [t0, t1, t2], 1: [t3, t4]}`. So `get_tensors()` will yield 5 tensors.
 
@@ -184,11 +208,11 @@ The mode should be selected according to the communication speed between the nod
 By default, distributed streaming is done in local mode.
 To enable global mode, set `RUNAI_STREAMER_DIST_GLOBAL=1`.
 
-##### tensor_names must be identical on every rank
+##### tensor_names and tensor_slices must be identical on every rank
 
-When using `tensor_names` (see [Loading a subset of tensors](#loading-a-subset-of-tensors-tensor_names)) with `is_distributed=True`, every rank must be given the exact same set of names - distributed streaming assumes every rank is reading the same selection from the checkpoint.
+When using `tensor_names` (see [Loading a subset of tensors](#loading-a-subset-of-tensors-tensor_names)) or `tensor_slices` (see [Slicing tensors along dimension 0](#slicing-tensors-along-dimension-0-tensor_slices)) with `is_distributed=True`, every rank must pass the exact same selection and slices - distributed streaming assumes every rank is reading the same byte ranges from the checkpoint. To have each rank read its own disjoint slice independently, pass `is_distributed=False`.
 
-> **Warning:** This is not checked or enforced. If ranks are given different `tensor_names`, the most likely outcome is a **hang**, not a clean error: ranks end up needing a different number of broadcast rounds, so a rank that finishes early leaves the others waiting on a collective operation that will never complete, until it times out (`RUNAI_STREAMER_DIST_TIMEOUT`, default 600 seconds). Compute `tensor_names` identically on every rank (e.g. derive it from the same source, such as a shard index) - do not rely on this being caught for you.
+> **Warning:** This is not checked or enforced. If ranks are given different `tensor_names` or `tensor_slices`, the most likely outcome is a **hang** or corrupted layout, not a clean error: ranks end up needing a different number of broadcast rounds or different slot layouts, leaving peers waiting on a collective operation until `RUNAI_STREAMER_DIST_TIMEOUT` (default 600 seconds). Compute them identically on every rank when `is_distributed=True` - do not rely on this being caught for you.
 
 #### Streaming from S3
 
