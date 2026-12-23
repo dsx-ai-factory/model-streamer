@@ -83,7 +83,7 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
 {
     auto & upload = *_upload;
 
-    for (auto & batch : workload.batches())
+    for (auto & batch : workload.batches)
     {
         common::ResponseCode error;
         {

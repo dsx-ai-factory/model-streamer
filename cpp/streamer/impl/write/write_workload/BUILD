@@ -7,7 +7,7 @@ runai_cc_auto_library(
     name = "write_workload",
     deps = [
         "//common/submission",
-        "//streamer/impl/workload",
+        "//streamer/impl/batch",
         "//streamer/impl/write/write_request",
     ],
 )
