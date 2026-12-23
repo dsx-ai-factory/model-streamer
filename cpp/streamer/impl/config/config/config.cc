@@ -297,7 +297,12 @@ Config::Config(FsSettings fs, bool enforce_minimum) :
            utils::getenv<bool>("RUNAI_STREAMER_FS_REGISTER_BUFFERS", default_fs_register_buffers),
            utils::getenv<bool>("RUNAI_STREAMER_FS_DIRECT_ASYNC", default_fs_direct_async),
            utils::getenv_positive<unsigned>("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT", 1U))
-{}
+{
+    write_enabled = utils::getenv<bool>("RUNAI_STREAMER_WRITE_ENABLED", false);
+    obj_write_concurrency = to_concurrency(
+        utils::getenv_positive<unsigned long>("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", default_obj_write_concurrency),
+        "RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY");
+}
 
 std::ostream & operator<<(std::ostream & os, const Config & config)
 {

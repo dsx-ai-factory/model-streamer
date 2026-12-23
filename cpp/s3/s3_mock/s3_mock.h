@@ -109,6 +109,8 @@ extern "C" size_t runai_mock_s3_read_object(const char* path, char* destination,
 //   uploads fail with response_code once they have read after_bytes bytes (SIZE_MAX: after the whole
 //   object); nothing is stored. Success restores normal behavior.
 extern "C" void runai_mock_s3_fail_uploads(common::backend_api::ResponseCode_t response_code, size_t after_bytes);
+//   while held, an upload does not ask its source callback for bytes
+extern "C" void runai_mock_s3_hold_uploads(bool hold);
 
 extern "C" void runai_mock_s3_set_response_time_ms(unsigned milliseconds);
 // Sets the in-flight window captured when a client is acquired.

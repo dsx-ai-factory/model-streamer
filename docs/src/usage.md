@@ -612,3 +612,55 @@ The size of allocated CPU memory is minimal and is equal to the size of the larg
 Use this option to control the size of the buffer by setting the value to a specific memory size. For example, limit the buffer to 4GB by setting `RUNAI_STREAMER_MEMORY_LIMIT=4000000000`. In this case, the streamer reuses the buffer memory between multiple `get_tensors()` requests.
 
 > **Warning:** You cannot limit the buffer to sizes smaller than the size of the largest tensor in the file.
+
+## Writing objects to S3 from memory
+
+The native library can write an object to S3 from host memory. The calls are part of the C API
+(`streamer/streamer.h`); there is no Python API for writing yet. Writing is off unless
+`RUNAI_STREAMER_WRITE_ENABLED=1` is set when the streamer is created.
+
+An object is written in three steps, and none of the calls waits for the store:
+
+1. `runai_file_streamer_write_open` names the destination and returns a handle. Give the final size when
+   it is known; `0` means it is not known.
+2. `runai_file_streamer_write_request` hands over ranges of memory. The ranges of an object must continue
+   it in order, starting at offset 0. Each range gets one response from `runai_file_streamer_response`
+   when its bytes have been copied out of the caller's memory; the memory must stay valid until then.
+3. `runai_file_streamer_write_close` ends the object. A commit publishes it, a discard drops it. The close
+   gets one response, after the responses of the object's ranges.
+
+The object becomes visible in the bucket only when the response to a commit reports success. Until then
+nothing is visible and an older object under the same key is untouched. `runai_file_streamer_end`
+discards the objects that are still open.
+
+```c
+uint64_t handle;
+runai_file_streamer_write_open(streamer, "s3://my-bucket/checkpoint.bin", size, &handle);
+
+unsigned num_ranges = 2;
+size_t offsets[] = {0, half};
+size_t sizes[] = {half, size - half};
+void * sources[] = {buffer, buffer + half};
+RunaiFileStreamerSubmissionId ranges_id, close_id;
+RunaiFileStreamerDevice host = {0};
+runai_file_streamer_write_request(streamer, &ranges_id, 1, &handle, &num_ranges, offsets, sizes, sources, host);
+runai_file_streamer_write_close(streamer, &close_id, handle, 1 /* commit */);
+
+// two range responses, then the close response: success means the object exists
+for (int i = 0; i < 3; ++i)
+{
+    RunaiFileStreamerSubmissionId id;
+    unsigned file_index, index;
+    int done;
+    int ret = runai_file_streamer_response(streamer, &id, &file_index, &index, &done, 0);
+}
+```
+
+Several objects can be open at once, up to `RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY` (default 8), and one
+`runai_file_streamer_write_request` can carry ranges for several of them. The identity needs
+`s3:PutObject` and `s3:AbortMultipartUpload` on the destination. An upload that is cut off by a crash can
+leave parts behind in the bucket; a lifecycle rule that aborts incomplete multipart uploads removes them.
+
+The settings are described in [Environment Variables](env-vars.md): `RUNAI_STREAMER_WRITE_ENABLED`,
+`RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY`, `RUNAI_STREAMER_S3_WRITE_TARGET_GBPS` and
+`RUNAI_STREAMER_S3_WRITE_PART_SIZE`.

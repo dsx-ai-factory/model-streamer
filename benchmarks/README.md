@@ -471,3 +471,18 @@ The results go to `OUT_DIR/<date>/`: for each case `<model>_<case>.json`
 | | | **Model Streamer** | **1.60** | **38.1** | **3.54x** |
 
 Speedup is against Safetensors to the same destination.
+
+## Writing to S3
+
+`write_bench.py` measures how fast the streamer writes objects to S3 from memory. It is separate from
+`bench.py`: it needs no model, only a bucket to write to.
+
+```bash
+python3 benchmarks/write_bench.py s3://my-bucket/prefix --size-gib 32 --objects 4 --verify
+```
+
+It opens `--objects` objects at once, hands over all their ranges, commits them, and reports GiB/s from
+the first range to the last close response. `--verify` reads the objects of the last run back with the
+streamer and compares them with what was written. The objects stay in the bucket under
+`prefix/write-bench-*`; remove them when done.
+

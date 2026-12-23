@@ -200,6 +200,13 @@ struct Config
     // have not seen.
     bool registers_buffers(const std::string & fs_type) const;
 
+    // RUNAI_STREAMER_WRITE_ENABLED. Off unless set, so a streamer that only loads models cannot write.
+    bool write_enabled = false;
+
+    // RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY: objects open for writing at once on one streamer.
+    static constexpr unsigned default_obj_write_concurrency = 8;
+    unsigned obj_write_concurrency = default_obj_write_concurrency;
+
     // Application-level retry budget for each object chunk, starting when that chunk is first submitted to
     // the backend. Zero preserves fail-fast behavior after the storage plugin's native retry policy expires.
     std::chrono::seconds object_storage_retry_timeout;

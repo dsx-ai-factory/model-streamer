@@ -21,6 +21,7 @@
 #include "common/s3_wrapper/s3_wrapper.h"
 #include "streamer/impl/config/config/config.h"
 #include "streamer/impl/streamer/streamer.h"
+#include "streamer/impl/write/write_request/write_request.h"
 #include "posix_io/alignment/alignment.h"
 
 namespace runai::llm::streamer
@@ -362,6 +363,141 @@ int runai_file_streamer_response(
     catch (const common::Exception & e)
     {
         // report the specific code (see runai_file_streamer_request for why this matters)
+        return static_cast<int>(e.error());
+    }
+    catch(...)
+    {
+    }
+    return static_cast<int>(common::ResponseCode::UnknownError);
+}
+
+int runai_file_streamer_write_open(
+    void * streamer,
+    const char * dst_path,
+    size_t total_size,
+    uint64_t * out_handle)
+{
+    try
+    {
+        auto s = static_cast<impl::Streamer *>(streamer);
+        if (s == nullptr || dst_path == nullptr || out_handle == nullptr)
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        *out_handle = 0;
+        return static_cast<int>(s->write_open(dst_path, total_size, out_handle));
+    }
+    catch (const common::Exception & e)
+    {
+        return static_cast<int>(e.error());
+    }
+    catch(...)
+    {
+    }
+    return static_cast<int>(common::ResponseCode::UnknownError);
+}
+
+int runai_file_streamer_write_request(
+    void * streamer,
+    RunaiFileStreamerSubmissionId * out_submission_id,
+    unsigned num_files,
+    uint64_t * dst_handles,
+    unsigned * num_ranges,
+    size_t * dst_offsets,
+    size_t * range_sizes,
+    void ** src_ptrs,
+    RunaiFileStreamerDevice src_device)
+{
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = 0;
+    }
+
+    try
+    {
+        auto s = static_cast<impl::Streamer *>(streamer);
+        if (s == nullptr)
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        if (src_device.type == RUNAI_FILE_STREAMER_DEVICE_CUDA && src_device.id < 0)
+        {
+            return static_cast<int>(common::ResponseCode::InvalidDevice);
+        }
+        if (src_device.type != RUNAI_FILE_STREAMER_DEVICE_CPU && src_device.type != RUNAI_FILE_STREAMER_DEVICE_CUDA)
+        {
+            return static_cast<int>(common::ResponseCode::UnsupportedDeviceType);
+        }
+
+        if (num_files > 0 && (dst_handles == nullptr || num_ranges == nullptr))
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        size_t total_ranges = 0;
+        for (unsigned i = 0; i < num_files; ++i)
+        {
+            total_ranges += num_ranges[i];
+        }
+        if (total_ranges > 0 && (dst_offsets == nullptr || range_sizes == nullptr || src_ptrs == nullptr))
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        std::vector<impl::HandleRanges> request(num_files);
+        size_t base = 0;
+        for (unsigned i = 0; i < num_files; ++i)
+        {
+            request[i].handle = dst_handles[i];
+            request[i].ranges.reserve(num_ranges[i]);
+            for (unsigned j = 0; j < num_ranges[i]; ++j)
+            {
+                request[i].ranges.push_back(impl::WriteRange{ dst_offsets[base + j], range_sizes[base + j], src_ptrs[base + j] });
+            }
+            base += num_ranges[i];
+        }
+
+        common::Device source;
+        source.type = static_cast<common::DeviceType>(src_device.type);
+        source.id = static_cast<unsigned>(src_device.id);
+
+        return static_cast<int>(s->async_write_request(request, source, out_submission_id));
+    }
+    catch (const common::Exception & e)
+    {
+        return static_cast<int>(e.error());
+    }
+    catch(...)
+    {
+    }
+    return static_cast<int>(common::ResponseCode::UnknownError);
+}
+
+int runai_file_streamer_write_close(
+    void * streamer,
+    RunaiFileStreamerSubmissionId * out_submission_id,
+    uint64_t dst_handle,
+    int commit)
+{
+    if (out_submission_id != nullptr)
+    {
+        *out_submission_id = 0;
+    }
+
+    try
+    {
+        auto s = static_cast<impl::Streamer *>(streamer);
+        if (s == nullptr)
+        {
+            return static_cast<int>(common::ResponseCode::InvalidParameterError);
+        }
+
+        return static_cast<int>(s->write_close(dst_handle, commit != 0, out_submission_id));
+    }
+    catch (const common::Exception & e)
+    {
         return static_cast<int>(e.error());
     }
     catch(...)

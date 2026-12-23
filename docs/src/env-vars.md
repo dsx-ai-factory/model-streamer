@@ -644,6 +644,65 @@ Positive integer, in Gbps
 
 The AWS CRT default of 10, per client
 
+### RUNAI_STREAMER_WRITE_ENABLED
+
+Allows writing objects on a streamer (`runai_file_streamer_write_open` and the calls that follow it). It is
+read once, when the streamer is created. While it is off, the write calls return `WriteDisabled` and reads
+work as before.
+
+The switch guards against writing by mistake. It is not a security boundary: the store's own permissions
+decide what an identity may write.
+
+#### Values accepted
+
+Boolean `0` or `1`
+
+#### Default value
+
+`0`
+
+### RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY
+
+How many objects can be open for writing at once on one streamer. Each open object has its own upload and
+its own client. Beyond the limit `runai_file_streamer_write_open` returns `WriteLimitReached`; an object
+counts as open until the response to its close is returned.
+
+#### Values accepted
+
+Positive integer
+
+#### Default value
+
+`8`
+
+### RUNAI_STREAMER_S3_WRITE_TARGET_GBPS
+
+The AWS CRT throughput target of each S3 client that writes. Separate from
+`RUNAI_STREAMER_S3_TARGET_GBPS`, which applies to the clients that read.
+
+#### Values accepted
+
+Positive integer, in Gbps
+
+#### Default value
+
+`50`, per client
+
+### RUNAI_STREAMER_S3_WRITE_PART_SIZE
+
+The size of the parts an object is uploaded in. S3 allows at most 10,000 parts per object. When the size
+of the object was given at open the part size is raised as needed; when it was not, an object larger than
+10,000 parts (about 156 GiB with the default) fails and nothing is published, so raise this for such
+objects.
+
+#### Values accepted
+
+Positive integer, in bytes; at least 5 MiB
+
+#### Default value
+
+`16777216` (16 MiB)
+
 ### RUNAI_STREAMER_S3_MAX_CONNECTIONS
 
 Usage depends on object storage type

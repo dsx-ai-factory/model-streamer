@@ -79,6 +79,26 @@ TEST_F(Creation, Default)
     EXPECT_EQ(config.object_storage_retry_timeout, std::chrono::seconds(0));
 }
 
+TEST_F(Creation, WritingIsOffAndLimitedByDefault)
+{
+    {
+        utils::temp::UnsetEnv enabled(std::string("RUNAI_STREAMER_WRITE_ENABLED"));
+        utils::temp::UnsetEnv limit(std::string("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY"));
+        const Config config;
+        EXPECT_FALSE(config.write_enabled);
+        EXPECT_EQ(config.obj_write_concurrency, 8u);
+    }
+
+    utils::temp::Env enabled(std::string("RUNAI_STREAMER_WRITE_ENABLED"), std::string("1"));
+    utils::temp::Env limit(std::string("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY"), 3UL);
+    const Config config;
+    EXPECT_TRUE(config.write_enabled);
+    EXPECT_EQ(config.obj_write_concurrency, 3u);
+
+    // the read concurrency is a separate setting
+    EXPECT_EQ(config.s3_concurrency, 8u);
+}
+
 TEST_F(Creation, ObjectStorageRetryTimeout)
 {
     const auto expected = utils::random::number<unsigned long>(1, 3600);
