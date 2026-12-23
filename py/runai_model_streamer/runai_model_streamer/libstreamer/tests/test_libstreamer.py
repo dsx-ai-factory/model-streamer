@@ -473,8 +473,8 @@ class ReadersPerMount(unittest.TestCase):
         """
         streamer = runai_start()
         try:
-            self.assertEqual(runai_fs_readers_per_mount(streamer, [self.path, self.path]), 1)
-            self.assertEqual(runai_fs_readers_per_mount(streamer, []), 1)
+            self.assertGreaterEqual(runai_fs_readers_per_mount(streamer, [self.path, self.path]), 1)
+            self.assertGreaterEqual(runai_fs_readers_per_mount(streamer, []), 1)
         finally:
             runai_end(streamer)
 

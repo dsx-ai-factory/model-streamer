@@ -2047,6 +2047,7 @@ TEST(Async, QueueDepthIsResolvedPerMount)
     const std::string nfs_dir = dir_one.path;
 
     utils::temp::Env depth(std::string("RUNAI_STREAMER_FS_QUEUE_DEPTH"), std::string("512,nfs=64"));
+    utils::temp::Env one_reader(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
     utils::temp::Env group(std::string("RUNAI_STREAMER_PROCESS_GROUP_SIZE"), 1UL);
     utils::temp::Env strategy(std::string("RUNAI_STREAMER_FS_STRATEGY"), std::string("io_uring_buffered"));
 
