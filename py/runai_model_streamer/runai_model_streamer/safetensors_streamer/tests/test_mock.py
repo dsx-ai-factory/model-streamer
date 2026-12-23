@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -9,6 +10,7 @@ import tempfile
 import shutil
 from pathlib import Path
 from safetensors import safe_open
+from safetensors.torch import save_file
 from unittest.mock import patch
 
 # Import the class to be tested
@@ -98,6 +100,30 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
                 our[name] = tensor.clone()
 
         self.assertEqual(set(our.keys()), {one_name})
+
+    @patch(__name__ + '.SafetensorsStreamer')
+    def test_safetensors_streamer_S3_MOCK_with_tensor_slices(self, mock_streamer_class):
+        """The mock shim must forward tensor_slices on stream_file and stream_files."""
+        table = torch.arange(24, dtype=torch.float32).reshape(6, 4)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            local_file = os.path.join(tmpdir, "sliced.safetensors")
+            save_file({"table": table}, local_file)
+            fake_s3_path = "s3://my-fake-bucket/sliced.safetensors"
+
+            patcher = StreamerPatcher(local_bucket_path=tmpdir)
+            mock_streamer_class.side_effect = patcher.create_mock_streamer
+
+            for stream in (
+                lambda run_sf: run_sf.stream_file(fake_s3_path, None, "cpu", tensor_slices={"table": (2, 5)}),
+                lambda run_sf: run_sf.stream_files([fake_s3_path], None, "cpu", tensor_slices={"table": (2, 5)}),
+            ):
+                our = {}
+                with SafetensorsStreamer() as run_sf:
+                    stream(run_sf)
+                    for name, tensor in run_sf.get_tensors():
+                        our[name] = tensor.clone()
+                self.assertEqual(set(our.keys()), {"table"})
+                self.assertTrue(torch.equal(our["table"], table[2:5]))
 
     @patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "16"})
     @patch(__name__ + '.SafetensorsStreamer')
