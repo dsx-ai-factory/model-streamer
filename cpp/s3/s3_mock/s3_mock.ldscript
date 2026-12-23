@@ -34,6 +34,7 @@
         runai_mock_s3_object_size;
         runai_mock_s3_read_object;
         runai_mock_s3_fail_uploads;
+        runai_mock_s3_hold_uploads;
         runai_mock_s3_set_files;
         runai_mock_s3_set_list_files_response;
         runai_mock_s3_last_list_files_is_recursive;

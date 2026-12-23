@@ -97,6 +97,13 @@ enum class ResponseCode : int
     // A dedicated code would carry this better than widening this one. See the device notes.
     DeviceDriverError        = RUNAI_FILE_STREAMER_RESPONSE_DEVICE_DRIVER_ERROR,
 
+    // Writing. The first three are returned by a call, which then changed nothing; the last one answers a
+    // range that was not yet copied when its object was discarded.
+    WriteDisabled            = RUNAI_FILE_STREAMER_RESPONSE_WRITE_DISABLED,
+    WriteLimitReached        = RUNAI_FILE_STREAMER_RESPONSE_WRITE_LIMIT_REACHED,
+    WriteIncomplete          = RUNAI_FILE_STREAMER_RESPONSE_WRITE_INCOMPLETE,
+    WriteDiscarded           = RUNAI_FILE_STREAMER_RESPONSE_WRITE_DISCARDED,
+
     __Max,
 };
 
