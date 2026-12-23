@@ -261,6 +261,7 @@ class SafetensorsStreamer:
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
             memory_limit: Optional[int] = None,
+            exclude_tensor_names: Optional[Collection[str]] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -272,6 +273,7 @@ class SafetensorsStreamer:
             tensor_names=tensor_names,
             owned=owned,
             memory_limit=memory_limit,
+            exclude_tensor_names=exclude_tensor_names,
         )
 
 
@@ -284,6 +286,7 @@ class SafetensorsStreamer:
             tensor_names: Optional[Collection[str]] = None,
             owned: bool = True,
             memory_limit: Optional[int] = None,
+            exclude_tensor_names: Optional[Collection[str]] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
@@ -296,6 +299,10 @@ class SafetensorsStreamer:
         owned=False yields views into buffers the streamer reuses, so each must be consumed before
         the iteration advances. Retaining one then reads whatever was written next, silently.
 
+        exclude_tensor_names skips the named tensors during this stream (mutually exclusive with
+        tensor_names). Unknown names in exclude_tensor_names are ignored, and an empty collection
+        loads every tensor.
+
         Alignment is not under this flag, and nor is a device destination without distributed
         streaming - see docs/src/usage.md.
 
@@ -303,16 +310,22 @@ class SafetensorsStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
         """
+        if tensor_names is not None and exclude_tensor_names is not None:
+            raise ValueError("Cannot specify both tensor_names and exclude_tensor_names")
         # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
         # reject it - otherwise `in` below silently becomes substring matching.
         if isinstance(tensor_names, str):
             raise ValueError("tensor_names must be a collection of names, not a single str")
+        if isinstance(exclude_tensor_names, str):
+            raise ValueError("exclude_tensor_names must be a collection of names, not a single str")
         # Empty = certainly a caller bug, reject it up front.
         if tensor_names is not None and len(tensor_names) == 0:
             raise ValueError("tensor_names must not be empty - pass None to load every tensor")
         # Normalize once for O(1) membership below.
         if tensor_names is not None:
             tensor_names = frozenset(tensor_names)
+        if exclude_tensor_names is not None:
+            exclude_tensor_names = frozenset(exclude_tensor_names)
 
         if is_distributed:
             # Every rank turns this list's ORDER into FileChunks ids, and the ranks then exchange
@@ -357,7 +370,7 @@ class SafetensorsStreamer:
             (file_offset, tensors_metadata, tensor_sizes) = safetensors_metadatas[i]
             path = paths[i]
 
-            if tensor_names is None:
+            if tensor_names is None and not exclude_tensor_names:
                 self.files_to_tensors_metadata[i] = tensors_metadata
                 self.total_size += sum(tensor_sizes)
                 file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
@@ -365,8 +378,11 @@ class SafetensorsStreamer:
 
             # Filtered tensors may have gaps between them, so compute each one's absolute file
             # offset directly instead of the cumulative walk FileChunks.contiguous() does.
-            kept_metadata = [tm for tm in tensors_metadata if tm.name in tensor_names]
-            all_kept_names.extend(tm.name for tm in kept_metadata)
+            if tensor_names is not None:
+                kept_metadata = [tm for tm in tensors_metadata if tm.name in tensor_names]
+                all_kept_names.extend(tm.name for tm in kept_metadata)
+            else:
+                kept_metadata = [tm for tm in tensors_metadata if tm.name not in exclude_tensor_names]
             kept_offsets = [file_offset + tm.offsets.start for tm in kept_metadata]
             kept_sizes = [tm.get_bytesize() for tm in kept_metadata]
 
