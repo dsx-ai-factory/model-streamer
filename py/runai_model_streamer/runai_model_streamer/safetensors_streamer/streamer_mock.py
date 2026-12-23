@@ -10,7 +10,7 @@ import glob
 import shutil
 import fnmatch
 from pathlib import Path
-from typing import List, Optional, Iterator, Any, Collection
+from typing import List, Optional, Iterator, Any, Collection, Mapping, Tuple
 from urllib.parse import urlparse
 import logging
 import torch
@@ -213,7 +213,8 @@ class StreamerPatcher:
                           tensor_names: Optional[Collection[str]] = None,
                           owned: bool = True,
                           memory_limit: Optional[int] = None,
-                          exclude_tensor_names: Optional[Collection[str]] = None) -> None:
+                          exclude_tensor_names: Optional[Collection[str]] = None,
+                          tensor_slices: Optional[Mapping[str, Tuple[int, int]]] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
             return self.original_streamer.stream_file(
@@ -225,6 +226,7 @@ class StreamerPatcher:
                 owned=owned,
                 memory_limit=memory_limit,
                 exclude_tensor_names=exclude_tensor_names,
+                tensor_slices=tensor_slices,
             )
 
         def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,
@@ -232,7 +234,8 @@ class StreamerPatcher:
                            tensor_names: Optional[Collection[str]] = None,
                            owned: bool = True,
                            memory_limit: Optional[int] = None,
-                           exclude_tensor_names: Optional[Collection[str]] = None) -> None:
+                           exclude_tensor_names: Optional[Collection[str]] = None,
+                           tensor_slices: Optional[Mapping[str, Tuple[int, int]]] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
@@ -244,6 +247,7 @@ class StreamerPatcher:
                 owned=owned,
                 memory_limit=memory_limit,
                 exclude_tensor_names=exclude_tensor_names,
+                tensor_slices=tensor_slices,
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:

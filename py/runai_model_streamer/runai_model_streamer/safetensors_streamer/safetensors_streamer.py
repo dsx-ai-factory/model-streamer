@@ -7,8 +7,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Any, Collection, Iterator, Optional, Tuple
+from typing import Any, Collection, Dict, Iterator, List, Optional, Set, Tuple
 from collections import Counter
+from collections.abc import Mapping
 import torch
 import glob
 import os
@@ -17,7 +18,6 @@ import shutil
 import logging
 import humanize
 from timeit import default_timer as timer
-from typing import List
 
 from runai_model_streamer.file_streamer import FileChunks
 
@@ -317,6 +317,7 @@ class SafetensorsStreamer:
             owned: bool = True,
             memory_limit: Optional[int] = None,
             exclude_tensor_names: Optional[Collection[str]] = None,
+            tensor_slices: Optional[Mapping[str, Tuple[int, int]]] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -329,6 +330,7 @@ class SafetensorsStreamer:
             owned=owned,
             memory_limit=memory_limit,
             exclude_tensor_names=exclude_tensor_names,
+            tensor_slices=tensor_slices,
         )
 
 
@@ -342,6 +344,7 @@ class SafetensorsStreamer:
             owned: bool = True,
             memory_limit: Optional[int] = None,
             exclude_tensor_names: Optional[Collection[str]] = None,
+            tensor_slices: Optional[Mapping[str, Tuple[int, int]]] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
@@ -358,6 +361,9 @@ class SafetensorsStreamer:
         tensor_names). An empty collection, an unknown name, or an excluded name appearing in more
         than one file raises ValueError.
 
+        tensor_slices maps tensor name -> (start_row, end_row) along dimension 0 so only that
+        contiguous row range is fetched from storage. Every key must match a streamed tensor.
+
         Alignment is not under this flag, and nor is a device destination without distributed
         streaming - see docs/src/usage.md.
 
@@ -366,7 +372,37 @@ class SafetensorsStreamer:
         largest tensor in the request. None keeps the environment variable or the default.
         """
         self._validate_tensor_filters(tensor_names, exclude_tensor_names)
-
+        if tensor_slices is not None:
+            if not isinstance(tensor_slices, Mapping):
+                raise ValueError(
+                    "tensor_slices must be a mapping of tensor name to (start_row, end_row)"
+                )
+            validated_slices: Dict[str, Tuple[int, int]] = {}
+            for name, bounds in tensor_slices.items():
+                if not isinstance(name, str):
+                    raise ValueError(
+                        f"tensor_slices keys must be str, got {type(name).__name__}"
+                    )
+                if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
+                    raise ValueError(
+                        f"tensor_slices['{name}'] must be a (start_row, end_row) pair, got {bounds!r}"
+                    )
+                start_row, end_row = bounds
+                if (
+                    isinstance(start_row, bool)
+                    or isinstance(end_row, bool)
+                    or not isinstance(start_row, int)
+                    or not isinstance(end_row, int)
+                ):
+                    raise ValueError(
+                        f"tensor_slices['{name}'] bounds must be ints, got {bounds!r}"
+                    )
+                if start_row < 0 or end_row < start_row:
+                    raise ValueError(
+                        f"Invalid dim-0 slice [{start_row}, {end_row}) for tensor '{name}'"
+                    )
+                validated_slices[name] = (start_row, end_row)
+            tensor_slices = validated_slices
         # Normalize once for O(1) membership below.
         if tensor_names is not None:
             tensor_names = frozenset(tensor_names)
@@ -414,27 +450,46 @@ class SafetensorsStreamer:
         # Every name matching active_filter, WITH duplicates - tracked across all files so unknown
         # names and cross-file duplicates are caught before streaming starts.
         matched_filter_names: Optional[List[str]] = [] if active_filter is not None else None
+        matched_slice_names: Set[str] = set()
 
         for i in range(len(paths)):
             (file_offset, tensors_metadata, tensor_sizes) = safetensors_metadatas[i]
             path = paths[i]
 
-            if active_filter is None:
+            if active_filter is None and not tensor_slices:
                 self.files_to_tensors_metadata[i] = tensors_metadata
                 self.total_size += sum(tensor_sizes)
                 file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
                 continue
 
-            # Filtered tensors may have gaps between them, so compute each one's absolute file
-            # offset directly instead of the cumulative walk FileChunks.contiguous() does.
-            kept_metadata = self._select_tensors(
-                tensors_metadata, tensor_names, exclude_tensor_names
+            selected = (
+                self._select_tensors(tensors_metadata, tensor_names, exclude_tensor_names)
+                if active_filter is not None
+                else tensors_metadata
             )
-            matched_filter_names.extend(
-                tm.name for tm in tensors_metadata if tm.name in active_filter
-            )
-            kept_offsets = [file_offset + tm.offsets.start for tm in kept_metadata]
-            kept_sizes = [tm.get_bytesize() for tm in kept_metadata]
+            if active_filter is not None:
+                matched_filter_names.extend(
+                    tm.name for tm in tensors_metadata if tm.name in active_filter
+                )
+
+            # Filtered or sliced tensors may have gaps between them, so compute each one's
+            # absolute file offset directly instead of the cumulative walk FileChunks.contiguous() does.
+            kept_metadata = []
+            kept_offsets = []
+            kept_sizes = []
+            for tm in selected:
+                if tensor_slices and tm.name in tensor_slices:
+                    start_row, end_row = tensor_slices[tm.name]
+                    out_tm, rel_offset, byte_size = tm.slice_dim0(start_row, end_row)
+                    matched_slice_names.add(tm.name)
+                    abs_offset = file_offset + rel_offset
+                else:
+                    out_tm = tm
+                    abs_offset = file_offset + tm.offsets.start
+                    byte_size = tm.get_bytesize()
+                kept_metadata.append(out_tm)
+                kept_offsets.append(abs_offset)
+                kept_sizes.append(byte_size)
 
             self.files_to_tensors_metadata[i] = kept_metadata
             self.total_size += sum(kept_sizes)
@@ -442,6 +497,13 @@ class SafetensorsStreamer:
 
         if active_filter is not None:
             self._validate_matched_filter_names(active_filter, matched_filter_names)
+
+        if tensor_slices:
+            unused_slices = set(tensor_slices) - matched_slice_names
+            if unused_slices:
+                raise ValueError(
+                    f"tensor_slices keys not found in streamed tensors: {sorted(unused_slices)}"
+                )
 
         self.file_streamer.stream_files(
             file_stream_requests,

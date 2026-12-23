@@ -102,6 +102,21 @@ class TestFilesToTensorsMetadata(unittest.TestCase):
             self.assertEqual(streamer.total_size, 24 + 5)
             self.assertEqual(len(list(streamer.get_tensors())), 2)
 
+    def test_tensor_slices_updates_metadata_shape_and_total_size(self):
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files(
+                [self.file_a, self.file_b],
+                tensor_slices={"w0": (1, 2), "w3": (2, 7)},
+            )
+            self.assertEqual(self.names(streamer), {0: ["w0", "w1", "w2"], 1: ["w4", "w3"]})
+            self.assertEqual(streamer.files_to_tensors_metadata[0][0].shape, [1, 3])
+            self.assertEqual(streamer.files_to_tensors_metadata[1][1].shape, [5])
+            # w0 sliced (12B) + w1 (8B) + w2 (5B) + w4 (8B) + w3 sliced (20B)
+            self.assertEqual(streamer.total_size, 12 + 8 + 5 + 8 + 20)
+            loaded = dict(streamer.get_tensors())
+            self.assertEqual(list(loaded["w0"].shape), [1, 3])
+            self.assertEqual(list(loaded["w3"].shape), [5])
+
     def test_total_size_is_the_sum_of_tensor_bytes(self):
         with SafetensorsStreamer() as streamer:
             streamer.stream_files([self.file_a, self.file_b])
