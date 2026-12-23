@@ -33,6 +33,15 @@ WriteBackendPools::WriteBackendPools(WorkerFactory object_storage_factory) :
     _object_storage_factory(std::move(object_storage_factory))
 {}
 
+WriteBackendPools::~WriteBackendPools()
+{
+    for (auto & pool : _object_storage_pools)
+    {
+        pool->threads->stop();
+        pool->signal->notify();
+    }
+}
+
 void WriteBackendPools::assign(WriteHandle handle)
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);

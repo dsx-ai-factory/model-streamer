@@ -631,7 +631,8 @@ An object is written in three steps, and none of the calls waits for the store:
 
 The object becomes visible in the bucket only when the response to a commit reports success. Until then
 nothing is visible and an older object under the same key is untouched. `runai_file_streamer_end`
-discards the objects that are still open.
+discards every object whose upload has not ended, so wait for the response to a commit before ending the
+streamer.
 
 ```c
 uint64_t handle;

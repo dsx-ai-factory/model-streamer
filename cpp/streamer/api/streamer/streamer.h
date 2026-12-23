@@ -331,7 +331,7 @@ int runai_file_streamer_write_request(
 // When a size was given at open and fewer bytes were handed over, a commit returns WriteIncomplete and the
 // object stays open: send the missing ranges, or discard it.
 //
-// runai_file_streamer_end discards the objects that are still open, and lets an accepted commit finish.
+// runai_file_streamer_end discards every object whose upload has not ended, a commit not yet answered included.
 int runai_file_streamer_write_close(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

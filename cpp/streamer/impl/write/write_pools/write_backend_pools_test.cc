@@ -65,6 +65,54 @@ struct RecordingWorker : utils::Worker<WriteWorkload>
     size_t index = 0;
 };
 
+// Stays busy until every worker of the test was told to stop, or a deadline passes.
+struct Stopping
+{
+    explicit Stopping(unsigned workers) : workers(workers) {}
+
+    const unsigned workers;
+    std::atomic<unsigned> executed{0};
+    std::atomic<unsigned> told{0};
+    std::atomic<unsigned> together{0};
+};
+
+struct StoppingWorker : utils::Worker<WriteWorkload>
+{
+    explicit StoppingWorker(std::shared_ptr<Stopping> stopping) : stopping(std::move(stopping)) {}
+
+    void execute(WriteWorkload &&, std::atomic<bool> &) override
+    {
+        busy = true;
+        ++stopping->executed;
+    }
+
+    void drain(std::atomic<bool> & stopped) override
+    {
+        if (!stopped)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return;
+        }
+
+        ++stopping->told;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (stopping->told < stopping->workers && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (stopping->told == stopping->workers)
+        {
+            ++stopping->together;
+        }
+        busy = false;
+    }
+
+    bool idle() const override { return !busy; }
+
+    std::shared_ptr<Stopping> stopping;
+    bool busy = false;
+};
+
 WriteBackendPools::WorkerFactory factory(std::shared_ptr<Seen> seen)
 {
     return [seen](std::shared_ptr<WriteSignal> signal) { return std::make_unique<RecordingWorker>(seen, std::move(signal)); };
@@ -141,6 +189,27 @@ TEST(WriteSignal, NotificationBeforeTheWaitIsKept)
     const auto again = std::chrono::steady_clock::now();
     signal.wait(50);
     EXPECT_GE(std::chrono::steady_clock::now() - again, std::chrono::milliseconds(40));
+}
+
+TEST(WriteBackendPools, EveryPoolIsToldToEndBeforeAnyIsJoined)
+{
+    const unsigned handles = 4;
+    auto stopping = std::make_shared<Stopping>(handles);
+    {
+        WriteBackendPools pools([stopping](std::shared_ptr<WriteSignal>) { return std::make_unique<StoppingWorker>(stopping); });
+        for (WriteHandle handle = 1; handle <= handles; ++handle)
+        {
+            pools.assign(handle);
+            pools.push(WriteWorkload(handle, WriteWorkload::Kind::Write, "s3://bucket/object", 0));
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (stopping->executed < handles && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_EQ(stopping->executed, handles);
+    }
+    EXPECT_EQ(stopping->together, handles);
 }
 
 } // namespace

@@ -339,10 +339,7 @@ void ObjectStorageWriteWorker::drain(std::atomic<bool> & stopped)
     {
         {
             const auto guard = std::unique_lock<std::mutex>(_mutex);
-            if (_upload->closing != Closing::Commit)
-            {
-                _upload->abort = true;
-            }
+            _upload->abort = true;
         }
         _changed.notify_all();
     }
