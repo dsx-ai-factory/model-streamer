@@ -7,10 +7,13 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "utils/temp/env/env.h"
+#include "utils/temp/file/file.h"
 
 namespace runai::llm::streamer::device::cuda
 {
@@ -33,6 +36,7 @@ struct Recorded
     static inline unsigned  free_host_calls = 0;
     static inline unsigned  stream_flags = 0;
     static inline unsigned  event_flags = 0;
+    static inline unsigned  attribute_calls = 0;
 
     // What the next stubbed operation returns, so a failure path can be reached without a device.
     static inline CUresult register_result = CUDA_SUCCESS;
@@ -43,7 +47,7 @@ struct Recorded
     static void reset()
     {
         current_context = nullptr;
-        retain_calls = release_calls = unregister_calls = free_host_calls = 0;
+        retain_calls = release_calls = unregister_calls = free_host_calls = attribute_calls = 0;
         requested_bytes = registered_bytes = 0;
         registered_ptr = nullptr;
         registered_flags = stream_flags = event_flags = 0;
@@ -102,6 +106,22 @@ CUresult stub_event_create(CUevent * event, unsigned int flags)
 }
 
 CUresult stub_event_query(CUevent) { return Recorded::query_result; }
+// A PCI address no host has, so no sysfs entry can exist for it.
+CUresult stub_attribute(int * value, CUdevice_attribute attribute, CUdevice)
+{
+    ++Recorded::attribute_calls;
+    *value = attribute == CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID ? 0xFFFF
+           : attribute == CU_DEVICE_ATTRIBUTE_PCI_BUS_ID    ? 0xFF
+                                                            : 0x1F;
+    return CUDA_SUCCESS;
+}
+
+CUresult stub_attribute_fails(int *, CUdevice_attribute, CUdevice)
+{
+    ++Recorded::attribute_calls;
+    return CUDA_ERROR_INVALID_VALUE;
+}
+
 CUresult stub_stream_query(CUstream) { return Recorded::query_result; }
 CUresult stub_copy(CUdeviceptr, const void *, size_t, CUstream) { return Recorded::copy_result; }
 
@@ -145,6 +165,93 @@ TEST_F(CudaDeviceTest, Bind_Thread_Makes_This_Devices_Context_Current)
 
     ASSERT_EQ(device.bind_thread(), common::ResponseCode::Success);
     EXPECT_EQ(Recorded::current_context, the_context);
+}
+
+// Where the topology cannot be read, the device says so and the caller leaves its threads alone.
+TEST_F(CudaDeviceTest, Local_Cpus_Is_Unknown_When_The_Driver_Cannot_Place_The_Device)
+{
+    _lib.cuDeviceGetAttribute = &stub_attribute_fails;
+    CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate);
+
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    EXPECT_FALSE(device.local_cpus(cpus));
+    EXPECT_EQ(CPU_COUNT(&cpus), 0);
+}
+
+TEST_F(CudaDeviceTest, Local_Cpus_Is_Unknown_Without_A_Sysfs_Entry)
+{
+    _lib.cuDeviceGetAttribute = &stub_attribute;
+    CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate);
+
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    EXPECT_FALSE(device.local_cpus(cpus));
+    EXPECT_EQ(CPU_COUNT(&cpus), 0);
+}
+
+TEST_F(CudaDeviceTest, Local_Cpus_Caches_The_Lookup_Per_Device)
+{
+    _lib.cuDeviceGetAttribute = &stub_attribute;
+    CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate);
+
+    cpu_set_t cpus;
+    CPU_ZERO(&cpus);
+    EXPECT_FALSE(device.local_cpus(cpus));
+    const unsigned first_calls = Recorded::attribute_calls;
+    ASSERT_GT(first_calls, 0u);
+
+    EXPECT_FALSE(device.local_cpus(cpus));
+    EXPECT_FALSE(device.local_cpus(cpus));
+    EXPECT_EQ(Recorded::attribute_calls, first_calls);
+}
+
+TEST_F(CudaDeviceTest, Local_Cpus_Reads_And_Keeps_The_Sysfs_Topology)
+{
+    _lib.cuDeviceGetAttribute = &stub_attribute;
+    utils::temp::Dir sysfs;
+    utils::temp::Dir entry(sysfs.path, "ffff:ff:1f.0");
+    const std::string list = "2-3,6\n";
+    utils::temp::File cpulist(entry.path, "local_cpulist", std::vector<uint8_t>(list.begin(), list.end()));
+    CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate, sysfs.path);
+
+    for (int call = 0; call < 3; ++call)
+    {
+        cpu_set_t cpus;
+        CPU_ZERO(&cpus);
+        ASSERT_TRUE(device.local_cpus(cpus));
+        EXPECT_EQ(CPU_COUNT(&cpus), 3);
+        EXPECT_TRUE(CPU_ISSET(2, &cpus));
+        EXPECT_TRUE(CPU_ISSET(3, &cpus));
+        EXPECT_TRUE(CPU_ISSET(6, &cpus));
+    }
+    EXPECT_EQ(Recorded::attribute_calls, 3u);
+}
+
+TEST(CpuListTest, Parses_Ranges_And_Singles)
+{
+    cpu_set_t cpus;
+    ASSERT_TRUE(parse_cpu_list("0-3,8,10-11\n", cpus));
+    EXPECT_EQ(CPU_COUNT(&cpus), 7);
+    EXPECT_TRUE(CPU_ISSET(0, &cpus));
+    EXPECT_TRUE(CPU_ISSET(3, &cpus));
+    EXPECT_FALSE(CPU_ISSET(4, &cpus));
+    EXPECT_TRUE(CPU_ISSET(8, &cpus));
+    EXPECT_TRUE(CPU_ISSET(11, &cpus));
+}
+
+TEST(CpuListTest, Rejects_Empty_And_Malformed_Lists)
+{
+    cpu_set_t cpus;
+    EXPECT_FALSE(parse_cpu_list("", cpus));
+    EXPECT_FALSE(parse_cpu_list("\n", cpus));
+    EXPECT_FALSE(parse_cpu_list("a-b", cpus));
+    EXPECT_FALSE(parse_cpu_list("5-2", cpus));
+    EXPECT_FALSE(parse_cpu_list("1;2", cpus));
+    EXPECT_FALSE(parse_cpu_list("1,", cpus));
+    EXPECT_FALSE(parse_cpu_list("1,\n", cpus));
+    EXPECT_FALSE(parse_cpu_list("1 garbage", cpus));
+    EXPECT_FALSE(parse_cpu_list("1\n2", cpus));
 }
 
 TEST_F(CudaDeviceTest, Allocate_Mode_Asks_The_Driver_For_Pinned_Memory)
