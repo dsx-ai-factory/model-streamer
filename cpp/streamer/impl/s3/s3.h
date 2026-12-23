@@ -59,7 +59,7 @@ struct S3Cleanup
     std::shared_ptr<BackendSlot> _slot;
 };
 
-// Stops the reads of the streamer's plugin when destroyed.
+// Stops the streamer's manager before the workers join.
 struct S3Stop
 {
     explicit S3Stop(std::shared_ptr<BackendSlot> slot);

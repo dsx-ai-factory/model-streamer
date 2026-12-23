@@ -267,7 +267,13 @@ Each object storage service (S3, Google cloud storage, Azure Blob Storage) is se
 * Streamers that read from different services can run in the same process, for example one streamer on `s3://` paths and another on `gs://` paths. Each loads its own plugin, and ending one does not affect the other.
 * One streamer reads from one service. A submission that mixes services, for example `s3://` and `gs://` paths, fails with `UnsupportedBackendMix`.
 * A streamer has one set of credentials, one region and one endpoint, which apply to all of its object storage reads. Setting a different set on the same streamer fails with `CredentialsAlreadySet`. To read with different credentials, regions or endpoints, use a separate streamer for each.
-* Streamers that read from the same service share that service's plugin library. Stopping or ending one of them cancels reads in flight on the others that use the same service.
+* Streamers that read from the same service share its loaded plugin library, but each streamer owns a separate client manager, cancellation scope and in-flight window. Ending one streamer does not stop or remove another streamer's clients.
+
+A manager owns its clients. Workers and file-listing calls borrow clients from that manager and return them for reuse within the same streamer. Destroying a manager with clients still borrowed or being created returns `BusyError` and leaves the manager intact; release the clients and retry. Streamer teardown stops its manager, joins the workers, destroys the manager and its clients, then closes the backend context. A plugin with a process-exit shutdown policy keeps its library and SDK initialization loaded until process exit.
+
+Normal process exit closes native streamers left open before the initialized storage SDKs shut down. Use explicit streamer cleanup to release resources promptly and keep destination buffers alive until cleanup completes.
+
+Upgrade the core and all installed object storage plugins together. The manager entry points are required when a plugin loads; a plugin missing a required entry point reports `ObjPluginLoadError`, and the log identifies the missing symbol.
 
 #### Streaming from Azure Blob Storage
 

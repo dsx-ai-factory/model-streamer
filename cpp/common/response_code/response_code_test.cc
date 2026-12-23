@@ -36,7 +36,7 @@ TEST(Response, Description)
         "Streamer is handling previous request",
         "CA bundle file not found",
         "Unknown Error",
-        "Error loading object storage plugin",
+        "Error loading object storage plugin. The plugin and core versions must match.",
         "GCS not supported"
     };
 
