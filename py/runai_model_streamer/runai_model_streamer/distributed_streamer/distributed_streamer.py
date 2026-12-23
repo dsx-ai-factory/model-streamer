@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Any, Dict, List, Iterator, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Iterator, NamedTuple, Optional, Tuple
 import torch
 import torch.distributed as dist
 import os
@@ -1521,8 +1521,8 @@ class _distributedStreamer:
                 # The rounds are known, so they can be pipelined. The metadata loop below cannot:
                 # a receiver there learns the size of the next transfer from the transfer before it.
                 for file_id, chunk_index, buffer in self.stream_predicted(
-                        source, received_buffer, send_stream, outstanding):
-                    yield file_id, chunk_index, self.own(buffer) if self.owned else buffer
+                        source, received_buffer, send_stream, outstanding, owned=self.owned):
+                    yield file_id, chunk_index, buffer
                 return
 
             while chunks_to_read[0] > 0:
@@ -1539,9 +1539,6 @@ class _distributedStreamer:
 
                 # --- Broadcast ---
                 #
-                # Owned here rather than at broadcast()'s two yields, so there is no second site to
-                # miss - a missed one is a tensor that looks right and is overwritten next round.
-                #
                 # The staged source needs no event and ignores the one it is given: the slot is
                 # next written by its copy_ on this same stream, and received_buffer by
                 # dist.broadcast on NCCL's, which torch orders against this one - a dependency
@@ -1553,8 +1550,9 @@ class _distributedStreamer:
                     received_metadata_tensor,
                     filled.memory if filled else None,
                     received_buffer,
-                    chunk_count_in_batch):
-                    yield file_id, chunk_index, self.own(buffer) if self.owned else buffer
+                    chunk_count_in_batch,
+                    owned=self.owned):
+                    yield file_id, chunk_index, buffer
 
                 # AFTER the yields. The slot is this rank's send buffer, and broadcast() hands out
                 # views into it, so releasing earlier would let the next fill overwrite them.
@@ -1675,8 +1673,67 @@ class _distributedStreamer:
         """
         return buffer.clone()
 
+    # Bounds peak extra device memory per batched ownership copy while amortizing launch overhead
+    # across many small tensors.
+    _OWN_ALL_BATCH_BYTES = 64 * 1024 * 1024
+
+    @staticmethod
+    def own_all(buffers: List[torch.Tensor]) -> List[torch.Tensor]:
+        """A private copy of each buffer, made together.
+
+        EACH RESULT IS ITS OWN ALLOCATION of exactly its size, for the reason own() gives: never
+        views into one slab. What is shared is the launch - one foreach copy instead of one clone
+        kernel per tensor - which avoids launch overhead across many small tensors.
+
+        The destinations are plain uint8 allocations, like a clone's, so the alignment the caching
+        allocator gives them is the one clone() gave. Falls back to clone() where a foreach copy is
+        not available or the buffers are on the host.
+        """
+        foreach_copy = getattr(torch, "_foreach_copy_", None)
+        if len(buffers) < 2 or foreach_copy is None or not buffers[0].is_cuda:
+            return [_distributedStreamer.own(buffer) for buffer in buffers]
+        destinations = [torch.empty_like(buffer, memory_format=torch.contiguous_format)
+                        for buffer in buffers]
+        foreach_copy(destinations, buffers)
+        return destinations
+
+    @staticmethod
+    def iter_owned(buffers: Iterable[torch.Tensor],
+                   batch_bytes: int = _OWN_ALL_BATCH_BYTES) -> Iterator[torch.Tensor]:
+        """Yield private copies of buffers in memory-bounded batches.
+
+        Consumes buffers lazily: at most one batch of sources (plus the one that closes it) is held
+        at a time. Small CUDA buffers are copied together via own_all() up to batch_bytes per batch,
+        and each result is dropped from the batch as it is yielded so sequential callers do not
+        hold an entire slot's worth of extra device memory at once. Host buffers and single buffers
+        at or above batch_bytes are cloned one at a time.
+        """
+        pending: List[torch.Tensor] = []
+        pending_bytes = 0
+        for buffer in buffers:
+            size = buffer.nbytes
+            single = not buffer.is_cuda or size >= batch_bytes
+            if pending and (single or pending_bytes + size > batch_bytes):
+                batch = _distributedStreamer.own_all(pending)
+                pending = []
+                pending_bytes = 0
+                batch.reverse()
+                while batch:
+                    yield batch.pop()
+            if single:
+                yield _distributedStreamer.own(buffer)
+                continue
+            pending.append(buffer)
+            pending_bytes += size
+        if pending:
+            batch = _distributedStreamer.own_all(pending)
+            pending = []
+            batch.reverse()
+            while batch:
+                yield batch.pop()
+
     def stream_predicted(self, source, received_buffer: torch.Tensor, send_stream,
-                         outstanding: List) -> Iterator:
+                         outstanding: List, owned: bool = False) -> Iterator:
         """Post one broadcast, then consume the one before it.
 
         A transfer runs while the caller is still working through the tensors of the slot before it.
@@ -1720,8 +1777,12 @@ class _distributedStreamer:
             # Does not block the host: it makes this stream wait on the collective, so the clones
             # the caller makes below are ordered after it.
             work.wait()
-            for row in rows:
-                yield row.file_id, row.range_index, buffer[row.offset: row.offset + row.size]
+            views = (buffer[row.offset: row.offset + row.size] for row in rows)
+            # Each batch's copies are enqueued after work.wait() and before the event below is
+            # recorded or the buffer is posted into again.
+            items = self.iter_owned(views) if owned else views
+            for row, view in zip(rows, items):
+                yield row.file_id, row.range_index, view
             if mine:
                 return self.slot_is_free(send_stream)
             # The clones out of this receive buffer. Posting into it again waits here.
@@ -1872,7 +1933,8 @@ class _distributedStreamer:
                   received_metadata_tensor: torch.Tensor,
                   sent: Optional[torch.Tensor],
                   received_buffer: torch.Tensor,
-                  chunk_count_in_batch: int) -> Iterator:
+                  chunk_count_in_batch: int,
+                  owned: bool = False) -> Iterator:
         """sent is this rank's outgoing slot, or None when it has nothing to send this round.
 
         It comes from the distribution source, so it is already the used prefix and already on the
@@ -1899,8 +1961,11 @@ class _distributedStreamer:
                     dist.broadcast(sent, global_broadcasting_rank, group=self.distribution_group)
 
                 # yield
-                    for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist():
-                        yield orig_req_idx, orig_chunk_idx, sent[chunk_offset : chunk_offset + chunk_size]
+                    rows = batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist()
+                    views = (sent[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows)
+                    items = self.iter_owned(views) if owned else views
+                    for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, items):
+                        yield orig_req_idx, orig_chunk_idx, view
             else:
                 # receive metadata
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving metadata from rank {global_broadcasting_rank}")
@@ -1936,8 +2001,11 @@ class _distributedStreamer:
                 dist.broadcast(received_data_buf_view, global_broadcasting_rank, group=self.distribution_group)
                 logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Received data of size {humanize.naturalsize(total_data_size)}")
 
-                for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist():
-                    yield orig_req_idx, orig_chunk_idx, received_data_buf_view[chunk_offset : chunk_offset + chunk_size]
+                rows = received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist()
+                views = (received_data_buf_view[chunk_offset : chunk_offset + chunk_size] for _, _, chunk_size, chunk_offset in rows)
+                items = self.iter_owned(views) if owned else views
+                for (orig_req_idx, orig_chunk_idx, _, _), view in zip(rows, items):
+                    yield orig_req_idx, orig_chunk_idx, view
 
         if total_broadcast_chunks == 0 and chunks_to_read[0] > 0:
             logger.error(f"[RunAI Streamer][Distributed] Error: rank {self.rank} is missing {chunks_to_read[0]} chunks")
