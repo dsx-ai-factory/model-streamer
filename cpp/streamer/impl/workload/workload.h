@@ -30,6 +30,16 @@ struct Workload
     // submissions on one streamer - would keep a provisional block for the life of the process.
     size_t direct_block = 0;
 
+    // On a mount whose reads are spread (NFS, see FsAsyncRouter::spreads_reads): how many direct
+    // descriptors each file is read through. 1 elsewhere. Per workload like direct_block, because
+    // mounts can share an engine.
+    unsigned direct_fds = 1;
+
+    // How many readers the engine serving this workload runs. The descriptor limit is per process
+    // and every reader budgets its optional descriptors on its own, so each takes this share of it
+    // (AsyncIoWorker::extra_fd_budget). Set by the pools, which know the engine.
+    unsigned readers = 1;
+
     Workload() = default;
     Workload(Workload &&) = default;
     Workload & operator=(Workload &&) = default;
