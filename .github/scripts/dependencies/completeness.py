@@ -22,6 +22,7 @@ from util import run
 # The files the collector reads, as globs from the repository root (`*` also matches `/`).
 READ_BY_THE_COLLECTOR = [
     ".devcontainer/Dockerfile",
+    ".devcontainer/requirements-dev.txt",
     ".devcontainer/scripts/*.sh",
     ".devcontainer/devcontainer.json",
     ".github/workflows/*",
@@ -100,7 +101,7 @@ def unparsed_commands(repo):
             "curl": len(dockerfile.downloads(text, path, inputs.image_file_reader(repo))),
             "git clone": len(dockerfile.git_clones(text, path)),
             "npm install": len(dockerfile.npm_packages(text, path)),
-            "pip install": len(dockerfile.pip_packages(text, path)),
+            "pip install": len(dockerfile.pip_packages(text, path, repo)),
             "apt-get install": len(dockerfile.apt_packages(text, path)),
         }
         for kind, count in parsed.items():
