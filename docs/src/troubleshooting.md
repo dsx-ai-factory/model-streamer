@@ -17,7 +17,7 @@ exception or log, then read its entry.
 | Variable | What it does |
 |---|---|
 | `RUNAI_STREAMER_LOG_TO_STDERR=1` | Prints the native library's log to stderr. It also gives the Python package's logger its own stderr handler; without it, the Python INFO lines go only where the host application's logging sends them, and with no logging configured they are not printed. |
-| `RUNAI_STREAMER_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. The native library defaults to `WARNING` and the Python package to `INFO`. The native library also accepts `SPAM`, but the Python package then fails at import with `ValueError: Unknown level: 'SPAM'`, so use `DEBUG`. |
+| `RUNAI_STREAMER_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. The native library defaults to `WARNING` and the Python package to `INFO`. `SPAM` gives the native library's most detailed log and sets the Python package to `DEBUG`. For a level it does not know, the Python package logs an error and uses `INFO`. |
 | `RUNAI_STREAMER_LOG_FILE=<path>` | Appends the native library's log to a file, with or without `RUNAI_STREAMER_LOG_TO_STDERR`. |
 | `RUNAI_STREAMER_S3_TRACE=1` | Turns on the AWS C++ SDK trace for S3. It is written to a file named `aws_sdk_<YYYY-MM-DD-HH>.log` in the current working directory of the process, not to stderr. For GCS the same variable prints the google-cloud-cpp trace to stderr (see [GCS troubleshooting](usage.md#troubleshooting)). |
 
