@@ -1,9 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sriniketh J
 # SPDX-License-Identifier: Apache-2.0
-"""Rank sweep results and optionally write JSON and CSV summaries.
-
-    python3 -m benchmark.rank DIR [--test streamer_cpu] [--json sweep.json] [--csv sweep.csv]
-"""
+"""Rank sweep results and optionally write JSON and CSV summaries."""
 import argparse
 import json
 import math
