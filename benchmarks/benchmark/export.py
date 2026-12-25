@@ -30,11 +30,14 @@ def _csv_value(value):
 def write_csv(rows, path):
     """Write sweep settings and measurements, quoting values with the csv module."""
     setting_keys = list(dict.fromkeys(key for row in rows for key in row.get("settings", {})))
-    fields = ["rank", *setting_keys, *CSV_FIELDS]
+    reserved = {"rank", *CSV_FIELDS}
+    setting_columns = {key: f"{key}_setting" if key in reserved else key for key in setting_keys}
+    fields = ["rank", *[setting_columns[key] for key in setting_keys], *CSV_FIELDS]
     with open(path, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for row in rows:
-            values = {key: _csv_value(row.get("settings", {}).get(key)) for key in setting_keys}
+            values = {setting_columns[key]: _csv_value(row.get("settings", {}).get(key))
+                      for key in setting_keys}
             values.update({key: _csv_value(row.get(key)) for key in ("rank", *CSV_FIELDS)})
             writer.writerow(values)

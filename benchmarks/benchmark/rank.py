@@ -11,7 +11,11 @@ from . import export
 
 
 def _test(out, path, test):
-    tests = list(dict.fromkeys(result["test"] for result in out["results"]))
+    results = out.get("results") if isinstance(out, dict) else None
+    if not isinstance(results, list):
+        raise ValueError(f"{path}: no benchmark result")
+    tests = list(dict.fromkeys(result["test"] for result in results
+                              if isinstance(result, dict) and "test" in result))
     if test is None:
         if len(tests) != 1:
             if not tests:
@@ -34,11 +38,15 @@ def _error(result):
 
 def _rows(path, out, test):
     rows = []
+    settings = dict(out.get("settings", {}))
+    env = settings.pop("env", {})
+    if isinstance(env, dict):
+        settings.update(env)
     for result in out["results"]:
-        if result["test"] == test:
+        if isinstance(result, dict) and result.get("test") == test:
             rows.append({
                 "name": os.path.splitext(os.path.basename(path))[0],
-                "settings": out.get("settings", {}).get("env", {}),
+                "settings": settings,
                 "gibps": result.get("gibps"),
                 "min": result.get("gibps_min"),
                 "max": result.get("gibps_max"),
@@ -107,8 +115,21 @@ def main():
     ap.add_argument("--csv", dest="csv_path", help="write the CSV summary to this file")
     a = ap.parse_args()
     try:
-        paths = sorted(os.path.join(a.directory, name) for name in os.listdir(a.directory)
-                       if name.endswith(".json"))
+        json_output = os.path.abspath(a.json_path) if a.json_path else None
+        paths = []
+        for name in sorted(os.listdir(a.directory)):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(a.directory, name)
+            if json_output and os.path.abspath(path) == json_output:
+                continue
+            try:
+                with open(path) as f:
+                    out = json.load(f)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(out, dict) and isinstance(out.get("model"), dict) and isinstance(out.get("results"), list):
+                paths.append(path)
         if not paths:
             sys.exit(f"no results files in {a.directory}")
         rows, meta = [], None

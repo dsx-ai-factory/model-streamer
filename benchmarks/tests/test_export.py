@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for JSON and CSV sweep exports."""
 import csv
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from benchmark import export  # noqa: E402
+from benchmark import export, rank  # noqa: E402
 
 
 class ExportTest(unittest.TestCase):
@@ -51,6 +54,109 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(points[1]["MODE"], "slow, safe")
         self.assertEqual(points[1]["gibps"], "")
         self.assertEqual(points[1]["error"], 'timed out, "again"')
+
+    def test_csv_setting_names_that_collide_use_unique_headers(self):
+        rows = [
+            {"rank": 1, "settings": {"rank": "alpha", "ok": "custom", "gibps": "2"},
+             "gibps": 11.83, "ok": True},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "sweep.csv")
+            export.write_csv(rows, path)
+            with open(path, newline="") as f:
+                reader = csv.DictReader(f)
+                fields = reader.fieldnames
+                point = next(reader)
+
+        self.assertIn("rank_setting", fields)
+        self.assertIn("ok_setting", fields)
+        self.assertIn("gibps_setting", fields)
+        self.assertEqual(point["rank_setting"], "alpha")
+        self.assertEqual(point["ok_setting"], "custom")
+        self.assertEqual(point["gibps_setting"], "2")
+        self.assertEqual(point["rank"], "1")
+        self.assertEqual(point["ok"], "True")
+        self.assertEqual(point["gibps"], "11.83")
+
+    def test_rank_orders_points_and_leaves_failures_unranked(self):
+        rows = [
+            {"name": "slow", "settings": {}, "ok": True, "gibps": 11.36, "cpu_s_per_gib": 0.1},
+            {"name": "tie-b", "settings": {}, "ok": True, "gibps": 11.83, "cpu_s_per_gib": 0.2},
+            {"name": "tie-a", "settings": {}, "ok": True, "gibps": 11.83, "cpu_s_per_gib": 0.2},
+            {"name": "failed", "settings": {}, "ok": False, "gibps": None},
+        ]
+        ordered = rank.rank(rows)
+        self.assertEqual([row["name"] for row in ordered], ["tie-a", "tie-b", "slow", "failed"])
+        self.assertEqual([row["rank"] for row in ordered], [1, 2, 3, None])
+
+    def test_rows_preserve_all_benchmark_settings(self):
+        out = {
+            "model": {"path": "/models/example"},
+            "settings": {"repeats": 3, "nproc": 2, "vllm_args": {"trust_remote_code": True},
+                         "env": {"QUEUE_DEPTH": "64"}},
+            "results": [{"test": "streamer_cpu", "ok": True, "gibps": 12.0, "runs": []}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "qd64.json")
+            with open(path, "w") as f:
+                json.dump(out, f)
+            rows = rank.rows_from_file(path)
+
+        self.assertEqual(rows[0]["settings"], {
+            "repeats": 3, "nproc": 2, "vllm_args": {"trust_remote_code": True}, "QUEUE_DEPTH": "64",
+        })
+
+    def test_repeated_json_export_skips_summary_and_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = {
+                "model": {"path": "/models/example"},
+                "settings": {"env": {"QUEUE_DEPTH": "64"}},
+                "results": [{"test": "streamer_cpu", "ok": True, "gibps": 12.0, "runs": []}],
+            }
+            result_path = os.path.join(directory, "qd64.json")
+            summary_path = os.path.join(directory, "sweep.json")
+            profile_path = os.path.join(directory, "machine_profile.json")
+            with open(result_path, "w") as f:
+                json.dump(result, f)
+            with open(summary_path, "w") as f:
+                json.dump({"schema": 1, "points": []}, f)
+            with open(profile_path, "w") as f:
+                json.dump({"schema": 1, "ceilings_gibps": {}}, f)
+
+            with mock.patch.object(sys, "argv", [
+                    "benchmark.rank", directory, "--test", "streamer_cpu",
+                    "--json", summary_path]), contextlib.redirect_stdout(io.StringIO()):
+                rank.main()
+            with open(summary_path) as f:
+                summary = json.load(f)
+
+        self.assertEqual(summary["points"][0]["rank"], 1)
+
+    def test_test_selection_and_model_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            two_tests = os.path.join(directory, "two.json")
+            with open(two_tests, "w") as f:
+                json.dump({
+                    "model": {"path": "/models/example"},
+                    "settings": {},
+                    "results": [{"test": "safetensors_cpu"}, {"test": "streamer_cpu"}],
+                }, f)
+            with self.assertRaisesRegex(ValueError, "safetensors_cpu, streamer_cpu"):
+                rank.rows_from_file(two_tests)
+
+            one = os.path.join(directory, "one.json")
+            other = os.path.join(directory, "other.json")
+            for path, model in ((one, "/models/example"), (other, "/models/other")):
+                with open(path, "w") as f:
+                    json.dump({
+                        "model": {"path": model},
+                        "settings": {},
+                        "results": [{"test": "streamer_cpu", "ok": True, "gibps": 12.0, "runs": []}],
+                    }, f)
+            with mock.patch.object(sys, "argv", ["benchmark.rank", directory]), \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+                rank.main()
+            self.assertIn("same model", str(stop.exception))
 
 
 if __name__ == "__main__":
