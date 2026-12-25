@@ -42,7 +42,7 @@ constexpr std::array<const char *, static_cast<size_t>(ResponseCode::__Max)> __m
     "Streamer is handling previous request",
     "CA bundle file not found",
     "Unknown Error",
-    "Error loading object storage plugin",
+    "Error loading object storage plugin. The plugin and core versions must match.",
     "GCS not supported",
     "Azure Blob not supported",
     "Object storage returned an unexpected number of bytes for the requested range (truncated or over-length response)",

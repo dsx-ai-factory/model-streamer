@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Ishan
 # SPDX-FileCopyrightText: Copyright (c) 2026 Polisetty V R K Jyothendra Varma
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -261,7 +262,7 @@ def _distribution_is_lost() -> bool:
 
 
 def _lose_distribution() -> None:
-    """A discovery-machinery collective failed - a cache vote, or discovery itself. Distribution
+    """A discovery-group operation failed during discovery, a cache vote or a header exchange. Distribution
     stays OFF for the remainder of this job: set_is_distributed falls back to plain streaming,
     which posts no collectives and cannot hang.
 
@@ -416,6 +417,46 @@ def get_backend_for_device(device: str) -> Optional[str]:
     """The backend of the default process group that serves device, or None if no backend does."""
     return get_backends().get(str(device).split(":", 1)[0])
 
+
+class _BackendSelection(NamedTuple):
+    backend: Optional[str]
+    reason: Optional[str] = None
+
+
+def _distribution_backend(device: str, mode: str) -> _BackendSelection:
+    """Select a backend without creating groups or checking the tensor memory requirement."""
+    if mode not in ("auto", "1"):
+        return _BackendSelection(None)
+    backend = get_backend_for_device(device)
+    if backend is None:
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed has no backend for {device} device ({dist.get_backend_config()}) - fallback to non distributed streaming",
+        )
+    # Torch 2.0 can list NCCL under CPU even though it cannot broadcast CPU tensors.
+    if backend == "nccl" and device == "cpu":
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for CPU device - fallback to non distributed streaming",
+        )
+    if backend == "gloo" and device != "cpu":
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+        )
+    if backend == "xccl" and torch.device(device).type != "xpu":
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+        )
+    if mode == "auto" and backend not in ("nccl", "xccl"):
+        return _BackendSelection(
+            None,
+            f"Note: Torch distributed backend {backend} is not supported by default for distributed streaming - To allow this backend, set RUNAI_STREAMER_DIST to `1`",
+        )
+    return _BackendSelection(backend)
+
+
 class DistributedStreamer:
     def __init__(self) -> None:
         self.file_streamer = FileStreamer()
@@ -515,8 +556,6 @@ class DistributedStreamer:
             self.is_distributed = False
             return
 
-        # environment variable to override default distributed streaming
-        # by default, use distributed streaming only for the nccl backend
         enable_dist = os.environ.get("RUNAI_STREAMER_DIST", "auto")
         if enable_dist == "0":
             self.is_distributed = False
@@ -546,26 +585,13 @@ class DistributedStreamer:
             )
             self.is_distributed = False
 
-        # Do not distribute if backend type does not match device type
-        # In auto mode, do not distribute if backend is not nccl
         backend_name = None
         if self.is_distributed:
-            backend_name = get_backend_for_device(device)
+            selection = _distribution_backend(device=device, mode=enable_dist)
+            backend_name = selection.backend
             if backend_name is None:
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed has no backend for %s device (%s) - fallback to non distributed streaming", device, dist.get_backend_config())
-                self.is_distributed = False
-            elif backend_name == "nccl" and device == "cpu":
-                # torch 2.0 lists a plain nccl group under cpu as well, but nccl cannot broadcast CPU tensors
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported for CPU device - fallback to non distributed streaming", backend_name)
-                self.is_distributed = False
-            elif backend_name == "gloo" and device != "cpu":
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported for %s device - fallback to non distributed streaming", backend_name, device)
-                self.is_distributed = False
-            elif backend_name == "xccl" and torch.device(device).type != "xpu":
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported for %s device - fallback to non distributed streaming", backend_name, device)
-                self.is_distributed = False
-            elif enable_dist == "auto" and backend_name not in ("nccl", "xccl"):
-                logger.info("[RunAI Streamer][Distributed] Note: Torch distributed backend %s is not supported by default for distributed streaming - To allow this backend, set RUNAI_STREAMER_DIST to `1`", backend_name)
+                if selection.reason is not None:
+                    logger.info("[RunAI Streamer][Distributed] %s", selection.reason)
                 self.is_distributed = False
 
         # The backend the distribution group will be created with - ALWAYS NAMED, never the default

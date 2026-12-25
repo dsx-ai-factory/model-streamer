@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,6 +65,127 @@ public:
     }
 };
 
+// Plugin C-ABI entry points. Resolved once per loaded library (see PluginLibrary), because dlsym takes the
+// process-wide dynamic-linker lock: resolving per call would serialize every worker on the hot read/response path.
+// The pointers live and die with the owning PluginLibrary's dylib_ptr.
+struct PluginApi
+{
+   common::ResponseCode (*open_backend)(common::backend_api::ObjectBackendHandle_t*) = nullptr;
+   common::ResponseCode (*close_backend)(common::backend_api::ObjectBackendHandle_t) = nullptr;
+   common::ResponseCode (*create_manager)(common::backend_api::ObjectManagerHandle_t*) = nullptr;
+   common::ResponseCode (*manager_get_client)(common::backend_api::ObjectManagerHandle_t, common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
+   common::ResponseCode (*release_client)(common::backend_api::ObjectClientHandle_t) = nullptr;
+   common::ResponseCode (*destroy_manager)(common::backend_api::ObjectManagerHandle_t) = nullptr;
+   common::ResponseCode (*manager_stop)(common::backend_api::ObjectManagerHandle_t) = nullptr;
+   common::ResponseCode (*request_read)(common::backend_api::ObjectClientHandle_t, const char*, common::backend_api::ObjectRange_t, char*, common::backend_api::ObjectRequestId_t) = nullptr;
+   common::ResponseCode (*wait_for_completions)(common::backend_api::ObjectClientHandle_t, common::backend_api::ObjectCompletionEvent_t*, unsigned int, unsigned int*, common::backend_api::ObjectWaitMode_t) = nullptr;
+   common::backend_api::ResponseCode_t (*list_files)(common::backend_api::ObjectClientHandle_t, const char*, int, common::backend_api::ObjectFileEntry_t**, unsigned*) = nullptr;
+   void (*free_file_list)(common::backend_api::ObjectFileEntry_t*, unsigned) = nullptr;
+   common::backend_api::ObjectShutdownPolicy_t (*get_backend_shutdown_policy)() = nullptr;
+   common::backend_api::ResponseCode_t (*get_backend_config)(common::backend_api::ObjectBackendHandle_t, const char*, char*, unsigned int*) = nullptr;
+};
+
+// One loaded object storage plugin library and its resolved entry points. Immutable after construction.
+struct PluginLibrary
+{
+   // Loads the library and resolves every entry point. Throws Exception: S3NotSupported / GCSNotSupported /
+   // AzureBlobNotSupported when the library cannot be opened, ObjPluginLoadError when an entry point is missing.
+   explicit PluginLibrary(const ObjectPluginType & type);
+
+   const ObjectPluginType type;
+   std::shared_ptr<utils::Dylib> dylib_ptr;
+   PluginApi api;
+
+ private:
+   friend struct PluginRegistry;
+   bool _exit_cleanup_registered = false;
+
+   // Every entry point is required: a missing one fails the load, before any client is created or any read
+   // is submitted (a full-API conformance check on the plugin).
+   void resolve_api();
+};
+
+// Process-wide registry: one PluginLibrary per plugin type, loaded on first use and shared by every streamer.
+// Plugin types are independent: a slow or failed load of one never blocks another.
+struct PluginRegistry
+{
+   using Loader = std::function<std::shared_ptr<PluginLibrary>(const ObjectPluginType &)>;
+
+   static PluginRegistry & instance();
+
+   void set_process_exit_cleanup(void (*cleanup)());
+   common::ResponseCode register_process_exit_cleanup(const std::shared_ptr<PluginLibrary> & library);
+
+   // Returns the loaded library of this type, loading it on first call. Concurrent callers of one type load
+   // it once; callers of other types do not wait. A load that throws is not recorded: the next caller retries.
+   std::shared_ptr<PluginLibrary> acquire(const ObjectPluginType & type);
+
+   // The libraries loaded now. Never loads.
+   std::vector<std::shared_ptr<PluginLibrary>> loaded();
+
+   // Applies the plugin's shutdown policy once no context or client holds the library: unloads it under
+   // OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN, keeps it loaded under ..._ON_PROCESS_EXIT. A library that
+   // something still holds is left alone. Never loads.
+   void release_if_unused(const ObjectPluginType & type);
+
+   // Replaces the function that loads a library (tests only); an empty function restores the default.
+   void set_loader(Loader loader);
+
+   // Forgets every loaded library, whatever its policy (tests only).
+   void reset();
+
+ private:
+   struct Entry
+   {
+      std::mutex mutex;   // held across the load of this plugin only
+      std::shared_ptr<PluginLibrary> library;
+      std::weak_ptr<PluginLibrary> ready;   // set under the registry mutex once library is loaded
+   };
+
+   PluginRegistry();
+
+   std::mutex _mutex;
+   std::map<PluginID, std::shared_ptr<Entry>> _entries;
+   Loader _loader;
+   void (*_exit_cleanup)() = nullptr;
+};
+
+// Owns one streamer's backend and manager; client wrappers share the context.
+struct BackendContext
+{
+   // Acquires the library from the registry and opens the backend. Throws Exception.
+   static std::shared_ptr<BackendContext> make(const ObjectPluginType & type);
+
+   static const ObjectPluginType get_libstreamers_plugin_type(const std::shared_ptr<common::s3::StorageUri> & uri);
+
+   // Destroys the manager and closes the backend; the shutdown policy governs the library lifetime.
+   ~BackendContext();
+
+   BackendContext(const BackendContext &) = delete;
+   BackendContext & operator=(const BackendContext &) = delete;
+
+   const ObjectPluginType & type() const { return _library->type; }
+   const PluginApi & api() const { return _library->api; }
+   common::backend_api::ObjectBackendHandle_t backend_handle() const { return _backend_handle; }
+
+   // Stops this streamer's clients and wakes callers waiting for completions.
+   void stop();
+
+   // Destroys this manager after the workers have returned their clients.
+   void cleanup();
+
+   common::backend_api::ObjectManagerHandle_t manager_handle() const { return _manager_handle; }
+
+   // Use make().
+   explicit BackendContext(std::shared_ptr<PluginLibrary> library);
+
+ private:
+   std::shared_ptr<PluginLibrary> _library;
+   common::backend_api::ObjectBackendHandle_t _backend_handle = nullptr;
+   common::backend_api::ObjectManagerHandle_t _manager_handle = nullptr;
+   std::mutex _manager_mutex;
+};
+
 struct S3ClientWrapper
 {
       struct Params
@@ -93,52 +216,10 @@ struct S3ClientWrapper
          std::string _endpoint;
       };
 
-      // Plugin C-ABI entry points. Resolved once (see resolve_api), because dlsym takes the process-wide
-      // dynamic-linker lock: resolving per call would serialize every worker on the hot read/response path.
-      // The pointers live and die with the owning BackendHandle's dylib_ptr, so a teardown+recreate that
-      // swaps to a different plugin re-resolves against the correct library (no stale/dangling pointer).
-      struct Api
-      {
-         common::ResponseCode (*open_backend)(common::backend_api::ObjectBackendHandle_t*) = nullptr;
-         common::ResponseCode (*close_backend)(common::backend_api::ObjectBackendHandle_t) = nullptr;
-         common::ResponseCode (*create_client)(common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
-         common::backend_api::ResponseCode_t (*remove_client)(common::backend_api::ObjectClientHandle_t) = nullptr;
-         common::backend_api::ResponseCode_t (*remove_all_clients)() = nullptr;
-         common::backend_api::ResponseCode_t (*cancel_all_reads)() = nullptr;
-         common::ResponseCode (*request_read)(common::backend_api::ObjectClientHandle_t, const char*, common::backend_api::ObjectRange_t, char*, common::backend_api::ObjectRequestId_t) = nullptr;
-         common::ResponseCode (*wait_for_completions)(common::backend_api::ObjectClientHandle_t, common::backend_api::ObjectCompletionEvent_t*, unsigned int, unsigned int*, common::backend_api::ObjectWaitMode_t) = nullptr;
-         common::backend_api::ResponseCode_t (*list_files)(common::backend_api::ObjectClientHandle_t, const char*, int, common::backend_api::ObjectFileEntry_t**, unsigned*) = nullptr;
-         void (*free_file_list)(common::backend_api::ObjectFileEntry_t*, unsigned) = nullptr;
-         common::backend_api::ObjectShutdownPolicy_t (*get_backend_shutdown_policy)() = nullptr;
-         common::backend_api::ResponseCode_t (*get_backend_config)(common::backend_api::ObjectBackendHandle_t, const char*, char*, unsigned int*) = nullptr;
-      };
+      // Builds a client from the streamer's backend context.
+      S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params);
 
-      struct BackendHandle
-      {
-         BackendHandle(const Params & params);
-
-         ~BackendHandle();
-
-         common::backend_api::ObjectBackendHandle_t backend_handle() const;
-
-         static const ObjectPluginType get_libstreamers_plugin_type(const std::shared_ptr<common::s3::StorageUri> & uri);
-
-         std::shared_ptr<utils::Dylib> open_object_storage_impl(const Params & params);
-
-         std::shared_ptr<utils::Dylib> dylib_ptr;
-
-         // Entry points into dylib_ptr, resolved once by the constructor and used for the handle's lifetime.
-         Api api;
-
-       private:
-         // Resolve every entry point from dylib_ptr into `api`. All are required: a missing one throws and
-         // fails backend open (fail fast, before any client or read), so this doubles as a full-API
-         // conformance check on the plugin. Called by the constructor, before obj_open_backend.
-         void resolve_api();
-
-         common::backend_api::ObjectBackendHandle_t _backend_handle;
-      };
-
+      // Builds a client from a context of its own, made for the plugin that params.uri selects.
       S3ClientWrapper(const Params & params);
       ~S3ClientWrapper();
 
@@ -150,9 +231,7 @@ struct S3ClientWrapper
       common::ResponseCode async_read(const Params & params, backend_api::ObjectRequestId_t request_id, const Range & ranges, char * buffer);
       common::ResponseCode async_read_response(std::vector<backend_api::ObjectCompletionEvent_t> & event_buffer, unsigned max_events_to_retrieve);
 
-      // In-flight window (bytes) the backend advertises for submission throttling, via
-      // obj_get_backend_config("max_inflight_bytes"). Returns SIZE_MAX (unbounded) when
-      // the plugin does not provide the key (e.g. gcs/azure).
+      // This streamer's advertised in-flight window, or SIZE_MAX when the key is unavailable.
       size_t max_inflight_bytes();
 
       common::ResponseCode list_files(const char* prefix, int is_recursive,
@@ -160,11 +239,11 @@ struct S3ClientWrapper
                                       unsigned* out_num_entries);
       void free_file_list(backend_api::ObjectFileEntry_t* entries, unsigned num_entries);
 
-      // stop - stops the responder of each S3 client, in order to notify callers which sent a request and are waiting for a response
+      // stop - stops the responder of each client of every loaded plugin, in order to notify callers which sent a request and are waiting for a response
       //        required for stopping the threadpool workers, which are bloking on the client responder
       static void stop();
 
-      // destroy S3 all clients
+      // Release loaded plugins with no live contexts
       static void shutdown();
 
       static constexpr size_t min_chunk_bytesize = 5 * 1024 * 1024;
@@ -172,17 +251,9 @@ struct S3ClientWrapper
 
  private:
       void * create_client(const Params & params);
-      enum class ManageBackendHandleOp
-      {
-         CREATE,
-         DESTROY,
-      };
-      static std::shared_ptr<BackendHandle> manage_backend_handle(const Params & params, ManageBackendHandleOp op);
-      static common::backend_api::ObjectShutdownPolicy_t get_backend_shutdown_policy(std::shared_ptr<BackendHandle> handle);
 
  private:
-      static std::mutex _backend_handle_mutex;
-      std::shared_ptr<BackendHandle> _backend_handle;
+      std::shared_ptr<BackendContext> _context;
 
       // Handle to s3 client
       void * _s3_client;

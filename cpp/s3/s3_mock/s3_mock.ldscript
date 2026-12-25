@@ -6,6 +6,9 @@
 
 {
     global:
+        runai_mock_s3_stop;
+        runai_mock_s3_set_create_manager_response;
+        runai_mock_s3_set_destroy_callback;
         runai_mock_s3_clients;
         runai_mock_s3_set_response_time_ms;
         runai_mock_s3_set_inflight_window;
@@ -20,6 +23,11 @@
         runai_mock_s3_cleanup;
         runai_s3_mock_set_backend_shutdown_policy;
         runai_mock_s3_is_shutdown;
+        runai_mock_s3_backend_opens;
+        runai_mock_s3_backend_closes;
+        runai_mock_s3_set_open_backend_response;
+        runai_mock_s3_hold_completions;
+        runai_mock_s3_waiting_for_completions;
         runai_mock_s3_set_files;
         runai_mock_s3_set_list_files_response;
         runai_mock_s3_last_list_files_is_recursive;
@@ -27,12 +35,13 @@
         obj_free_file_list;
         obj_open_backend;
         obj_close_backend;
-        obj_create_client;
-        obj_remove_client;
+        obj_create_manager;
+        obj_manager_get_client;
+        obj_release_client;
         obj_request_read;
         obj_wait_for_completions;
-        obj_cancel_all_reads;
-        obj_remove_all_clients;
+        obj_manager_stop;
+        obj_destroy_manager;
         obj_get_backend_shutdown_policy;
         obj_get_backend_config;
 

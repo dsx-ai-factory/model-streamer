@@ -11,12 +11,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 #include <atomic>
+#include <condition_variable>
 
 #include "common/s3_credentials/s3_credentials.h"
 
@@ -30,13 +32,33 @@ namespace runai::llm::streamer::common::s3
 std::set<common::backend_api::ObjectClientHandle_t> __mock_clients;
 std::map<common::backend_api::ObjectClientHandle_t /* client */, std::set<common::backend_api::ObjectRequestId_t /* request id */>> __mock_client_requests;
 std::set<common::backend_api::ObjectClientHandle_t> __mock_unused;
-// config (credentials + endpoint) received by the last obj_create_client; endpoint_url is stored under the
-// key "endpoint_url". Lets tests assert credentials arrive from runai_file_streamer_set_credentials all the way here.
 std::map<std::string, std::string> __mock_last_client_config;
 unsigned __mock_response_time_ms = 0;
 std::mutex __mutex;
-std::atomic<bool> __stopped(false);
-std::atomic<bool> __opened(false);
+std::atomic<bool> __forced_stop(false);
+struct MockManager
+{
+    std::atomic<bool> stopped{false};
+};
+std::map<void *, std::unique_ptr<MockManager>> __managers;
+std::map<void *, MockManager *> __client_managers;
+std::map<void *, std::map<std::string, std::string>> __client_configs;
+std::map<uintptr_t, size_t> __backend_windows;
+std::atomic<int> __forced_manager_response{0};
+void (*__destroy_callback)() = nullptr;
+// obj_open_backend / obj_close_backend calls that succeeded. Every streamer opens its own backend, so several are open at once.
+std::atomic<size_t> __backend_opens(0);
+std::atomic<size_t> __backend_closes(0);
+// handles that obj_open_backend returned and obj_close_backend has not yet closed; guarded by __mutex
+std::set<uintptr_t> __open_backend_handles;
+uintptr_t __next_backend_handle = 1;
+// completion gate: while held, obj_wait_for_completions blocks (before taking __mutex) until released or stopped
+std::mutex __gate_mutex;
+std::condition_variable __gate_cv;
+bool __gate_held = false;
+std::atomic<unsigned> __gate_waiting(0);
+// forced obj_open_backend result of this library copy; -1 = not forced (RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE applies)
+std::atomic<int> __forced_open_response(-1);
 // in-flight window (bytes) reported by obj_get_backend_config("max_inflight_bytes").
 // default SIZE_MAX = unbounded (no window); set via runai_mock_s3_set_inflight_window.
 std::atomic<size_t> __mock_max_inflight_bytes{static_cast<size_t>(-1)};
@@ -81,20 +103,20 @@ common::backend_api::ResponseCode_t obj_open_backend(common::backend_api::Object
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
 
-    auto response_code = common::response_code_from(utils::getenv<int>("RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE", static_cast<int>(common::ResponseCode::Success)));
+    const int forced = __forced_open_response.load();
+    auto response_code = common::response_code_from(forced != -1 ? forced :
+        utils::getenv<int>("RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE", static_cast<int>(common::ResponseCode::Success)));
     if (response_code != common::ResponseCode::Success)
     {
         LOG(ERROR) << "S3 mock backend not opened";
         return response_code;
     }
 
-    if (__opened)
-    {
-        LOG(ERROR) << "S3 mock backend already opened";
-        return common::ResponseCode::UnknownError;
-    }
-
-    __opened = true;
+    const auto handle = __next_backend_handle++;
+    __open_backend_handles.insert(handle);
+    __backend_windows[handle] = static_cast<size_t>(-1);
+    *out_backend_handle = reinterpret_cast<common::backend_api::ObjectBackendHandle_t>(handle);
+    ++__backend_opens;
     return response_code;
 }
 
@@ -102,19 +124,15 @@ common::backend_api::ResponseCode_t obj_close_backend(common::backend_api::Objec
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
 
-    // RUNAI_STREAMER_S3_MOCK_RESPONSE_CODE deliberately does NOT apply here. It exists to inject read
-    // failures, and a test that sets it for the duration of a read is very likely to still have it set when
-    // the streamer is destroyed - which used to make the streamer's own teardown fail to close the backend,
-    // leaving the mock open while the wrapper believed it closed. Every later obj_open_backend then failed
-    // with "already opened" for the rest of the process. Failure injection must not break the lifecycle.
-
-    if (!__opened)
+    // Read-failure injection must not prevent teardown from closing a backend.
+    if (__open_backend_handles.erase(reinterpret_cast<uintptr_t>(backend_handle)) == 0)
     {
-        LOG(ERROR) << "S3 mock backend not opened";
+        LOG(ERROR) << "S3 mock backend handle " << backend_handle << " is not open";
         return common::ResponseCode::UnknownError;
     }
 
-    __opened = false;
+    __backend_windows.erase(reinterpret_cast<uintptr_t>(backend_handle));
+    ++__backend_closes;
     return common::ResponseCode::Success;
 }
 
@@ -123,19 +141,20 @@ common::backend_api::ObjectShutdownPolicy_t obj_get_backend_shutdown_policy()
     return __shutdown_policy;
 }
 
-common::backend_api::ResponseCode_t obj_get_backend_config(common::backend_api::ObjectBackendHandle_t /* backend_handle */,
+common::backend_api::ResponseCode_t obj_get_backend_config(common::backend_api::ObjectBackendHandle_t backend_handle,
                                                            const char* key,
                                                            char* out_value_buffer,
                                                            unsigned int* in_out_buffer_len)
 {
-    if (!key || !out_value_buffer || !in_out_buffer_len)
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    if (!key || !out_value_buffer || !in_out_buffer_len || __backend_windows.count(reinterpret_cast<uintptr_t>(backend_handle)) == 0)
     {
         return common::ResponseCode::UnknownError;
     }
 
     if (std::strcmp(key, "max_inflight_bytes") == 0)
     {
-        const std::string value = std::to_string(__mock_max_inflight_bytes.load());
+        const std::string value = std::to_string(__backend_windows.at(reinterpret_cast<uintptr_t>(backend_handle)));
         const unsigned int needed = static_cast<unsigned int>(value.size()) + 1;   // including null terminator
         if (*in_out_buffer_len < needed)
         {
@@ -200,12 +219,59 @@ void runai_mock_s3_set_append_finished_sentinel(bool enabled)
     __mock_append_finished_sentinel.store(enabled);
 }
 
-common::backend_api::ResponseCode_t obj_create_client(
+common::backend_api::ResponseCode_t obj_create_manager(common::backend_api::ObjectManagerHandle_t* out_manager)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    *out_manager = nullptr;
+    auto ret = common::response_code_from(__forced_manager_response.load());
+    if (ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+    auto manager = std::make_unique<MockManager>();
+    *out_manager = manager.get();
+    __managers[*out_manager] = std::move(manager);
+    return common::ResponseCode::Success;
+}
+
+void runai_mock_s3_set_create_manager_response(int response)
+{
+    __forced_manager_response = response;
+}
+
+void runai_mock_s3_stop()
+{
+    const auto gate = std::unique_lock<std::mutex>(__gate_mutex);
+    __forced_stop = true;
+    __gate_cv.notify_all();
+}
+
+common::backend_api::ResponseCode_t obj_manager_get_client(
+    common::backend_api::ObjectManagerHandle_t manager,
     common::backend_api::ObjectBackendHandle_t backend_handle,
     const common::backend_api::ObjectClientConfig_t* client_initial_config,
     common::backend_api::ObjectClientHandle_t* out_client_handle)
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
+
+    if (__open_backend_handles.count(reinterpret_cast<uintptr_t>(backend_handle)) == 0)
+    {
+        LOG(ERROR) << "S3 mock backend handle " << backend_handle << " is not open";
+        return common::ResponseCode::UnknownError;
+    }
+
+    const auto found_manager = __managers.find(manager);
+    if (found_manager == __managers.end())
+    {
+        LOG(ERROR) << "S3 mock manager handle " << manager << " is unknown";
+        return common::ResponseCode::UnknownError;
+    }
+    auto owner = found_manager->second.get();
+    if (owner->stopped)
+    {
+        return common::ResponseCode::FinishedError;
+    }
+    __backend_windows.at(reinterpret_cast<uintptr_t>(backend_handle)) = __mock_max_inflight_bytes.load();
 
     // capture the credentials/config this client is created with, so tests can verify they arrived from
     // runai_file_streamer_set_credentials through the C++ layer to the plugin. Copy the strings (the config array is the
@@ -227,12 +293,25 @@ common::backend_api::ResponseCode_t obj_create_client(
         }
     }
 
+    for (auto client : __mock_unused)
+    {
+        if (__client_managers.at(client) == owner && __client_configs.at(client) == __mock_last_client_config)
+        {
+            __mock_unused.erase(client);
+            __mock_client_requests[client] = {};
+            *out_client_handle = client;
+            return common::ResponseCode::Success;
+        }
+    }
+
     do
     {
         *out_client_handle = reinterpret_cast<common::backend_api::ObjectClientHandle_t>(utils::random::number());
     } while (__mock_clients.count(*out_client_handle) || __mock_unused.count(*out_client_handle));
 
     __mock_clients.insert(*out_client_handle);
+    __client_managers[*out_client_handle] = owner;
+    __client_configs[*out_client_handle] = __mock_last_client_config;
 
     if (__mock_client_requests.find(*out_client_handle) != __mock_client_requests.end())
     {
@@ -246,7 +325,7 @@ common::backend_api::ResponseCode_t obj_create_client(
     return common::ResponseCode::Success;
 }
 
-common::backend_api::ResponseCode_t obj_remove_client(common::backend_api::ObjectClientHandle_t client_handle)
+common::backend_api::ResponseCode_t obj_release_client(common::backend_api::ObjectClientHandle_t client_handle)
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
 
@@ -254,6 +333,11 @@ common::backend_api::ResponseCode_t obj_remove_client(common::backend_api::Objec
     {
         ASSERT(client_handle) << "No client";
         ASSERT(__mock_client_requests.find(client_handle) != __mock_client_requests.end()) << "Client " << client_handle << " not found";
+        for (auto request : __mock_client_requests.at(client_handle))
+        {
+            __mock_failing_requests.erase({client_handle, request});
+            __mock_completion_overrides.erase({client_handle, request});
+        }
         __mock_client_requests.erase(client_handle);
         __mock_unused.insert(client_handle);
         LOG(DEBUG) << "Removed S3 client " << client_handle << " - mock size is " << __mock_client_requests.size();
@@ -296,7 +380,7 @@ common::backend_api::ResponseCode_t obj_request_read(
         return common::ResponseCode::UnknownError;
     }
 
-    if (__stopped)
+    if (__forced_stop || __client_managers.at(client_handle)->stopped)
     {
         LOG(DEBUG) <<"Mock s3 is stopped";
         return common::ResponseCode::FinishedError;
@@ -348,6 +432,27 @@ common::backend_api::ResponseCode_t obj_wait_for_completions(common::backend_api
         return common::ResponseCode::UnknownError;
     }
 
+    MockManager * owner;
+    {
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+        const auto found = __client_managers.find(client_handle);
+        if (found == __client_managers.end())
+        {
+            LOG(ERROR) << "Mock client " << client_handle << " is not registered";
+            return common::ResponseCode::UnknownError;
+        }
+        owner = found->second;
+    }
+    {
+        auto gate = std::unique_lock<std::mutex>(__gate_mutex);
+        if (__gate_held && !(__forced_stop || owner->stopped))
+        {
+            ++__gate_waiting;
+            __gate_cv.wait(gate, [owner]() { return !__gate_held || __forced_stop || owner->stopped; });
+            --__gate_waiting;
+        }
+    }
+
     const auto guard = std::unique_lock<std::mutex>(__mutex);
 
     if (!__mock_clients.count(client_handle) || __mock_unused.count(client_handle))
@@ -359,7 +464,7 @@ common::backend_api::ResponseCode_t obj_wait_for_completions(common::backend_api
     if (__mock_response_time_ms)
     {
         unsigned counter = 100;
-        while (!__stopped && counter > 0)
+        while (!(__forced_stop || owner->stopped) && counter > 0)
         {
             LOG(DEBUG) << "Sleeping for " << __mock_response_time_ms << " milliseconds";
             ::usleep(10 * __mock_response_time_ms);
@@ -367,13 +472,9 @@ common::backend_api::ResponseCode_t obj_wait_for_completions(common::backend_api
         }
     }
 
-    if (__stopped)
+    if (__forced_stop || owner->stopped)
     {
-        // AS THE REAL PLUGIN DOES: Success, with the marker carried in the event. obj_wait_for_completions
-        // returns a failing code only for bad arguments; a stopped responder is reported by pop() as a
-        // FinishedError response, and s3.cc copies that into event.response_code. Returning the marker as
-        // the function code instead made this mock the only backend whose stop is visible without reading
-        // the events - and hid a caller that counted the event as a completed read.
+        // A stopped responder reports FinishedError in the event, not the API return code.
         *out_num_events_retrieved = 0;
         if (max_events_to_retrieve > 0)
         {
@@ -446,22 +547,56 @@ int runai_mock_s3_clients()
     return __mock_clients.size();
 }
 
-common::backend_api::ResponseCode_t obj_remove_all_clients()
+void runai_mock_s3_set_destroy_callback(void (*callback)())
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
-    if (__mock_clients.size() == __mock_unused.size())
+    __destroy_callback = callback;
+}
+
+common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::ObjectManagerHandle_t manager)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    auto owner = static_cast<MockManager *>(manager);
+    for (const auto & [client, client_manager] : __client_managers)
     {
-        __mock_clients.clear();
-        __mock_unused.clear();
-        __mock_client_requests.clear();
+        if (client_manager == owner && __mock_unused.count(client) == 0)
+        {
+            LOG(ERROR) << "Cannot destroy mock manager with borrowed clients";
+            return common::ResponseCode::BusyError;
+        }
     }
+    if (__destroy_callback != nullptr)
+    {
+        __destroy_callback();
+    }
+    for (auto it = __client_managers.begin(); it != __client_managers.end(); )
+    {
+        if (it->second == owner)
+        {
+            auto client = it->first;
+            ASSERT(__mock_unused.count(client) != 0);
+            __mock_clients.erase(client);
+            __mock_unused.erase(client);
+            __mock_client_requests.erase(client);
+            __client_configs.erase(client);
+            it = __client_managers.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    __managers.erase(manager);
     return common::ResponseCode::Success;
 }
 
-common::backend_api::ResponseCode_t obj_cancel_all_reads()
+common::backend_api::ResponseCode_t obj_manager_stop(common::backend_api::ObjectManagerHandle_t manager)
 {
-    __stopped = true;
-    LOG(DEBUG) << "Stopped S3 clients ";
+    {
+        const auto gate = std::unique_lock<std::mutex>(__gate_mutex);
+        static_cast<MockManager *>(manager)->stopped = true;
+    }
+    __gate_cv.notify_all();
     return common::ResponseCode::Success;
 }
 
@@ -541,10 +676,7 @@ void obj_free_file_list(common::backend_api::ObjectFileEntry_t* entries, unsigne
 
 const char* runai_mock_s3_last_client_config_value(const char* key)
 {
-    // Return a pointer into thread-local storage, not into __mock_last_client_config: the map is
-    // only stable while __mutex is held, so a raw pointer into it would dangle once the lock is
-    // released (a later obj_create_client / cleanup could rehash or clear it). The copy is made
-    // under the lock and stays valid until this thread's next call.
+    // Keep the result valid until this thread's next call, independent of map updates.
     thread_local std::string value;
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
@@ -561,18 +693,40 @@ const char* runai_mock_s3_last_client_config_value(const char* key)
     return value.c_str();
 }
 
+void runai_mock_s3_hold_completions(bool hold)
+{
+    {
+        const auto gate = std::unique_lock<std::mutex>(__gate_mutex);
+        __gate_held = hold;
+    }
+    __gate_cv.notify_all();
+}
+
+unsigned runai_mock_s3_waiting_for_completions()
+{
+    return __gate_waiting.load();
+}
+
 void runai_mock_s3_cleanup()
 {
+    runai_mock_s3_hold_completions(false);
     runai_mock_s3_set_response_time_ms(0);
-    __stopped = false;
+    __forced_stop = false;
     __mock_max_inflight_bytes.store(static_cast<size_t>(-1));
     __mock_max_concurrent.store(0);
     __mock_requests.store(0);
     __mock_max_events_per_wait.store(0);
     __mock_append_finished_sentinel.store(false);
+    __forced_open_response.store(-1);
+    __forced_manager_response = 0;
+    __backend_opens.store(0);
+    __backend_closes.store(0);
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __destroy_callback = nullptr;
+    __open_backend_handles.clear();
+    __backend_windows.clear();
     __mock_failing_path.clear();
     __mock_failing_requests.clear();
     __mock_read_failures_remaining = 0;
@@ -587,7 +741,22 @@ void runai_mock_s3_cleanup()
 
 bool runai_mock_s3_is_shutdown()
 {
-    return !__opened;
+    return __backend_opens == __backend_closes;
+}
+
+size_t runai_mock_s3_backend_opens()
+{
+    return __backend_opens;
+}
+
+size_t runai_mock_s3_backend_closes()
+{
+    return __backend_closes;
+}
+
+void runai_mock_s3_set_open_backend_response(int response_code)
+{
+    __forced_open_response = response_code;
 }
 
 }; //namespace runai::llm::streamer::common::s3

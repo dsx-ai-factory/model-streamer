@@ -27,13 +27,16 @@ extern "C" common::backend_api::ResponseCode_t obj_get_backend_config(
     unsigned int* in_out_buffer_len);
 // --- Client API ---
 
-extern "C" common::backend_api::ResponseCode_t obj_create_client(
+extern "C" common::backend_api::ResponseCode_t obj_create_manager(common::backend_api::ObjectManagerHandle_t* out_manager);
+
+extern "C" common::backend_api::ResponseCode_t obj_manager_get_client(
+    common::backend_api::ObjectManagerHandle_t manager,
     common::backend_api::ObjectBackendHandle_t backend_handle,
     const common::backend_api::ObjectClientConfig_t* client_initial_config,
     common::backend_api::ObjectClientHandle_t* out_client_handle
 );
 
-extern "C" common::backend_api::ResponseCode_t obj_remove_client(
+extern "C" common::backend_api::ResponseCode_t obj_release_client(
     common::backend_api::ObjectClientHandle_t client_handle
 );
 
@@ -53,8 +56,8 @@ extern "C" common::backend_api::ResponseCode_t obj_wait_for_completions(
     common::backend_api::ObjectWaitMode_t wait_mode
 );
 
-extern "C" common::backend_api::ResponseCode_t obj_cancel_all_reads();
-extern "C" common::backend_api::ResponseCode_t obj_remove_all_clients();
+extern "C" common::backend_api::ResponseCode_t obj_manager_stop(common::backend_api::ObjectManagerHandle_t manager);
+extern "C" common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::ObjectManagerHandle_t manager);
 
 extern "C" common::backend_api::ResponseCode_t obj_list_files(
     common::backend_api::ObjectClientHandle_t client_handle,
@@ -75,7 +78,7 @@ extern "C" void runai_mock_s3_set_list_files_response(common::backend_api::Respo
 extern "C" int runai_mock_s3_last_list_files_is_recursive();
 
 extern "C" void runai_mock_s3_set_response_time_ms(unsigned milliseconds);
-// Sets the in-flight window (bytes) reported by obj_get_backend_config("max_inflight_bytes").
+// Sets the in-flight window captured when a client is acquired.
 extern "C" void runai_mock_s3_set_inflight_window(size_t bytes);
 // Peak per-client in-flight (submitted-but-not-completed) request count observed since the last cleanup.
 extern "C" size_t runai_mock_s3_max_concurrent();
@@ -95,9 +98,22 @@ extern "C" size_t runai_mock_s3_max_events_per_wait();
 extern "C" void runai_mock_s3_set_append_finished_sentinel(bool enabled);
 extern "C" void runai_s3_mock_set_backend_shutdown_policy(common::backend_api::ObjectShutdownPolicy_t policy);
 extern "C" int runai_mock_s3_clients();
-// value of a config parameter (credential / endpoint_url) received by the last obj_create_client, or nullptr
+// Values come from the last borrowed client's config; unknown keys return nullptr.
 extern "C" const char* runai_mock_s3_last_client_config_value(const char* key);
 extern "C" void runai_mock_s3_cleanup();
+extern "C" void runai_mock_s3_stop();
+extern "C" void runai_mock_s3_set_create_manager_response(int response_code);
+// Runs under the mock lock when an idle manager is about to be destroyed.
+extern "C" void runai_mock_s3_set_destroy_callback(void (*callback)());
 extern "C" bool runai_mock_s3_is_shutdown();
+// obj_open_backend and obj_close_backend calls that succeeded in this library copy
+extern "C" size_t runai_mock_s3_backend_opens();
+extern "C" size_t runai_mock_s3_backend_closes();
+// forces the result of obj_open_backend in this library copy only; -1 removes the override
+extern "C" void runai_mock_s3_set_open_backend_response(int response_code);
+// Held completion waits wake on release or their manager stopping.
+extern "C" void runai_mock_s3_hold_completions(bool hold);
+// obj_wait_for_completions calls blocked by the hold now
+extern "C" unsigned runai_mock_s3_waiting_for_completions();
 
 }; //namespace runai::llm::streamer::common::s3

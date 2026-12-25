@@ -6,7 +6,7 @@ load("//:rules.bzl", "runai_portable_so", "runai_cc_test", "runai_cc_auto_librar
 runai_portable_so(
     name = "libstreamer.so",
     srcs = ["streamer.cc"],
-    deps = ["//streamer/impl", "//streamer/api", "//common/device", "//common/submission", "//posix_io/alignment"],
+    deps = ["//streamer/impl", "//streamer/api", "//common/device", "//common/submission", "//common/s3_wrapper", "//posix_io/alignment"],
     ldscript = ":streamer.ldscript",
     linkopts = ["-lpthread", "-Wl,-rpath,$$ORIGIN"],
     # So //streamer/api:c_api_so_test can link the shipped artifact - the only way to exercise
@@ -17,7 +17,7 @@ runai_portable_so(
 
 runai_cc_auto_library(
     name = "streamer",
-    deps = ["//streamer/impl", "//streamer/api", "//common/device", "//common/submission", "//posix_io/alignment"],
+    deps = ["//streamer/impl", "//streamer/api", "//common/device", "//common/submission", "//common/s3_wrapper", "//posix_io/alignment"],
 )
 
 runai_cc_test(
@@ -51,7 +51,10 @@ runai_cc_test(
             "//s3/s3_mock:libstreamers3.so",
     ],
     linkstatic=False,
-    data = ["//s3/s3_mock:libstreamers3.so"],
+    data = [
+        "//s3/s3_mock:libstreamers3.so",
+        "//s3/s3_mock:libstreamergcs.so",
+    ],
     linkopts = [
         "-Wl,-rpath,$$ORIGIN/../s3/s3_mock",
     ],

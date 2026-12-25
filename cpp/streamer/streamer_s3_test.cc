@@ -6,9 +6,14 @@
 #include "streamer/streamer.h"
 
 #include <gtest/gtest.h>
+#include <cstdlib>
+#include <future>
+#include <unistd.h>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/backend_api/object_storage/object_storage.h"
@@ -236,9 +241,7 @@ TEST_F(StreamerTest, Async_Read)
     EXPECT_EQ(verify_mock(), 0);
 }
 
-// End-to-end: credentials set via runai_file_streamer_set_credentials must reach the plugin's obj_create_client as the
-// client config (credentials -> initial_params, endpoint -> endpoint_url). The s3 mock records the config
-// of the last created client so we can assert the exact values arrived.
+// Public credentials must reach the plugin's client configuration.
 TEST_F(StreamerTest, Credentials_Reach_Plugin)
 {
     utils::Dylib dylib("libstreamers3.so");
@@ -246,7 +249,6 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
     auto verify_mock = dylib.dlsym<int(*)(void)>("runai_mock_s3_clients");
     auto last_config = dylib.dlsym<const char*(*)(const char*)>("runai_mock_s3_last_client_config_value");
 
-    // known, fully-populated credentials so we can assert each value arrives at the plugin
     const common::s3::Credentials known("AKIAEXAMPLE", "secret-123", "token-456", "us-west-2", "https://s3.example.com");
 
     void * streamer;
@@ -264,7 +266,7 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
                     internal_sizes.data());
     EXPECT_EQ(res, static_cast<int>(common::ResponseCode::Success));
 
-    // drain all responses so the client is built (obj_create_client called) before we assert
+    // Client creation runs on the workers; wait before inspecting the captured config.
     for (unsigned i = 0; i < num_expected_responses; ++i)
     {
         unsigned r = utils::random::number();
@@ -277,8 +279,6 @@ TEST_F(StreamerTest, Credentials_Reach_Plugin)
         }
     }
 
-    // every credential applied via runai_file_streamer_set_credentials reached obj_create_client's client config; endpoint
-    // is carried as endpoint_url, the other fields as initial_params under their canonical keys
     auto expect_config = [&](const char * key, const char * value)
     {
         const char * got = last_config(key);
@@ -624,7 +624,7 @@ TEST_F(StreamerTest, Stop_Before_Async_Read)
 {
     utils::Dylib dylib("libstreamers3.so");
     auto verify_mock = dylib.dlsym<int(*)(void)>("runai_mock_s3_clients");
-    auto stop_mock = dylib.dlsym<common::backend_api::ResponseCode_t(*)()>("obj_cancel_all_reads");
+    auto stop_mock = dylib.dlsym<void(*)()>("runai_mock_s3_stop");
     auto mock_cleanup = dylib.dlsym<void(*)()>("runai_mock_s3_cleanup");
     auto set_backend_shutdown_policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
     set_backend_shutdown_policy(utils::random::boolean() ? common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN : common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
@@ -678,7 +678,7 @@ TEST_F(StreamerTest, End_During_Async_Read)
 {
     utils::Dylib dylib("libstreamers3.so");
     auto verify_mock = dylib.dlsym<int(*)(void)>("runai_mock_s3_clients");
-    auto mock_cleanup = dylib.dlsym<common::backend_api::ResponseCode_t(*)()>("obj_remove_all_clients");
+    auto mock_cleanup = dylib.dlsym<void(*)()>("runai_mock_s3_cleanup");
     auto set_backend_shutdown_policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
     set_backend_shutdown_policy(utils::random::boolean() ? common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN : common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
@@ -767,6 +767,160 @@ TEST_F(StreamerTest, Multiple_Files)
 
     runai_file_streamer_end(streamer);
     EXPECT_EQ(verify_mock(), 0);
+}
+
+TEST(StreamerManagerTest, EndingOneStreamerLeavesTheOtherReading)
+{
+    utils::temp::Env concurrency("RUNAI_STREAMER_CONCURRENCY", 1);
+    utils::Dylib dylib("libstreamers3.so");
+    auto hold = dylib.dlsym<void(*)(bool)>("runai_mock_s3_hold_completions");
+    auto waiting = dylib.dlsym<unsigned(*)()>("runai_mock_s3_waiting_for_completions");
+    auto clients = dylib.dlsym<int(*)()>("runai_mock_s3_clients");
+    auto cleanup = dylib.dlsym<void(*)()>("runai_mock_s3_cleanup");
+    auto policy = dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy");
+    const char * paths[] = {"s3://bucket/object"};
+    unsigned counts[] = {1};
+    size_t offsets[] = {0};
+    size_t sizes[] = {16};
+    char buffers[2][16] = {};
+    void * destinations[] = {buffers[0], buffers[1]};
+    auto request = [&](void * streamer, unsigned index)
+    {
+        SubmissionId id = 0;
+        return runai_file_streamer_request(streamer, &id, 1, paths, counts, offsets, sizes,
+                                          &destinations[index], RunaiFileStreamerDevice{});
+    };
+
+    for (auto shutdown_policy : {common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT,
+                                common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN})
+    {
+        for (unsigned ending : {0u, 1u})
+        {
+            cleanup();
+            policy(shutdown_policy);
+            hold(true);
+            void * streamers[2] = {};
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                EXPECT_EQ(runai_file_streamer_start(&streamers[i]), 0);
+                if (ending == 1)
+                {
+                    const char * keys[] = {"access_key_id", "secret_access_key", "region", "endpoint"};
+                    const char * values[] = {i == 0 ? "first" : "second", "secret",
+                        i == 0 ? "us-east-1" : "us-west-2", i == 0 ? "http://first" : "http://second"};
+                    EXPECT_EQ(runai_file_streamer_set_credentials(streamers[i], keys, values, 4), 0);
+                }
+                EXPECT_EQ(request(streamers[i], i), 0);
+            }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (waiting() < 2 && std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::yield();
+            }
+            EXPECT_EQ(waiting(), 2u);
+            void * listing = nullptr;
+            EXPECT_EQ(runai_file_streamer_start(&listing), 0);
+            EXPECT_EQ(runai_file_streamer_list_files(listing, "s3://bucket/models/", 1, nullptr, 0, nullptr, 0,
+                [](const char *, size_t, void *) {}, nullptr), 0);
+            runai_file_streamer_end(listing);
+            EXPECT_EQ(waiting(), 2u);
+            EXPECT_EQ(clients(), 2);
+            runai_file_streamer_end(streamers[ending]);
+            EXPECT_EQ(waiting(), 1u);
+            EXPECT_EQ(clients(), 1);
+            hold(false);
+            unsigned file = 0;
+            unsigned range = 0;
+            EXPECT_EQ(next_response(streamers[1 - ending], &file, &range), 0);
+            runai_file_streamer_end(streamers[1 - ending]);
+            EXPECT_EQ(clients(), 0);
+
+            void * fresh = nullptr;
+            EXPECT_EQ(runai_file_streamer_start(&fresh), 0);
+            EXPECT_EQ(request(fresh, 0), 0);
+            EXPECT_EQ(next_response(fresh, &file, &range), 0);
+            runai_file_streamer_end(fresh);
+            EXPECT_EQ(clients(), 0);
+        }
+    }
+    cleanup();
+}
+
+// Two streamers in one process on two plugins: an s3:// one and a gs:// one. libstreamergcs.so is a copy of the
+// S3 mock, so each plugin has statics of its own. The first streamer ends while the second still has reads in flight.
+TEST_F(StreamerTest, Streamers_On_Different_Plugins_In_One_Process)
+{
+    utils::Dylib s3_dylib("libstreamers3.so");
+    utils::Dylib gcs_dylib("libstreamergcs.so");
+    auto policy = common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN;
+    s3_dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy")(policy);
+    gcs_dylib.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>("runai_s3_mock_set_backend_shutdown_policy")(policy);
+    auto requests = [](utils::Dylib & dylib) { return dylib.dlsym<size_t(*)(void)>("runai_mock_s3_total_read_requests")(); };
+    const size_t s3_before = requests(s3_dylib);
+    const size_t gcs_before = requests(gcs_dylib);
+
+    std::vector<std::string> gcs_paths(num_files);
+    std::vector<const char *> gcs_names(num_files);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        gcs_paths[i] = "gs://" + s3_paths[i].substr(std::string("s3://").size());
+        gcs_names[i] = gcs_paths[i].c_str();
+    }
+    std::vector<unsigned char> gcs_dst(dst.size());
+    std::vector<void *> gcs_dsts(num_files);
+    gcs_dsts[0] = gcs_dst.data();
+
+    auto hold_gcs = gcs_dylib.dlsym<void(*)(bool)>("runai_mock_s3_hold_completions");
+    auto gcs_waiting = gcs_dylib.dlsym<unsigned(*)(void)>("runai_mock_s3_waiting_for_completions");
+    hold_gcs(true);
+
+    void * s3_streamer;
+    void * gcs_streamer;
+    EXPECT_EQ(runai_file_streamer_start(&s3_streamer), static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(runai_file_streamer_start(&gcs_streamer), static_cast<int>(common::ResponseCode::Success));
+
+    EXPECT_EQ(submit(s3_streamer, num_files, file_names.data(), file_offsets.data(), sizes.data(), dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(submit(gcs_streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+
+    auto drain = [&](void * streamer)
+    {
+        for (unsigned i = 0; i < num_expected_responses; ++i)
+        {
+            unsigned r = 0;
+            unsigned file_index = 0;
+            const auto response_code = next_response(streamer, &file_index, &r);
+            EXPECT_EQ(response_code, static_cast<int>(common::ResponseCode::Success));
+            if (response_code != static_cast<int>(common::ResponseCode::Success))
+            {
+                break;
+            }
+        }
+    };
+
+    drain(s3_streamer);
+
+    // the GCS reads are held in flight while the S3 streamer ends
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (gcs_waiting() == 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::yield();
+    }
+    EXPECT_GT(gcs_waiting(), 0u);
+
+    runai_file_streamer_end(s3_streamer);   // stops and releases the S3 plugin only
+
+    hold_gcs(false);
+    drain(gcs_streamer);
+    runai_file_streamer_end(gcs_streamer);
+
+    EXPECT_GT(requests(s3_dylib), s3_before);
+    EXPECT_GT(requests(gcs_dylib), gcs_before);
+    EXPECT_EQ(s3_dylib.dlsym<int(*)(void)>("runai_mock_s3_clients")(), 0);
+    EXPECT_EQ(gcs_dylib.dlsym<int(*)(void)>("runai_mock_s3_clients")(), 0);
+
+    gcs_dylib.dlsym<void(*)()>("runai_mock_s3_cleanup")();
 }
 
 // A submission must pick one backend kind (Streamer::lock_object_plugin rejects a mix), but a STREAMER
@@ -1034,6 +1188,102 @@ TEST_F(StreamerTest, ListFiles_S3_ForwardsIsRecursive)
     runai_file_streamer_end(streamer);
 }
 
+// A streamer binds to the plugin of its first object storage use; listing another service on it is refused.
+TEST_F(StreamerTest, ListFiles_On_Another_Plugin_Is_Refused)
+{
+    utils::Dylib dylib("libstreamers3.so");
+    auto set_files = dylib.dlsym<void(*)(const char**, const size_t*, unsigned)>("runai_mock_s3_set_files");
+    std::vector<const char*> listed_paths = {"s3://bucket/x/f.bin"};
+    const std::vector<size_t> listed_sizes = {1};
+    set_files(listed_paths.data(), listed_sizes.data(), listed_paths.size());
+
+    ListFilesResult result;
+    void * streamer = nullptr;
+    ASSERT_EQ(runai_file_streamer_start(&streamer), static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(runai_file_streamer_list_files(streamer, "s3://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
+              static_cast<int>(common::ResponseCode::Success));
+    EXPECT_EQ(runai_file_streamer_list_files(streamer, "gs://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
+              static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
+
+    // the refused read must not lock the streamer to the other service: S3 reads still work
+    std::vector<std::string> gcs_paths(num_files);
+    std::vector<const char *> gcs_names(num_files);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        gcs_paths[i] = "gs://" + s3_paths[i].substr(std::string("s3://").size());
+        gcs_names[i] = gcs_paths[i].c_str();
+    }
+    EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
+    EXPECT_EQ(submit(streamer, num_files, file_names.data(), file_offsets.data(), sizes.data(), dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    for (unsigned i = 0; i < num_expected_responses; ++i)
+    {
+        unsigned r = 0;
+        unsigned file_index = 0;
+        EXPECT_EQ(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::Success));
+    }
+    runai_file_streamer_end(streamer);
+}
+
+// A submission picks the streamer's plugin even when that plugin fails to load: a listing of another service is
+// refused, and the retry still reaches the plugin the submission chose.
+TEST_F(StreamerTest, Failed_Load_Keeps_The_Streamer_On_Its_Plugin)
+{
+    utils::Dylib s3_dylib("libstreamers3.so");
+    utils::Dylib gcs_dylib("libstreamergcs.so");
+    auto set_files = s3_dylib.dlsym<void(*)(const char**, const size_t*, unsigned)>("runai_mock_s3_set_files");
+    std::vector<const char*> listed_paths = {"s3://bucket/x/f.bin"};
+    const std::vector<size_t> listed_sizes = {1};
+    set_files(listed_paths.data(), listed_sizes.data(), listed_paths.size());
+
+    auto force_open = gcs_dylib.dlsym<void(*)(int)>("runai_mock_s3_set_open_backend_response");
+    force_open(static_cast<int>(common::ResponseCode::FileAccessError));
+
+    std::vector<std::string> gcs_paths(num_files);
+    std::vector<const char *> gcs_names(num_files);
+    for (unsigned i = 0; i < num_files; ++i)
+    {
+        gcs_paths[i] = "gs://" + s3_paths[i].substr(std::string("s3://").size());
+        gcs_names[i] = gcs_paths[i].c_str();
+    }
+    std::vector<unsigned char> gcs_dst(dst.size());
+    std::vector<void *> gcs_dsts(num_files);
+    gcs_dsts[0] = gcs_dst.data();
+
+    void * streamer = nullptr;
+    ASSERT_EQ(runai_file_streamer_start(&streamer), static_cast<int>(common::ResponseCode::Success));
+
+    // the plugin cannot be opened: the submission locks the pool to GCS and fails in the worker
+    EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    for (unsigned i = 0; i < num_expected_responses; ++i)
+    {
+        unsigned file_index = 0;
+        unsigned r = 0;
+        EXPECT_EQ(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::FileAccessError));
+    }
+
+    // the streamer still belongs to GCS
+    ListFilesResult result;
+    EXPECT_EQ(runai_file_streamer_list_files(streamer, "s3://bucket/x/", 1, nullptr, 0, nullptr, 0, list_files_collect, &result),
+              static_cast<int>(common::ResponseCode::UnsupportedBackendMix));
+
+    // once the plugin opens, the same streamer reads from GCS
+    force_open(-1);
+    EXPECT_EQ(submit(streamer, num_files, gcs_names.data(), file_offsets.data(), sizes.data(), gcs_dsts.data(),
+                     num_ranges.data(), internal_sizes.data()), static_cast<int>(common::ResponseCode::Success));
+    for (unsigned i = 0; i < num_expected_responses; ++i)
+    {
+        unsigned file_index = 0;
+        unsigned r = 0;
+        EXPECT_EQ(next_response(streamer, &file_index, &r), static_cast<int>(common::ResponseCode::Success));
+    }
+    runai_file_streamer_end(streamer);
+
+    gcs_dylib.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+}
+
 TEST_F(StreamerTest, ListFiles_S3_ErrorPropagates)
 {
     utils::Dylib dylib("libstreamers3.so");
@@ -1056,3 +1306,128 @@ TEST_F(StreamerTest, ListFiles_S3_ErrorPropagates)
 }
 
 }; // namespace runai::llm::streamer
+
+namespace runai::llm::streamer
+{
+
+TEST(StreamerExitTest, OpenStreamersAreClosedBeforeBackendShutdown)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT({
+        ::alarm(15);
+        utils::Dylib library("libstreamers3.so");
+        library.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+        library.dlsym<void(*)(common::backend_api::ObjectShutdownPolicy_t)>(
+            "runai_s3_mock_set_backend_shutdown_policy")(
+                common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
+
+        void * first = nullptr;
+        void * second = nullptr;
+        if (runai_file_streamer_start(&first) != 0 || runai_file_streamer_start(&second) != 0)
+        {
+            ::_exit(3);
+        }
+        if (runai_file_streamer_list_files(first, "gs://bucket/models/", 1,
+            nullptr, 0, nullptr, 0, [](const char *, size_t, void *) {}, nullptr) != 0)
+        {
+            ::_exit(4);
+        }
+        // Each plugin needs an exit hook after its own initialization.
+        std::atexit([]()
+        {
+            utils::Dylib library("libstreamers3.so");
+            auto clients = library.dlsym<int(*)()>("runai_mock_s3_clients");
+            auto opens = library.dlsym<size_t(*)()>("runai_mock_s3_backend_opens");
+            auto closes = library.dlsym<size_t(*)()>("runai_mock_s3_backend_closes");
+            if (clients() != 0 || opens() != closes())
+            {
+                ::_exit(2);
+            }
+        });
+        if (runai_file_streamer_list_files(second, "s3://bucket/models/", 1,
+            nullptr, 0, nullptr, 0, [](const char *, size_t, void *) {}, nullptr) != 0)
+        {
+            ::_exit(4);
+        }
+        library.dlsym<void(*)(bool)>("runai_mock_s3_hold_completions")(true);
+        auto waiting = library.dlsym<unsigned(*)()>("runai_mock_s3_waiting_for_completions");
+        const char * paths[] = {"s3://bucket/object"};
+        unsigned counts[] = {1};
+        size_t offsets[] = {0};
+        size_t sizes[] = {16};
+        char buffer[16] = {};
+        void * destinations[] = {buffer};
+        SubmissionId id = 0;
+        if (runai_file_streamer_request(second, &id, 1, paths, counts, offsets, sizes,
+            destinations, RunaiFileStreamerDevice{}) != 0)
+        {
+            ::_exit(5);
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (waiting() == 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+        }
+        if (waiting() == 0)
+        {
+            ::_exit(6);
+        }
+        runai_file_streamer_end(first);
+        std::exit(0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+TEST(StreamerExitTest, EndWaitsForExitTeardown)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT({
+        ::alarm(15);
+        static std::promise<void> destroying;
+        static std::promise<void> release;
+        static auto released = release.get_future();
+        static std::thread observer;
+        static bool returned_early = false;
+        std::atexit([]()
+        {
+            observer.join();
+            if (returned_early)
+            {
+                ::_exit(2);
+            }
+        });
+
+        utils::Dylib library("libstreamers3.so");
+        library.dlsym<void(*)()>("runai_mock_s3_cleanup")();
+        void * streamer = nullptr;
+        if (runai_file_streamer_start(&streamer) != 0 ||
+            runai_file_streamer_list_files(streamer, "s3://bucket/models/", 1,
+                nullptr, 0, nullptr, 0, [](const char *, size_t, void *) {}, nullptr) != 0)
+        {
+            ::_exit(3);
+        }
+        library.dlsym<void(*)(void(*)())>("runai_mock_s3_set_destroy_callback")([]()
+        {
+            runai_file_streamer_end(nullptr);
+            destroying.set_value();
+            released.wait();
+        });
+        observer = std::thread([streamer, begun = destroying.get_future()]() mutable
+        {
+            begun.wait();
+            std::promise<void> calling;
+            auto called = calling.get_future();
+            auto ending = std::async(std::launch::async, [streamer, &calling]()
+            {
+                calling.set_value();
+                runai_file_streamer_end(streamer);
+            });
+            called.wait();
+            returned_early = ending.wait_for(std::chrono::milliseconds(250)) == std::future_status::ready;
+            release.set_value();
+            ending.get();
+        });
+        std::exit(0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+}

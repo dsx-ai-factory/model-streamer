@@ -48,6 +48,24 @@ with SafetensorsStreamer() as streamer:
 
 > **Note:** You can not mix S3 path and file system paths on same `streamer.stream_files()` call.
 
+#### Finding shards and setting a memory budget
+
+`list_safetensors()` returns the sorted paths of the `.safetensors` files directly in a directory or object storage prefix (`s3://`, `gs://` or `az://`). It skips subdirectories. This example streams the shards in `./model` with a 2 GB host buffer budget.
+
+```python
+from runai_model_streamer import SafetensorsStreamer, list_safetensors
+
+paths = list_safetensors("./model")
+with SafetensorsStreamer() as streamer:
+    streamer.stream_files(paths, memory_limit=2_000_000_000)
+    for name, tensor in streamer.get_tensors():
+        print(name, tensor.shape)
+```
+
+`memory_limit` sets the host read buffer budget in bytes for **this process**. It overrides `RUNAI_STREAMER_MEMORY_LIMIT` for this call, including header reads. The streamer never divides it among ranks. A positive value grows to fit the largest read if necessary. Tensors you keep can use additional memory.
+
+Omit `memory_limit` or pass `None` to use the environment setting or default. Use `0` for a buffer sized to the largest read or `-1` for unlimited buffering. See [CPU Memory Capping](#cpu-memory-capping).
+
 #### Loading a subset of tensors (tensor_names)
 
 To load only specific tensors instead of the whole checkpoint, pass `tensor_names` to `stream_file()` / `stream_files()`:
@@ -241,6 +259,21 @@ export RUNAI_STREAMER_S3_UNSIGNED=1
 ```
 
 This configures the boto3 client to send unsigned (anonymous) requests, bypassing credential resolution entirely.
+
+#### Using several object storage services in one process
+
+Each object storage service (S3, Google cloud storage, Azure Blob Storage) is served by its own plugin library, loaded when a streamer first reads from that service.
+
+* Streamers that read from different services can run in the same process, for example one streamer on `s3://` paths and another on `gs://` paths. Each loads its own plugin, and ending one does not affect the other.
+* One streamer reads from one service. A submission that mixes services, for example `s3://` and `gs://` paths, fails with `UnsupportedBackendMix`.
+* A streamer has one set of credentials, one region and one endpoint, which apply to all of its object storage reads. Setting a different set on the same streamer fails with `CredentialsAlreadySet`. To read with different credentials, regions or endpoints, use a separate streamer for each.
+* Streamers that read from the same service share its loaded plugin library, but each streamer owns a separate client manager, cancellation scope and in-flight window. Ending one streamer does not stop or remove another streamer's clients.
+
+A manager owns its clients. Workers and file-listing calls borrow clients from that manager and return them for reuse within the same streamer. Destroying a manager with clients still borrowed or being created returns `BusyError` and leaves the manager intact; release the clients and retry. Streamer teardown stops its manager, joins the workers, destroys the manager and its clients, then closes the backend context. A plugin with a process-exit shutdown policy keeps its library and SDK initialization loaded until process exit.
+
+Normal process exit closes native streamers left open before the initialized storage SDKs shut down. Use explicit streamer cleanup to release resources promptly and keep destination buffers alive until cleanup completes.
+
+Upgrade the core and all installed object storage plugins together. The manager entry points are required when a plugin loads; a plugin missing a required entry point reports `ObjPluginLoadError`, and the log identifies the missing symbol.
 
 #### Streaming from Azure Blob Storage
 
@@ -486,6 +519,57 @@ For the object storage SDK trace logs pass the environment variable `RUNAI_STREA
 For the streamer internal logs pass the environment variables `RUNAI_STREAMER_LOG_TO_STDERR=1 RUNAI_STREAMER_LOG_LEVEL=DEBUG`
 
 For what a message means and the usual causes of `File access error`, see [Troubleshooting](troubleshooting.md).
+
+### Reading byte ranges with FileStreamer
+
+Use `FileStreamer` when you know the byte ranges you need. Give each `FileChunks` request a unique file ID within the call. Each offset pairs with the size at the same index, both in bytes.
+
+```python
+from tempfile import NamedTemporaryFile
+from runai_model_streamer import FileChunks, FileStreamer
+
+with NamedTemporaryFile() as f, FileStreamer() as streamer:
+    f.write(b"hello world")
+    f.flush()
+    request = FileChunks(id=7, path=f.name, offsets=[0, 6], sizes=[5, 5])
+    streamer.stream_files([request])
+    for file_id, index, chunk in streamer.get_chunks():
+        print(file_id, index, chunk.numpy().tobytes())
+```
+
+`get_chunks()` yields the file ID, the zero-based range index and a `torch.uint8` tensor. Here index `0` identifies `b'hello'` and index `1` identifies `b'world'`. Use the index to match each result to its range regardless of arrival order.
+
+### Downloading files from object storage
+
+Use `pull_files()` to download files recursively from an `s3://`, `gs://` or `az://` prefix to a local directory. Install the matching [storage package](installation.md) and configure access to your bucket or container. The examples use `s3://my-bucket/model/`.
+
+```python
+from runai_model_streamer import pull_files
+
+pull_files(
+    "s3://my-bucket/model/",
+    dst="./metadata",
+    allow_pattern=["*.json"],
+    ignore_pattern=["*.index.json"],
+)
+```
+
+By default, `pull_files()` downloads all file types and preserves subdirectories. Patterns match the full object key, including the prefix. A file must match at least one pattern in `allow_pattern` if supplied. Any match in `ignore_pattern` excludes it. Here `model/config.json` becomes `./metadata/config.json` and `model/weights.index.json` is skipped.
+
+#### Sharing a download with ObjectStorageModel
+
+Use `ObjectStorageModel` when several processes on the same machine need the same files. **Use a dedicated destination.** If the completion marker is missing, the first process removes the destination directory and its contents before downloading.
+
+```python
+from runai_model_streamer import ObjectStorageModel
+
+with ObjectStorageModel("s3://my-bucket/model/", dst="./cache/model-v1") as model:
+    model.pull_files(allow_pattern=["*.safetensors", "*.json"])
+```
+
+The lock file `./cache/model-v1.lock` lets one process download while the others wait. A successful exit with a nonempty directory creates `./cache/model-v1/.runai_complete`. If an exception escapes the block during the download, the next process retries.
+
+The marker applies to the whole destination. Later calls skip the download even if the source or patterns change, so use a separate destination for each model version and file selection.
 
 ### CPU Memory Capping
 

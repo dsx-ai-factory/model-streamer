@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
+# SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -65,8 +67,10 @@ def pull_files(model_path: str,
                 ignore_pattern: Optional[List[str]] = None,
                 s3_credentials : Optional[S3Credentials] = None) -> None:
     """
-    Pull all safetensors files in the given path.
-    This function is recursive.
+    Recursively download files from an s3://, gs:// or az:// prefix to the local directory dst.
+
+    All file types are included by default. If supplied, allow_pattern selects matching
+    object keys and ignore_pattern excludes matches from that selection.
     """
     if is_s3_path(model_path):
         return s3_pull_files(model_path, dst, allow_pattern, ignore_pattern, s3_credentials)
@@ -286,6 +290,9 @@ class SafetensorsStreamer:
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
+        With is_distributed=True, every rank must supply the same paths, including
+        duplicates. The order may differ because the paths are sorted before loading.
+
         owned=True, the default, gives every yielded tensor to the caller: it stays valid for as
         long as the caller holds it, so there is no need to copy one in order to keep it.
 
@@ -335,11 +342,15 @@ class SafetensorsStreamer:
         # metadata reads (the first submissions), so the measurement spans first submission -> last response.
         self.start_time = timer()
 
-        # metadata is created on cpu and each process reads it individually
         safetensors_metadatas = safetensors_pytorch.prepare_request(
             self.file_streamer, paths, s3_credentials, discover_ranks=is_distributed,
-            memory_limit=memory_limit,
+            memory_limit=memory_limit, device=device,
         )
+        prepare_elapsed = timer() - self.start_time
+        if prepare_elapsed >= 1.0:
+            logger.info(
+                f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
+            )
 
         # Every kept name, WITH duplicates - only tensor_names carries the expectation of one
         # tensor per requested name, so this is never tracked for the unfiltered load.

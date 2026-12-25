@@ -17,6 +17,7 @@ namespace runai::llm::streamer::common::backend_api
 using ObjectRequestId_t = uint64_t;
 using ObjectBackendHandle_t = void*;
 using ObjectClientHandle_t = void*;
+using ObjectManagerHandle_t = void*;
 
 // --- Enums and Basic Structs ---
 
@@ -86,14 +87,10 @@ struct ObjectCompletionEvent_t
  */
 ResponseCode_t obj_open_backend(ObjectBackendHandle_t* out_backend_handle);
 
-/**
- * Closes an opened backend instance and releases all associated resources.
- */
+/** Close the backend after destroying its manager; library lifetime follows the shutdown policy. */
 ResponseCode_t obj_close_backend(ObjectBackendHandle_t backend_handle);
 
-/**
- * Gets the shutdown policy for the backend.
- */
+/** Library shutdown policy; managers and backend instances always close at streamer teardown. */
 ObjectShutdownPolicy_t obj_get_backend_shutdown_policy();
 
 /**
@@ -137,30 +134,22 @@ ResponseCode_t obj_get_backend_config(
     unsigned int* in_out_buffer_len
 );
 
+/** Creates an empty manager owned by one streamer. */
+ResponseCode_t obj_create_manager(ObjectManagerHandle_t* out_manager);
+
 /**
- * Creates a client instance for interacting with a specific endpoint and initial configuration.
- * Further configuration can be applied using obj_set_client_config.
- *
- * - backend_handle - Handle to the initialized backend.
- * - client_initial_config - Configuration for this client, including endpoint, default chunk size,
- *                           and an optional array of initial key-value parameters (e.g., credentials, CA bundle).
- * - out_client_handle - Pointer to store the handle to the created client instance.
- * return success, or an error code.
+ * Borrows a client from this manager, reusing an idle client with matching settings.
+ * The backend and manager must belong to the same streamer and outlive the client.
  */
-ResponseCode_t obj_create_client(
+ResponseCode_t obj_manager_get_client(
+    ObjectManagerHandle_t manager,
     ObjectBackendHandle_t backend_handle,
     const ObjectClientConfig_t* client_initial_config,
     ObjectClientHandle_t* out_client_handle
 );
 
-/**
- * Removes/destroys a client instance.
- * - client_handle - Handle to the client instance to remove.
- * return success, or an error code.
- */
-ResponseCode_t obj_remove_client(
-    ObjectClientHandle_t client_handle
-);
+/** Returns a borrowed client to its owning manager for reuse. */
+ResponseCode_t obj_release_client(ObjectClientHandle_t client_handle);
 
 /**
  * Submits an asynchronous read request for a single chunk of an object. The backend may internally divide the request into smaller chunks, according to the configured backend chunk size
@@ -204,19 +193,13 @@ ResponseCode_t obj_wait_for_completions(
 );
 
 /**
- * Attempts to cancel all currently active/pending asynchronous read requests
- * associated with all the client handle.
- * Cancellation is best-effort. Completion events should still be expected for requests that were already in flight or too late to cancel.
- * e.g. S3 backend cannot cancel an already requested reads
- * Return success if the request to cancel all operations was successfully initiated.
+ * Stops this manager and its clients, waking completion waiters and refusing new borrows.
+ * Cancellation is best effort; completions may still arrive for reads already in flight.
  */
-ResponseCode_t obj_cancel_all_reads();
+ResponseCode_t obj_manager_stop(ObjectManagerHandle_t manager);
 
-/**
- * Attempts to remove all clients.
- * Return success if the request to remove all clients was successfully initiated.
- */
-ResponseCode_t obj_remove_all_clients();
+/** Destroys an idle manager; BusyError leaves it intact while clients are borrowed or being created. */
+ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
 
 // --- File Listing ---
 
@@ -236,7 +219,7 @@ struct ObjectFileEntry_t
  * Synchronously lists all files under a given URI prefix.
  * Cloud pagination is handled internally; the full result is returned in one call.
  *
- * - client_handle   - handle obtained from obj_create_client
+ * - client_handle   - handle obtained from obj_manager_get_client
  * - prefix          - full URI prefix to list (e.g. "s3://bucket/models/")
  * - is_recursive    - 0 = immediate children only, non-zero = all descendants
  * - out_entries     - set to a single heap-allocated array of ObjectFileEntry_t (the

@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 import contextlib
@@ -193,6 +194,20 @@ class TestSetIsDistributed(unittest.TestCase):
 
     def test_disabled_stays_disabled(self):
         self.assertFalse(self.decide("cuda:nccl,cpu:gloo", "cuda:nccl,cpu:gloo", "cuda", enable_dist="0"))
+
+    def test_fallback_logs_specific_reason(self):
+        cases = [
+            ("cuda:nccl", "cuda:nccl", "cpu", "1", "has no backend for cpu device (cuda:nccl)"),
+            ("nccl", "cpu:nccl,cuda:nccl", "cpu", "1", "backend nccl is not supported for CPU device"),
+            ("gloo", "cpu:gloo,cuda:gloo", "cuda", "1", "backend gloo is not supported for cuda device"),
+            ("xccl", "cpu:xccl,cuda:xccl,xpu:xccl", "cuda", "1", "backend xccl is not supported for cuda device"),
+            ("gloo", "cpu:gloo,cuda:gloo", "cpu", "auto", "To allow this backend, set RUNAI_STREAMER_DIST to `1`"),
+        ]
+        for backend, config, device, enable_dist, expected in cases:
+            with self.subTest(config=config, device=device, enable_dist=enable_dist):
+                with self.assertLogs(distributed_streamer.logger, level="INFO") as logs:
+                    self.assertFalse(self.decide(backend, config, device, enable_dist=enable_dist))
+                self.assertTrue(any(expected in message for message in logs.output), logs.output)
 
 
 if __name__ == "__main__":

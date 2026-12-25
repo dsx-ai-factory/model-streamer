@@ -1,13 +1,18 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
 import os
+import logging
 import torch
+import torch.distributed as dist
 import struct
 import json
-from typing import List, Tuple, Optional, Any
+from typing import Dict, List, Tuple, Optional, Any
+from runai_model_streamer.distributed_streamer import distributed_streamer as _dist_mod
 from runai_model_streamer.distributed_streamer.distributed_streamer import (DistributedStreamer, FileChunks)
+from runai_model_streamer.file_streamer.file_streamer import host_or_device
 from runai_model_streamer.s3_utils.s3_utils import S3Credentials, is_s3_path, is_gs_path, is_azure_path
 
 SAFETENSORS_DATA_OFFSETS_KEY = "data_offsets"
@@ -86,10 +91,17 @@ def element_size_of(torch_dtype: torch.dtype) -> int:
     return _element_sizes[torch_dtype]
 
 
+logger = logging.getLogger(__name__)
+
+
+def _is_object_storage_path(path: str) -> bool:
+    return is_s3_path(path) or is_gs_path(path) or is_azure_path(path)
+
+
 def _get_actual_file_size(path: str) -> Optional[int]:
     """Physical size of path, local filesystem only. Object storage not checked - costs extra
     requests on the hot loading path either way; see issue #197 for the zero-cost fix."""
-    if is_s3_path(path) or is_gs_path(path) or is_azure_path(path):
+    if _is_object_storage_path(path):
         return None
     return os.path.getsize(path)
 
@@ -166,16 +178,29 @@ class SafetensorsMetadata:
             self.read_sizes.append(required_size)
 
     @staticmethod
-    def from_files(fs: DistributedStreamer, filenames: List[str], s3_credentials: Optional[S3Credentials], discover_ranks: bool = True, memory_limit: Optional[int] = None) -> List[SafetensorsMetadata]:
-        # a distributed load discovers in its first read, because that read fixes the queue depth of the CPP layer
+    def _read_raw_headers(
+        fs: DistributedStreamer,
+        filenames: List[str],
+        s3_credentials: Optional[S3Credentials],
+        discover_ranks: bool = True,
+        memory_limit: Optional[int] = None,
+    ) -> Dict[int, Tuple[int, bytes]]:
         # 1. Read the first 8 bytes (The Header Size)
         # ring_buffers=1: this sweep is one 8-byte range per file, and at the default depth the ring
         # gives each range its own buffer - so 17 shards become 17 submissions, each a full round-trip
         # through the C++ layer to read 8 bytes. There is nothing to overlap here either way.
-        fs.stream_files([FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))], s3_credentials, "cpu", False, discover_ranks=discover_ranks, ring_buffers=1, memory_limit=memory_limit)
-        
-        header_sizes = {}
-        
+        fs.stream_files(
+            file_stream_requests=[FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))],
+            credentials=s3_credentials,
+            device="cpu",
+            is_distributed=False,
+            discover_ranks=discover_ranks,
+            ring_buffers=1,
+            memory_limit=memory_limit,
+        )
+
+        header_sizes: Dict[int, int] = {}
+
         # Wrap the first loop to catch truncation during size read
         try:
             for file_index, ready_chunk_index, buffer in fs.get_chunks():
@@ -187,43 +212,197 @@ class SafetensorsMetadata:
                 )[0]
 
                 if size > MAX_HEADER_SIZE:
-                     raise ValueError(f"Corrupted File: Header size {size} in {filenames[file_index]} exceeds limit of {MAX_HEADER_SIZE} bytes.")
-                
+                    raise ValueError(
+                        f"Corrupted File: Header size {size} in {filenames[file_index]} "
+                        f"exceeds limit of {MAX_HEADER_SIZE} bytes."
+                    )
+
                 header_sizes[file_index] = size
         except Exception as e:
-            # Catch the generic libstreamer error and re-raise as ValueError for consistency
-            if isinstance(e, ValueError): raise e
+            if isinstance(e, ValueError):
+                raise e
             raise ValueError(f"Streamer failed to read header size (likely truncated file): {str(e)}")
 
         # 2. Read the JSON Header Body
-        metadatas = {}
-        fs.stream_files([FileChunks.contiguous(i, filenames[i], SAFETENSORS_HEADER_BUFFER_SIZE, [header_size]) for i, header_size in header_sizes.items()], s3_credentials, "cpu", False, discover_ranks=discover_ranks, ring_buffers=1, memory_limit=memory_limit)
-        
-        # Wrap the second loop to catch truncation during JSON read
+        raw_headers: Dict[int, Tuple[int, bytes]] = {}
+        fs.stream_files(
+            file_stream_requests=[
+                FileChunks.contiguous(i, filenames[i], SAFETENSORS_HEADER_BUFFER_SIZE, [header_size])
+                for i, header_size in header_sizes.items()
+            ],
+            credentials=s3_credentials,
+            device="cpu",
+            is_distributed=False,
+            discover_ranks=discover_ranks,
+            ring_buffers=1,
+            memory_limit=memory_limit,
+        )
+
         try:
             for file_index, ready_chunk_index, buffer in fs.get_chunks():
-                try:
-                    json_bytes = bytearray(buffer.numpy())
-                    json_str = json_bytes.decode('utf-8')
-                    metadatas[file_index] = json.loads(json_str)
-                except UnicodeDecodeError:
-                    raise ValueError(f"Corrupted File: Header in {filenames[file_index]} is not valid UTF-8.")
-                except json.JSONDecodeError as e:
-                    raise ValueError(f"Corrupted File: Header in {filenames[file_index]} is not valid JSON. Error: {e}")
+                raw_headers[file_index] = (header_sizes[file_index], bytes(buffer.numpy()))
         except Exception as e:
-            if isinstance(e, ValueError): raise e
+            if isinstance(e, ValueError):
+                raise e
             raise ValueError(f"Streamer failed to read header body (likely truncated file): {str(e)}")
 
-        results = []
-        for i in range(len(filenames)):
-            smeta = SafetensorsMetadata(metadatas[i], header_sizes[i] + SAFETENSORS_HEADER_BUFFER_SIZE)
-            # SafetensorsMetadata guarantees the first tensor starts at 0 and no gaps follow, so
-            # the last tensor's end is the full declared data size.
-            last_end = smeta.tensors_metadata[-1].offsets.end if smeta.tensors_metadata else 0
-            actual_bytes = _get_actual_file_size(filenames[i])
-            _validate_physical_length(filenames[i], smeta.offset + last_end, actual_bytes)
-            results.append(smeta)
-        return results
+        return raw_headers
+
+    @staticmethod
+    def _build_metadata_from_raw(path: str, header_size: int, raw_json: bytes) -> "SafetensorsMetadata":
+        try:
+            json_str = raw_json.decode("utf-8")
+            blob = json.loads(json_str)
+        except UnicodeDecodeError:
+            raise ValueError(f"Corrupted File: Header in {path} is not valid UTF-8.")
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Corrupted File: Header in {path} is not valid JSON. Error: {e}")
+
+        smeta = SafetensorsMetadata(blob, header_size + SAFETENSORS_HEADER_BUFFER_SIZE)
+        # SafetensorsMetadata guarantees the first tensor starts at 0 and no gaps follow, so
+        # the last tensor's end is the full declared data size.
+        last_end = smeta.tensors_metadata[-1].offsets.end if smeta.tensors_metadata else 0
+        actual_bytes = _get_actual_file_size(path)
+        _validate_physical_length(path, smeta.offset + last_end, actual_bytes)
+        return smeta
+
+    @staticmethod
+    def _sharded_raw_headers(
+        fs: DistributedStreamer,
+        filenames: List[str],
+        s3_credentials: Optional[S3Credentials],
+        memory_limit: Optional[int] = None,
+        *,
+        device: Optional[str] = "cpu",
+    ) -> Optional[Dict[int, Tuple[int, bytes]]]:
+        """Assign files round-robin and exchange raw headers on the Gloo discovery group.
+
+        All ranks must use the same ordered filenames because headers are exchanged
+        by index. SafetensorsStreamer.stream_files sorts the paths before this call.
+
+        Only object storage benefits from avoiding two requests per file per rank.
+        Local files are served from the page cache after the first read.
+
+        Returns None when the caller should read every header locally. The tensor
+        memory check runs later because it needs the sizes from these headers.
+        """
+        params = getattr(fs, "params", None)
+        mode = os.environ.get("RUNAI_STREAMER_DIST", "auto")
+        if not (
+            len(filenames) > 1
+            and all(_is_object_storage_path(p) for p in filenames)
+            and dist.is_initialized()
+            and dist.get_world_size() > 1
+            and hasattr(params, "discover_local_ranks")
+            and not _dist_mod._distribution_is_lost()
+            and _dist_mod._distribution_backend(device=host_or_device(device), mode=mode).backend is not None
+        ):
+            return None
+
+        # The C++ layer reads RUNAI_STREAMER_PROCESS_GROUP_SIZE on the first submission.
+        try:
+            params.broadcast_timeout = params.get_broadcast_timeout()
+            params.discover_local_ranks()
+        except Exception:
+            if not _dist_mod._distribution_is_lost():
+                raise
+            return None
+
+        group = _dist_mod._group_cache.get(("discovery",))
+        if group is None:
+            return None
+
+        world_size = dist.get_world_size(group=group)
+        # all_gather_object pads even empty ranks to the largest serialized payload.
+        if len(filenames) < world_size:
+            return None
+
+        my_rank = dist.get_rank(group=group)
+        mine = range(my_rank, len(filenames), world_size)
+
+        # A failed reader must still join the gather so peers receive its error.
+        local_error = None
+        try:
+            fetched = SafetensorsMetadata._read_raw_headers(
+                fs=fs,
+                filenames=[filenames[i] for i in mine],
+                s3_credentials=s3_credentials,
+                discover_ranks=False,
+                memory_limit=memory_limit,
+            )
+            payload: Dict[Any, Any] = {i: fetched[k] for k, i in enumerate(mine)}
+        except Exception as error:
+            local_error = error
+            payload = {"__error__": str(error)}
+
+        worker = fs.distributed_streamer
+        reusing_group = worker.distribution_group is not None and worker.group_job is dist.group.WORLD
+        gathered: List[Any] = [None] * world_size
+        try:
+            dist.all_gather_object(gathered, payload, group=group)
+            # Detect a rank that failed after sending its gather payload before entering device collectives.
+            dist.barrier(group=group)
+        except Exception:
+            _dist_mod._lose_distribution()
+            if reusing_group:
+                worker.release_group(poisoned=True)
+            logger.warning(
+                "[RunAI Streamer] Could not exchange safetensors headers between ranks - "
+                "reading every header on this rank", exc_info=True)
+            return None
+
+        # The failing rank still has the original exception, including its type and traceback.
+        if local_error is not None:
+            raise local_error
+
+        failures = [
+            (rank, part["__error__"])
+            for rank, part in enumerate(gathered)
+            if "__error__" in part
+        ]
+        if failures:
+            details = "; ".join(f"rank {rank}: {message}" for rank, message in failures)
+            raise ValueError(f"Safetensors header read failed on {details}")
+
+        merged: Dict[int, Tuple[int, bytes]] = {}
+        for part in gathered:
+            merged.update(part)
+        return merged
+
+    @staticmethod
+    def from_files(
+        fs: DistributedStreamer,
+        filenames: List[str],
+        s3_credentials: Optional[S3Credentials],
+        discover_ranks: bool = True,
+        memory_limit: Optional[int] = None,
+        *,
+        device: Optional[str] = "cpu",
+    ) -> List["SafetensorsMetadata"]:
+        raw_headers = (
+            SafetensorsMetadata._sharded_raw_headers(
+                fs=fs,
+                filenames=filenames,
+                s3_credentials=s3_credentials,
+                memory_limit=memory_limit,
+                device=device,
+            )
+            if discover_ranks else None
+        )
+        if raw_headers is None:
+            # a distributed load discovers in its first read, because that read fixes the queue depth of the CPP layer
+            raw_headers = SafetensorsMetadata._read_raw_headers(
+                fs=fs,
+                filenames=filenames,
+                s3_credentials=s3_credentials,
+                discover_ranks=discover_ranks,
+                memory_limit=memory_limit,
+            )
+
+        return [
+            SafetensorsMetadata._build_metadata_from_raw(filenames[i], *raw_headers[i])
+            for i in range(len(filenames))
+        ]
 
 class SafetensorMetadata:
     def __init__(self, name: str, safetensorMetadata: Any) -> None:
@@ -305,10 +484,22 @@ class Offsets:
 
 
 def prepare_request(
-    fs: DistributedStreamer, paths: List[str], s3_credentials: Optional[S3Credentials], discover_ranks: bool = True,
+    fs: DistributedStreamer,
+    paths: List[str],
+    s3_credentials: Optional[S3Credentials],
+    discover_ranks: bool = True,
     memory_limit: Optional[int] = None,
+    *,
+    device: Optional[str] = "cpu",
 ) -> List[Tuple[int, List[SafetensorMetadata], List[int]]]:
-    safetensors_metadatas = SafetensorsMetadata.from_files(fs, paths, s3_credentials, discover_ranks, memory_limit)
+    safetensors_metadatas = SafetensorsMetadata.from_files(
+        fs=fs,
+        filenames=paths,
+        s3_credentials=s3_credentials,
+        discover_ranks=discover_ranks,
+        memory_limit=memory_limit,
+        device=device,
+    )
     return [(
         safetensors_metadata.offset,
         safetensors_metadata.tensors_metadata,
