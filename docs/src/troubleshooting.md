@@ -43,7 +43,7 @@ package:
 The first is the host memory the streamer uses for the load: the number of buffers, the size of each, their total,
 and the bytes of tensors requested. The second is the time from the first read until the caller has taken the last
 tensor, and the throughput over that time. It includes what the caller does with each tensor before asking for the
-next, so a slow loop body lowers it; the `Submission` lines below give the read speed alone. With
+next, so a slow loop body lowers it. With
 `RUNAI_STREAMER_LOG_LEVEL=INFO` the native library adds, among others:
 
 ```text
@@ -53,7 +53,9 @@ Submission 3 completed: 1.05 MB in 1 ms, 1.05 GB/s
 
 The strategy line says which file system reader was chosen (see
 [RUNAI_STREAMER_FS_STRATEGY](env-vars.md#runai_streamer_fs_strategy)). Each `Submission N completed` line is one
-request: a load makes one for the safetensors header sizes, one for the headers, then one per filled buffer.
+request: a load makes one for the safetensors header sizes, one for the headers, then one per filled buffer. Its time
+runs from the submission until Python takes the request's last response, so a slow caller lowers it too: it measures
+submission to consumption, not the storage alone.
 
 ### How a native error reaches Python
 
@@ -166,7 +168,9 @@ These come from the Python package before or after the native read, not from the
 | `Corrupted File: '<path>' is truncated - header declares <n> total bytes but the file is only <m> bytes.` | The file is shorter than its header says: an interrupted download or copy. | Download the file again. |
 | `Corrupted File: Header in <path> is not valid UTF-8.` / `... is not valid JSON. ...` | The header is not a safetensors header. | Check that the file is safetensors. |
 | `Memory limit supplied: <n> cannot be smaller than: <m>` | `RUNAI_STREAMER_MEMORY_LIMIT` is below the largest read, here the largest tensor or header. | Raise it, or use `0` for one buffer the size of the largest tensor (see [CPU Memory Capping](usage.md#cpu-memory-capping)). |
+| `cannot start a new stream while <n> submission(s) and <m> response(s) are still live from the previous one - consume or close get_chunks() before calling stream_files again` | `stream_files` was called again before the tensors of the previous call were all taken. | Take every tensor of the previous call, or close its generator, before the next `stream_files`; or use a new streamer. |
 | `Cannot stream files from multiple source types in parallel` | One `stream_files` call mixed local paths with object storage, or two object storage types. | One call per storage type, and a separate `SafetensorsStreamer` for each object storage type: a streamer that has read from one object storage type fails on another (code 17 above). |
+| `tensor_names must be a collection of names, not a single str` | `tensor_names` was one name, such as `"weight"`, which would otherwise match names by substring. | Pass a set or list, such as `{"weight"}`. |
 | `tensor_names must not be empty - pass None to load every tensor` | `tensor_names` was an empty list or set. | Pass `None` to load every tensor, or the names you need. |
 | `tensor_names not found in checkpoint: [...]` | A requested name is in none of the files. | See [Loading a subset of tensors](usage.md#loading-a-subset-of-tensors-tensor_names). |
 | `tensor_names requested tensors that appear in more than one file: [...]` | A requested name is in two or more of the files. | Pass only the files that hold the copy you want. |
