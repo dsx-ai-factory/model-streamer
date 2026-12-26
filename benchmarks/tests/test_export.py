@@ -92,22 +92,29 @@ class ExportTest(unittest.TestCase):
         self.assertEqual([row["name"] for row in ordered], ["tie-a", "tie-b", "slow", "failed"])
         self.assertEqual([row["rank"] for row in ordered], [1, 2, 3, None])
 
-    def test_rows_preserve_all_benchmark_settings(self):
+    def test_rows_and_csv_preserve_settings_env_key_collides(self):
         out = {
             "model": {"path": "/models/example"},
             "settings": {"repeats": 3, "nproc": 2, "vllm_args": {"trust_remote_code": True},
-                         "env": {"QUEUE_DEPTH": "64"}},
+                         "env": {"QUEUE_DEPTH": "64", "repeats": "custom"}},
             "results": [{"test": "streamer_cpu", "ok": True, "gibps": 12.0, "runs": []}],
         }
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "qd64.json")
             with open(path, "w") as f:
                 json.dump(out, f)
-            rows = rank.rows_from_file(path)
+            (row,) = rank.rows_from_file(path)
+            csv_path = os.path.join(directory, "sweep.csv")
+            export.write_csv([row], csv_path)
+            with open(csv_path, newline="") as f:
+                exported = next(csv.DictReader(f))
 
-        self.assertEqual(rows[0]["settings"], {
-            "repeats": 3, "nproc": 2, "vllm_args": {"trust_remote_code": True}, "QUEUE_DEPTH": "64",
+        self.assertEqual(row["settings"], {
+            "repeats": 3, "nproc": 2, "vllm_args": {"trust_remote_code": True},
+            "QUEUE_DEPTH": "64", "env_repeats": "custom",
         })
+        self.assertEqual(exported["repeats"], "3")
+        self.assertEqual(exported["env_repeats"], "custom")
 
     def test_repeated_json_export_skips_summary_and_profiles(self):
         with tempfile.TemporaryDirectory() as directory:

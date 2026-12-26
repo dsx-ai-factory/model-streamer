@@ -41,7 +41,11 @@ def _rows(path, out, test):
     settings = dict(out.get("settings", {}))
     env = settings.pop("env", {})
     if isinstance(env, dict):
-        settings.update(env)
+        for key, value in env.items():
+            name = f"env_{key}" if key in settings else key
+            while name in settings:
+                name = "_" + name
+            settings[name] = value
     for result in out["results"]:
         if isinstance(result, dict) and result.get("test") == test:
             rows.append({
