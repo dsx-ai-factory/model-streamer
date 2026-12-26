@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -18,8 +19,11 @@
 #include "common/s3_credentials/s3_credentials.h"
 #include "common/s3_wrapper/s3_wrapper.h"
 #include "common/storage_uri/storage_uri.h"
+#include "device/device.h"
+#include "device/owned/owned.h"
 #include "streamer/impl/batch/batch.h"
 #include "streamer/impl/config/config/config.h"
+#include "streamer/impl/device_io/device_writer/device_writer.h"
 #include "streamer/impl/write/write_pools/write_backend_pools.h"
 #include "streamer/impl/write/write_workload/write_workload.h"
 #include "utils/threadpool/threadpool.h"
@@ -34,6 +38,9 @@ namespace runai::llm::streamer::impl
 // out of the caller's memory, and waits inside source when the caller has handed over nothing more.
 //
 // The worker holds one client for its whole life, because the plugin runs one upload at a time on a client.
+//
+// A range on a device is copied by the plugin's thread from the device straight into the plugin's
+// buffer, on a stream that belongs to this worker.
 class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
 {
  public:
@@ -42,11 +49,13 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
 
     // backend_provider returns the streamer's backend context; null builds the client with a context of its own.
     // signal is notified by the pool after it queues a workload for this worker.
+    // device_writer opens the device of a range whose source is not host memory; null refuses such ranges.
     ObjectStorageWriteWorker(CredentialsProvider credentials_provider,
                              BackendProvider backend_provider,
                              std::shared_ptr<common::Responder> responder,
                              std::shared_ptr<const Config> config,
-                             std::shared_ptr<WriteSignal> signal);
+                             std::shared_ptr<WriteSignal> signal,
+                             std::shared_ptr<DeviceWriter> device_writer = nullptr);
 
     // Waits for the end of an upload that is still running, after making its source fail.
     ~ObjectStorageWriteWorker() override;
@@ -62,11 +71,19 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
  private:
     enum class Closing { None, Commit, Discard };
 
+    // A device that ranges are copied from, with the stream of this worker on it.
+    struct DeviceSource
+    {
+        std::shared_ptr<device::Device> device;
+        device::OwnedStream stream;
+    };
+
     // Bytes of one range not yet copied out of the caller's memory.
     struct Segment
     {
         const char * src;
         size_t size;
+        const DeviceSource * device;   // null for host memory
     };
 
     // The write in progress.
@@ -104,6 +121,12 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
     void write(WriteWorkload & workload);
     void close(const WriteWorkload & workload);
 
+    // The device of a batch, opened with a stream on first use. Null for host memory.
+    common::ResponseCode device_source(common::Device device, const DeviceSource * & out);
+
+    // Copies count bytes of a range to dst, from the host or from a device. Called without the lock.
+    static common::ResponseCode copy(char * dst, const char * src, size_t count, const DeviceSource * device);
+
     // Asks the plugin to upload, once. A failure fails the upload.
     void start();
 
@@ -127,6 +150,10 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
     std::shared_ptr<common::Responder> _responder;
     std::shared_ptr<const Config> _config;
     std::shared_ptr<WriteSignal> _signal;
+    std::shared_ptr<DeviceWriter> _device_writer;
+
+    // Filled by the pool's thread; an entry never moves, so the plugin's thread may use one it was given.
+    std::map<common::Device, DeviceSource> _device_sources;
 
     std::unique_ptr<common::s3::S3ClientWrapper> _client;
 

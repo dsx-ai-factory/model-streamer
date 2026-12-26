@@ -10,6 +10,9 @@ includes the copy out of memory and the store's own completion of each object.
 
     python3 benchmarks/write_bench.py s3://bucket/prefix --size-gib 32 --objects 4
 
+With --device cuda the bytes are in GPU memory (this needs torch) and are copied from the GPU straight
+into the upload.
+
 The write calls are C only, so this uses ctypes on libstreamer.so: the one of the installed
 runai_model_streamer package, or the one in --lib-dir.
 """
@@ -81,9 +84,29 @@ class HostSource:
         return ctypes.string_at(self.address + offset, count)
 
 
+class CudaSource:
+    """Memory of one GPU holding the bytes of one object."""
+
+    def __init__(self, size, ordinal):
+        import torch
+        self.size = size
+        self.tensor = torch.randint(0, 256, (size,), dtype=torch.uint8, device=f"cuda:{ordinal}")
+        self.address = self.tensor.data_ptr()
+        self.device = Device(1, ordinal)
+
+    def read(self, offset, count):
+        return self.tensor[offset:offset + count].cpu().numpy().tobytes()
+
+
 def make_source(args, index):
+    """--device is cpu, cuda (one object per GPU in turn) or cuda:N (every object on GPU N)."""
     if args.device == "cpu":
         return HostSource(args.size)
+    if args.device == "cuda":
+        import torch
+        return CudaSource(args.size, index % torch.cuda.device_count())
+    if args.device.startswith("cuda:"):
+        return CudaSource(args.size, int(args.device.split(":")[1]))
     raise SystemExit(f"unsupported --device {args.device}")
 
 
@@ -156,7 +179,8 @@ def main():
     parser.add_argument("--objects", type=int, default=1, help="objects written at once (default 1)")
     parser.add_argument("--range-mib", type=int, default=64, help="size of the ranges handed over (default 64)")
     parser.add_argument("--repeat", type=int, default=3, help="measured runs (default 3)")
-    parser.add_argument("--device", default="cpu", help="where the source memory is (default cpu)")
+    parser.add_argument("--device", default="cpu",
+                        help="where the source memory is: cpu, cuda (the objects spread over the GPUs) or cuda:N (default cpu)")
     parser.add_argument("--unknown-size", action="store_true", help="open the objects without their size")
     parser.add_argument("--verify", action="store_true", help="read the objects of the last run back and compare")
     parser.add_argument("--lib-dir", help="directory of libstreamer.so and libstreamers3.so")

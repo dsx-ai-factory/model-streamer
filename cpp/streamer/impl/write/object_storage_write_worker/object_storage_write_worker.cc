@@ -29,12 +29,14 @@ ObjectStorageWriteWorker::ObjectStorageWriteWorker(CredentialsProvider credentia
                                                    BackendProvider backend_provider,
                                                    std::shared_ptr<common::Responder> responder,
                                                    std::shared_ptr<const Config> config,
-                                                   std::shared_ptr<WriteSignal> signal) :
+                                                   std::shared_ptr<WriteSignal> signal,
+                                                   std::shared_ptr<DeviceWriter> device_writer) :
     _credentials_provider(std::move(credentials_provider)),
     _backend_provider(std::move(backend_provider)),
     _responder(std::move(responder)),
     _config(std::move(config)),
-    _signal(std::move(signal))
+    _signal(std::move(signal)),
+    _device_writer(std::move(device_writer))
 {}
 
 ObjectStorageWriteWorker::~ObjectStorageWriteWorker()
@@ -108,6 +110,16 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
             next += task.info.bytesize;
         }
 
+        const DeviceSource * device = nullptr;
+        if (error == common::ResponseCode::Success)
+        {
+            error = device_source(batch.device, device);
+            if (error != common::ResponseCode::Success)
+            {
+                fail(error);
+            }
+        }
+
         if (error == common::ResponseCode::Success)
         {
             start();
@@ -126,12 +138,76 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
             const auto guard = std::unique_lock<std::mutex>(_mutex);
             for (const auto & task : batch.tasks)
             {
-                upload.segments.push_back(Segment{ task.destination(), task.info.bytesize });
+                upload.segments.push_back(Segment{ task.destination(), task.info.bytesize, device });
             }
         }
         _changed.notify_all();
         upload.batches.push_back(std::move(batch));
     }
+}
+
+common::ResponseCode ObjectStorageWriteWorker::device_source(common::Device device, const DeviceSource * & out)
+{
+    out = nullptr;
+    if (device.is_host())
+    {
+        return common::ResponseCode::Success;
+    }
+
+    const auto found = _device_sources.find(device);
+    if (found != _device_sources.end())
+    {
+        out = &found->second;
+        return common::ResponseCode::Success;
+    }
+
+    if (_device_writer == nullptr)
+    {
+        return common::ResponseCode::UnsupportedDeviceType;
+    }
+
+    DeviceWriter::Channel channel = nullptr;
+    if (const auto ret = _device_writer->open(device, channel); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    DeviceSource source;
+    source.device = _device_writer->device(channel);
+    if (const auto ret = source.device->bind_thread(); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+    device::StreamHandle stream = nullptr;
+    if (const auto ret = source.device->stream_create(stream); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+    source.stream = device::OwnedStream(stream, device::StreamDeleter{ source.device });
+
+    out = &_device_sources.emplace(device, std::move(source)).first->second;
+    return common::ResponseCode::Success;
+}
+
+common::ResponseCode ObjectStorageWriteWorker::copy(char * dst, const char * src, size_t count, const DeviceSource * device)
+{
+    if (device == nullptr)
+    {
+        std::memcpy(dst, src, count);
+        return common::ResponseCode::Success;
+    }
+
+    // The plugin's thread is not one of ours, so the context is bound on every copy.
+    auto ret = device->device->bind_thread();
+    if (ret == common::ResponseCode::Success)
+    {
+        ret = device->device->memcpy_d2h_async(dst, src, count, device->stream.get());
+    }
+    if (ret == common::ResponseCode::Success)
+    {
+        ret = device->device->stream_synchronize(device->stream.get());
+    }
+    return ret;
 }
 
 void ObjectStorageWriteWorker::close(const WriteWorkload & workload)
@@ -266,15 +342,27 @@ size_t ObjectStorageWriteWorker::source(char * destination, size_t length)
             }
 
             const char * const src = segment.src;
+            const DeviceSource * const device = segment.device;
             char * const dst = held ? &upload.tail : destination + produced;
 
             // Not under the lock: the pool's thread must be able to queue ranges during a long copy.
             upload.copying = true;
             guard.unlock();
-            std::memcpy(dst, src, count);
+            const auto copied = copy(dst, src, count, device);
             guard.lock();
             upload.copying = false;
             _changed.notify_all();
+
+            if (copied != common::ResponseCode::Success)
+            {
+                LOG(ERROR) << "Failed to copy a range of " << upload.path << " from its device: " << copied;
+                if (upload.error == common::ResponseCode::Success)
+                {
+                    upload.error = copied;
+                }
+                upload.abort = true;
+                _signal->notify();
+            }
 
             // The ranges were dropped while this thread was copying.
             if (upload.abort)

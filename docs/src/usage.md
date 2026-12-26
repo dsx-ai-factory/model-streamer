@@ -615,7 +615,7 @@ Use this option to control the size of the buffer by setting the value to a spec
 
 ## Writing objects to S3 from memory
 
-The native library can write an object to S3 from host memory. The calls are part of the C API
+The native library can write an object to S3 from host memory or from GPU memory. The calls are part of the C API
 (`streamer/streamer.h`); there is no Python API for writing yet. Writing is off unless
 `RUNAI_STREAMER_WRITE_ENABLED=1` is set when the streamer is created.
 
@@ -656,6 +656,10 @@ for (int i = 0; i < 3; ++i)
     int ret = runai_file_streamer_response(streamer, &id, &file_index, &index, &done, 0);
 }
 ```
+
+The last argument of `runai_file_streamer_write_request` says where the sources are: host memory, or one
+CUDA device (`RUNAI_FILE_STREAMER_DEVICE_CUDA` and its ordinal), in which case the sources are device
+pointers and the bytes are copied from the device straight into the upload. One call names one device.
 
 Several objects can be open at once, up to `RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY` (default 8), and one
 `runai_file_streamer_write_request` can carry ranges for several of them. The identity needs

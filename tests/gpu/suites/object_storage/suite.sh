@@ -5,7 +5,7 @@
 # service of the environment. Sourced by tests/gpu/harness/suites.sh (see there for what a suite.sh may define). It is an
 # example of a suite that is not about the content of a model: tests/gpu/suites/object_storage/README.md.
 
-suite_description="the streamer reads from object storage (a SeaweedFS service): stream, list and pull, end to end"
+suite_description="the streamer reads from and writes to object storage (a SeaweedFS service): stream, list, pull and write, end to end"
 # Its service, seaweedfs, is in compose.yaml under the profile object_storage (the name of the suite): run.sh starts it.
 
 # The streamer reads object storage through a plugin of its own, a second package (runai-model-streamer-s3) that is built
@@ -42,9 +42,11 @@ suite_run() {
     # pinned memory through it. Run again forced off, so the legacy response-stream fallback is also proven on
     # real GPU hardware, not only by the CPU-only tests/s3 suite.
     RUNAI_STREAMER_S3_ZERO_COPY=0 run_unittest legacy_copy 15 tests/gpu/suites/object_storage/test_object_storage.py
+    run_unittest write 15 tests/gpu/suites/object_storage/test_object_storage_write.py
 }
 
 suite_expect() {
     echo "results-basic-rank0.json"
     echo "results-legacy_copy-rank0.json"
+    echo "results-write-rank0.json"
 }
