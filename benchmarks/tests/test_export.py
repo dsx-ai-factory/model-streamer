@@ -57,7 +57,8 @@ class ExportTest(unittest.TestCase):
 
     def test_csv_setting_names_that_collide_use_unique_headers(self):
         rows = [
-            {"rank": 1, "settings": {"rank": "alpha", "ok": "custom", "gibps": "2"},
+            {"rank": 1, "settings": {"rank": "alpha", "rank_setting": "beta",
+                                      "ok": "custom", "gibps": "2"},
              "gibps": 11.83, "ok": True},
         ]
         with tempfile.TemporaryDirectory() as directory:
@@ -68,12 +69,14 @@ class ExportTest(unittest.TestCase):
                 fields = reader.fieldnames
                 point = next(reader)
 
+        self.assertIn("env_rank", fields)
         self.assertIn("rank_setting", fields)
-        self.assertIn("ok_setting", fields)
-        self.assertIn("gibps_setting", fields)
-        self.assertEqual(point["rank_setting"], "alpha")
-        self.assertEqual(point["ok_setting"], "custom")
-        self.assertEqual(point["gibps_setting"], "2")
+        self.assertIn("env_ok", fields)
+        self.assertIn("env_gibps", fields)
+        self.assertEqual(point["env_rank"], "alpha")
+        self.assertEqual(point["rank_setting"], "beta")
+        self.assertEqual(point["env_ok"], "custom")
+        self.assertEqual(point["env_gibps"], "2")
         self.assertEqual(point["rank"], "1")
         self.assertEqual(point["ok"], "True")
         self.assertEqual(point["gibps"], "11.83")
