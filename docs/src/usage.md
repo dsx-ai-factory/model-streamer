@@ -518,6 +518,8 @@ For the object storage SDK trace logs pass the environment variable `RUNAI_STREA
 
 For the streamer internal logs pass the environment variables `RUNAI_STREAMER_LOG_TO_STDERR=1 RUNAI_STREAMER_LOG_LEVEL=DEBUG`
 
+For what a message means and the usual causes of `File access error`, see [Troubleshooting](troubleshooting.md).
+
 ### Reading byte ranges with FileStreamer
 
 Use `FileStreamer` when you know the byte ranges you need. Give each `FileChunks` request a unique file ID within the call. Each offset pairs with the size at the same index, both in bytes.
