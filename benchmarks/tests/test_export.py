@@ -55,6 +55,16 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(points[1]["gibps"], "")
         self.assertEqual(points[1]["error"], 'timed out, "again"')
 
+    def test_csv_encoding(self):
+        rows = [{"rank": 1, "settings": {"MODEL_NAME": "模型"}, "ok": True}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "sweep.csv")
+            export.write_csv(rows, path)
+            with open(path, newline="", encoding="utf-8") as f:
+                point = next(csv.DictReader(f))
+
+        self.assertEqual(point["MODEL_NAME"], "模型")
+
     def test_csv_setting_names_that_collide_use_unique_headers(self):
         rows = [
             {"rank": 1, "settings": {"rank": "alpha", "rank_setting": "beta",

@@ -46,7 +46,7 @@ def write_csv(rows, path):
     reserved = {"rank", *CSV_FIELDS}
     setting_columns = _csv_setting_columns(setting_keys, reserved)
     fields = ["rank", *[setting_columns[key] for key in setting_keys], *CSV_FIELDS]
-    with open(path, "w", newline="") as f:
+    with open(path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         for row in rows:
