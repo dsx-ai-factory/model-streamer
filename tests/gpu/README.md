@@ -37,7 +37,7 @@ tests/gpu/
 | Suite | What it tests | Needs | CI |
 |---|---|---|---|
 | [`streaming`](suites/streaming/README.md) | the streamer loads synthetic models and a small real model to the GPUs, under every filesystem strategy, memory limit and option, and every tensor is compared with its manifest | 2 GPUs (1 runs what needs one) | nightly |
-| [`object_storage`](suites/object_storage/README.md) | features of the streamer on object storage (stream, list, pull, errors) against a SeaweedFS service | the `seaweedfs` service, the S3 plugin of the streamer | manual runs (`suites=object_storage`) |
+| [`object_storage`](suites/object_storage/README.md) | features of the streamer on object storage (stream, list, pull, write, errors) against a SeaweedFS service | the `seaweedfs` service, the S3 plugin of the streamer | manual runs (`suites=object_storage`) |
 
 ## Where it runs
 
