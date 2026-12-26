@@ -17,9 +17,19 @@ by copying this.
 | `test_streaming_an_object_that_is_not_there_is_an_error` | a missing object raises, it is not an empty model and not a hang |
 | `test_a_file_that_is_not_safetensors_is_an_error` | an object that is not a safetensors file raises |
 
+Writing, in `test_object_storage_write.py`. The source of every write is a tensor on the GPU, and there is no Python API
+for writing, so the test makes the three C calls with `ctypes`:
+
+| Test | Feature |
+|---|---|
+| `test_an_object_written_from_gpu_memory_is_in_the_bucket_after_the_commit` | an object of several parts, written from GPU memory, is in the bucket byte for byte, and not before its commit |
+| `test_an_object_of_unknown_size_is_written_from_gpu_memory` | the same for an object that is opened without its size |
+| `test_a_discarded_object_is_not_in_the_bucket` | a discard publishes nothing |
+| `test_a_safetensors_file_written_from_gpu_memory_streams_back_to_the_gpu` | what the streamer wrote from the GPU, the streamer reads to the GPU |
+
 Each test works under a prefix of its own in the bucket (`ObjectStore.new_prefix`) and removes it afterwards, so tests do
-not see each other's objects. The tests are an ordinary `unittest` module of one process: no `torchrun`, no ranks.
-`suite.sh` runs it with `run_unittest`, which writes the results of every test in the format of every suite.
+not see each other's objects. The tests are ordinary `unittest` modules of one process: no `torchrun`, no ranks.
+`suite.sh` runs them with `run_unittest`, which writes the results of every test in the format of every suite.
 `wait_for_service.py` is what `suite_prepare` runs to wait until the service answers.
 
 ## What it needs, and how it gets it
@@ -35,8 +45,8 @@ not see each other's objects. The tests are an ordinary `unittest` module of one
   without one, `GPU_S3_SPEC` (`--s3-spec`) or else the newest on PyPI, with a warning that it may not be the version
   of the streamer under test.
 - **boto3**, the client that puts the objects: installed by `suite_prepare` (it is not a dependency of the streamer).
-- **A GPU**: the tests stream to `cuda:0`, and fail when there is none, like every GPU test. `GPU_DEVICE=cpu` makes them stream
-  to the CPU, for running the test module by hand (see below) on a machine without a GPU: the environment itself
+- **A GPU**: the tests stream to `cuda:0` and write from it, and fail when there is none, like every GPU test. `GPU_DEVICE=cpu`
+  makes them use host memory, for running the test module by hand (see below) on a machine without a GPU: the environment itself
   (`run.sh`, `tests_entrypoint.sh`) refuses to run without one.
 
 ## Running it

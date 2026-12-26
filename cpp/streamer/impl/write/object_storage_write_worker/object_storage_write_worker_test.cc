@@ -175,6 +175,39 @@ TEST_F(WriteWorkerDeviceTest, HostAndDeviceRangesMakeOneObject)
     EXPECT_GE(gpu->host_copies, 1u);
 }
 
+TEST_F(WriteWorkerDeviceTest, RangesFromSeveralDevicesMakeOneObject)
+{
+    const auto data = utils::random::buffer(8000);
+    total_size = data.size();
+    const std::vector<std::shared_ptr<device::MockDevice>> gpus = { device(0), device(1), device(2) };
+    std::vector<unsigned> streams_before;
+    for (const auto & gpu : gpus)
+    {
+        streams_before.push_back(gpu->streams_created);
+    }
+
+    write(1, data, {{0, 2000}}, common::Device::cuda(0));
+    write(2, data, {{2000, 2000}}, common::Device::cuda(1));
+    write(3, data, {{4000, 2000}}, common::Device::cuda(0));
+    write(4, data, {{6000, 2000}}, common::Device::cuda(2));
+    for (SubmissionId id = 1; id <= 4; ++id)
+    {
+        EXPECT_EQ(answers(id, 1).at(0), Code::Success) << "submission " << id;
+    }
+
+    close(5, true);
+    EXPECT_EQ(answers(5, 1).at(0), Code::Success);
+    EXPECT_EQ(stored(), data);
+
+    EXPECT_GE(gpus[0]->host_copies, 2u);
+    EXPECT_GE(gpus[1]->host_copies, 1u);
+    EXPECT_GE(gpus[2]->host_copies, 1u);
+    for (unsigned i = 0; i < gpus.size(); ++i)
+    {
+        EXPECT_EQ(gpus[i]->streams_created, streams_before[i] + 1) << "one stream for device " << i << ", kept for its later ranges";
+    }
+}
+
 TEST_F(WriteWorkerDeviceTest, FailedDeviceCopyFailsTheUpload)
 {
     mock.dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(1000);
