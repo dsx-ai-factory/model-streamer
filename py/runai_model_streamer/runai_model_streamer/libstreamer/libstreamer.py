@@ -321,8 +321,7 @@ def runai_fs_readers_per_mount(streamer, paths: List[str]) -> int:
     if error_code != 0:
         raise RunaiStreamerError(
             f"Could not read the readers per mount from libstreamer due to: "
-            f"{runai_failure_reason(error_code)}")
-            f"{runai_response_str(error_code)}",
+            f"{runai_failure_reason(error_code)}",
             error_code)
 
     # Success while writing nothing is a broken promise: the library answers at least one on every
