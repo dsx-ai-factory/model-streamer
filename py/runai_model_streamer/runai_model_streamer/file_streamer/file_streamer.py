@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Hari
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Any, Callable, Dict, List, Iterator, Optional, Tuple, Union
@@ -57,10 +58,10 @@ def reads_object_storage(path: str) -> bool:
 
 logger = logging.getLogger(__name__)
 
-# Resolved on FIRST USE, not at import. get_s3_credentials_module() already looks the module up
-# lazily, but calling it here undid that: it imports runai_model_streamer_s3, which imports boto3,
-# and building boto3's resource model costs ~160 ms of the ~170 ms this package takes to import -
-# paid by every process, including a local load that never touches S3.
+# Resolved on FIRST USE, not at import. get_s3_credentials_module() looks the module up lazily, and
+# calling it at import would undo that: it imports runai_model_streamer_s3, which imports boto3, and
+# building boto3's resource model is most of what importing this package would cost - paid by every
+# process, including a local load that never touches S3.
 #
 # _UNRESOLVED rather than None, because None is the answer when the module is not installed and must
 # not send us looking again on every path.
@@ -125,8 +126,8 @@ def host_or_device(device: Optional[Union[str, torch.device]]) -> str:
     caller and never copied. Only the host needs settling - a device destination copies either way,
     so its spelling is passed on as the caller wrote it rather than rewritten.
 
-    Raises RunaiStreamerInvalidInputException for a device torch does not know. It used to travel as
-    far as the first .to(), which is after a whole submission has been read."""
+    Raises RunaiStreamerInvalidInputException for a device torch does not know, here rather than at
+    the first .to(), which comes only after a whole submission has been read."""
     if device is None:
         return "cpu"
     try:
@@ -208,7 +209,7 @@ class FileStreamer:
         # buffer's concurrent submissions), so it is not a property of any single request. __exit__ only does
         # the C++ handle cleanup.
         #
-        # End AND clear the handle: list_files() now reuses self.streamer when set, so a call after the
+        # End AND clear the handle: list_files() reuses self.streamer when set, so a call after the
         # context must not pass the freed C++ pointer to runai_list_files (a dangling handle -> crash/UAF).
         # Clearing makes post-context listing start a fresh temporary streamer (the owns_streamer path).
         if self.streamer:
@@ -641,12 +642,11 @@ class FileStreamer:
         parallelism: one submission already spans every worker (Assigner::assign divides its bytes across
         _num_workers).
 
-        Removing that barrier is not the whole story, though, and the comment used to claim it was.
-        Depth also helps when there is NO barrier to remove - a model small enough that the ring spans it
-        and never recycles. Measured on Llama-3-8B over S3, 4 buffers beat 1 by 2.06% (n=11/10,
-        permutation p=0.0043). The mechanism is not established; candidates are per-worker work
-        granularity and interleaving at workload boundaries. Keep the depth, do not trust an argument
-        that says it cannot matter here.
+        Removing that barrier is not the whole story, though. Depth also helps when there is NO barrier
+        to remove - a model small enough that the ring spans it and never recycles: on S3, more than one
+        buffer measured faster than one. The mechanism is not established; candidates are per-worker
+        work granularity and interleaving at workload boundaries. Keep the depth, do not trust an
+        argument that says it cannot matter here.
 
         The three range arrays are flat and grouped by file, in the order of paths - which is the order
         the request's files are in, and the order range_dsts was built in, so they pass through as is.

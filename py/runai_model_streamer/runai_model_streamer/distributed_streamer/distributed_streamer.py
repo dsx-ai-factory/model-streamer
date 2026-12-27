@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Ishan
 # SPDX-FileCopyrightText: Copyright (c) 2026 Polisetty V R K Jyothendra Varma
 # SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -355,13 +356,14 @@ def agreed_slot_shape(min_free_bytes: Optional[int],
     ranks would answer differently. And the size is what a RECEIVER allocates too, so it has to hold
     the largest range any sender will broadcast - which only the whole list knows.
 
-    THE SAME LIST. Not in the same order, any more: the size comes from the largest range and the
-    total, and neither moves when the list is shuffled. It used to be packed in list order to score
-    a candidate depth, which made ORDER part of the contract between ranks.
+    THE SAME LIST, not necessarily in the same order, for the size: it comes from the largest range
+    and the total, and neither moves when the list is shuffled. The order still matters elsewhere:
+    the partition cuts spans in list order, so every rank must pass the list in the same order.
 
     NO CALLER-NAMED DEPTH anywhere on this path. A rank that chose its own would wait on
-    collectives its peers never post, and the device ring no longer takes one from anybody: its
-    depth is the two slots that let reading and sending overlap.
+    collectives its peers never post, and the device ring takes one from no caller: its
+    depth is RUNAI_STREAMER_DEVICE_RING_SLOTS, which device_ring_sizing lowers when the memory cannot
+    pay for it. The one or two buffers this rank receives into are separate, beside the ring.
 
     EVERY INPUT IS READ PER RANK, and four of them still move the answer: the ring's minimum total
     and slot count, which say what the data asks for, and the device memory limit and its fraction,
@@ -1222,9 +1224,8 @@ class _distributedStreamer:
 
         # Partition tensors between processes in the distribution group.
         #
-        # Only THIS rank's share is built where the policy allows it. Every rank used to build all of
-        # them and discard the rest, which on a 150k-tensor model is most of the work: 184 ms against
-        # 113 ms for one share, and 702 ms for the `chunks` policy that does it the old way.
+        # Only THIS rank's share is built where the policy allows it. Building every share and
+        # discarding the rest is most of the work on a large model; the `chunks` policy still does that.
         #
         # The two things the discarded shares were needed for come back as plain numbers:
         # sizes_by_rank for the log, and total_chunks for the broadcast countdown.
@@ -1433,9 +1434,9 @@ class _distributedStreamer:
 
         -1 (unlimited) and 0 (largest range) are modes rather than quantities, and pass through unchanged.
 
-        This replaces the previous forced -1. Unlimited sized the host buffer to the whole of this rank's
-        share, which is the model-sized allocation the ring buffer exists to remove; the ring makes a
-        bounded limit cheap, so there is no longer a reason to opt out of one by default.
+        Not unlimited by default: unlimited sizes the host buffer to the whole of this rank's share,
+        which is the model-sized allocation the ring buffer exists to remove, and the ring makes a
+        bounded limit cheap.
 
         A memory_limit passed to stream_files is already this rank's share: it replaces the variable and
         is not divided."""
