@@ -586,6 +586,20 @@ String
 
 Value of `AWS_ENDPOINT_URL`, or the default S3 url endpoint
 
+### RUNAI_STREAMER_OVERRIDE_ENDPOINT_URL
+
+Whether an endpoint taken from [AWS_ENDPOINT_URL_S3](#aws_endpoint_url_s3) or [AWS_ENDPOINT_URL](#aws_endpoint_url) is passed to the S3 client as its endpoint override.
+
+Set it to `0` to leave the variable's endpoint out of the client configuration, so the endpoint is resolved by the AWS SDK's own configuration. An endpoint passed explicitly in the S3 credentials is used either way.
+
+#### Values accepted
+
+Integer `0` or `1`
+
+#### Default value
+
+`1`
+
 ### AWS_CA_BUNDLE
 
 Specifies the path to a certificate bundle to use for HTTPS certificate validation.
@@ -711,6 +725,66 @@ Non-negative integer, in seconds
 
 `0` (application-level retries disabled)
 
+### RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS
+
+How long, in milliseconds, a transfer may stay below [RUNAI_STREAMER_S3_LOW_SPEED_LIMIT](#runai_streamer_s3_low_speed_limit) before the client aborts it and retries.
+
+For S3 it sets the AWS CRT client's request timeout. For GCS it sets the download stall timeout, rounded down to whole seconds.
+
+This is a per-request stall limit inside the client. [RUNAI_STREAMER_S3_TIMEOUT](#runai_streamer_s3_timeout) is separate: it is the per-chunk window, in seconds, for the streamer's own retries after the client has given up on a request.
+
+#### Values accepted
+
+Non-negative integer, in milliseconds. `0` keeps the client's default.
+
+#### Default value
+
+`1000` for S3, `600000` for GCS
+
+### RUNAI_STREAMER_S3_LOW_SPEED_LIMIT
+
+The minimum transfer speed, in bytes per second. A transfer that stays below it for [RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS](#runai_streamer_s3_request_timeout_ms) is aborted and retried.
+
+For S3 it sets the AWS CRT client's low speed limit. For GCS it sets the download stall minimum rate.
+
+#### Values accepted
+
+Non-negative integer, in bytes per second. `0` keeps the client's default.
+
+#### Default value
+
+Unset - the client's default (1 byte per second for the AWS SDK)
+
+### RUNAI_STREAMER_S3_MAX_INFLIGHT_MIB
+
+Caps how many bytes of S3 reads may be in flight at once, in MiB.
+
+When unset, the window is derived from the throughput target ([RUNAI_STREAMER_S3_TARGET_GBPS](#runai_streamer_s3_target_gbps)) as a bandwidth-delay product over about 100 ms, and is never smaller than two read chunks.
+
+The streamer turns the window into a whole number of chunks of [RUNAI_STREAMER_CHUNK_BYTESIZE](#runai_streamer_chunk_bytesize), rounding down, and always allows at least one. A value smaller than one chunk therefore still allows one full chunk in flight.
+
+#### Values accepted
+
+Positive integer, in MiB
+
+#### Default value
+
+Unset - derived from the throughput target
+
+### RUNAI_STREAMER_S3_CLIENT_PART_SIZE
+
+Sets the part size, in bytes, that the AWS CRT client splits a ranged read into; the parts are fetched in parallel.
+
+Intended for benchmarking only. Raising it towards the read size removes that parallelism and makes reads much slower, so leave it unset for normal use.
+
+#### Values accepted
+
+Positive integer, in bytes
+
+#### Default value
+
+Unset - the AWS SDK default
+
 ### RUNAI_STREAMER_S3_ZERO_COPY
 
 Since version 0.19.0
@@ -739,6 +813,20 @@ If not defined (default) Application Default Credentials are used.
 #### Values accepted
 
 String
+
+### RUNAI_STREAMER_GCS_USE_ANONYMOUS_CREDENTIALS
+
+Reads GCS objects without credentials, for public buckets.
+
+Takes precedence over [RUNAI_STREAMER_GCS_CREDENTIAL_FILE](#runai_streamer_gcs_credential_file) and Application Default Credentials. Read by both the Python GCS package and the native GCS client, with the same values.
+
+#### Values accepted
+
+`true` or `1`, case-insensitive. Any other value, or unset, means credentials are used.
+
+#### Default value
+
+Unset - credentials are used
 
 ### AZURE_STORAGE_ACCOUNT_NAME
 
@@ -877,3 +965,63 @@ String `0` or `1`
 #### Default value
 
 `0`
+
+### RUNAI_STREAMER_LOG_LEVEL
+
+The minimum level the streamer logs.
+
+The native library reads it once in each thread, the first time that thread logs. A change to the variable after the library has started can therefore apply to some threads and not others; set it before the process starts. The Python package reads it once, on import, for its own logger.
+
+#### Values accepted
+
+`SPAM`, `DEBUG`, `INFO`, `WARNING` or `ERROR`
+
+`SPAM` is a native-only level. The Python package passes the value to Python's `logging`, which does not know `SPAM`, so importing `runai_model_streamer` with `RUNAI_STREAMER_LOG_LEVEL=SPAM` fails with a `ValueError`.
+
+#### Default value
+
+`WARNING` for the native library, `INFO` for the Python logger
+
+### RUNAI_STREAMER_LOG_TO_STDERR
+
+Prints the native library's log to stderr.
+
+The Python package also attaches a stderr handler to its own logger when this is set, so the Python logs appear even when the host application configures only its own loggers.
+
+#### Values accepted
+
+`1` enables it. Any other value, or unset, leaves it off.
+
+#### Default value
+
+Unset - off
+
+### RUNAI_STREAMER_LOG_FILE
+
+Appends the native library's log to this file, line-buffered.
+
+If the file cannot be opened, the log is not written there and no error is raised.
+
+#### Values accepted
+
+Path to a file
+
+#### Default value
+
+Unset - no log file
+
+### How the logging variables combine
+
+The native library writes nothing unless at least one destination is set: `RUNAI_STREAMER_LOG_TO_STDERR=1`, `RUNAI_STREAMER_LOG_FILE`, or both. With both, each record goes to both, in color on stderr only. `RUNAI_STREAMER_LOG_LEVEL` filters what reaches either destination.
+
+For example, to see the storage backend's error behind a `File access error`:
+
+```bash
+RUNAI_STREAMER_LOG_TO_STDERR=1 RUNAI_STREAMER_LOG_LEVEL=DEBUG python3 load.py
+```
+
+To keep the same log in a file instead:
+
+```bash
+RUNAI_STREAMER_LOG_FILE=/tmp/streamer.log RUNAI_STREAMER_LOG_LEVEL=DEBUG python3 load.py
+```
