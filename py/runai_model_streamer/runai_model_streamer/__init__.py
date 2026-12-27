@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
@@ -10,6 +11,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer
 from runai_model_streamer.file_streamer.requests_iterator import FileChunks
 from runai_model_streamer.distributed_streamer.distributed_streamer import DistributedStreamer
+from runai_model_streamer.s3_utils.s3_utils import S3Credentials
 from runai_model_streamer.log_level.log_level import (
     RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME as _LOG_LEVEL_ENV_VAR_NAME,
     get_log_level as _get_log_level,
@@ -27,6 +29,7 @@ __all__ = [
     "FileChunks",
     "list_safetensors",
     "pull_files",
+    "S3Credentials",
 ]
 
 _logger = logging.getLogger(__name__)
