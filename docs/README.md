@@ -66,8 +66,10 @@ flowchart TD
    with the tensor's dtype and shape. If the address does not suit the dtype, `get_tensors` first clones the range's
    bytes, and `create_torch_tensor` makes the view of the copy. Under the
    default `owned=True` a host buffer that has been handed out is replaced by a new one rather than reused, so the
-   tensors stay valid; with `owned=False` they are views into buffers that step 4 refills. That applies to a CPU
-   destination only: to a GPU every tensor is a copy, so `owned` makes no difference there. See
+   tensors stay valid; with `owned=False` they are views into buffers that step 4 refills. Outside distributed
+   mode that applies to a CPU destination only: to a GPU every tensor is a copy, so `owned` makes no difference
+   there. In distributed mode, `owned=False` yields GPU tensors that are views into a buffer the next broadcast
+   overwrites, so keep the default `owned=True` or clone each tensor before asking for the next. See
    [Tensor ownership](src/usage.md#tensor-ownership-owned).
 
 **Distributed mode** (`is_distributed=True`, when `DistributedStreamer.set_is_distributed` does not fall back to the steps above; see [`RUNAI_STREAMER_DIST`](src/env-vars.md#runai_streamer_dist)): `_distributedStreamer.stream_files`
