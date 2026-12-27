@@ -361,8 +361,9 @@ def agreed_slot_shape(min_free_bytes: Optional[int],
     the partition cuts spans in list order, so every rank must pass the list in the same order.
 
     NO CALLER-NAMED DEPTH anywhere on this path. A rank that chose its own would wait on
-    collectives its peers never post, and the device ring takes one from nobody: its
-    depth is the two slots that let reading and sending overlap.
+    collectives its peers never post, and the device ring takes one from no caller: its
+    depth is RUNAI_STREAMER_DEVICE_RING_SLOTS, which device_ring_sizing lowers when the memory cannot
+    pay for it. The one or two buffers this rank receives into are separate, beside the ring.
 
     EVERY INPUT IS READ PER RANK, and four of them still move the answer: the ring's minimum total
     and slot count, which say what the data asks for, and the device memory limit and its fraction,

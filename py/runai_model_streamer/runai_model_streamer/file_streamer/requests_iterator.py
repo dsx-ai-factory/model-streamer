@@ -1077,15 +1077,14 @@ def device_ring_sizing(free_bytes: Optional[int],
     there on purpose: a shape agreed between peers is not ours to grow.
 
     THE DATA DECIDES THE SIZE AND THE MEMORY FOLLOWS. device_slot_size answers from the ranges, the
-    depth is the two slots that let reading and sending overlap, and the two together are what the
-    ring asks for. The fraction of free memory and the limit only ever LOWER that. Running the other
+    depth is RUNAI_STREAMER_DEVICE_RING_SLOTS, and the two together are what the ring asks for. The fraction of free memory and the limit only ever LOWER that. Running the other
     way - a configured budget, with the slot size budget // depth - would let a number nobody chose
     for this model decide the layout.
 
     NO CALLER-NAMED DEPTH. The host ring takes one, because a caller there may know something the
     setting cannot - the header sweeps ask for 1, since each is one small range per file. A DEVICE
-    ring has no such case: its depth is the two slots that overlap, and a depth from outside could
-    only ask for memory the data does not need.
+    ring has no such case: its depth is RUNAI_STREAMER_DEVICE_RING_SLOTS, which the sizing below
+    lowers when the allowance cannot pay for that many slots.
 
     extra_slots is what the CALLER will allocate beside the ring, in buffers of the same size: the
     distributed path receives its peers' slots into one or two of them. Counted here rather than
