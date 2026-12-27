@@ -356,9 +356,9 @@ def agreed_slot_shape(min_free_bytes: Optional[int],
     ranks would answer differently. And the size is what a RECEIVER allocates too, so it has to hold
     the largest range any sender will broadcast - which only the whole list knows.
 
-    THE SAME LIST, not necessarily in the same order: the size comes from the largest range and the
-    total, and neither moves when the list is shuffled, so ORDER is not part of the contract between
-    ranks.
+    THE SAME LIST, not necessarily in the same order, for the size: it comes from the largest range
+    and the total, and neither moves when the list is shuffled. The order still matters elsewhere:
+    the partition cuts spans in list order, so every rank must pass the list in the same order.
 
     NO CALLER-NAMED DEPTH anywhere on this path. A rank that chose its own would wait on
     collectives its peers never post, and the device ring takes one from nobody: its

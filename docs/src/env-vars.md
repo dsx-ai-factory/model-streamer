@@ -976,7 +976,7 @@ The native library reads it once in each thread, the first time that thread logs
 
 `SPAM`, `DEBUG`, `INFO`, `WARNING` or `ERROR`
 
-`SPAM` is a native-only level. The Python package passes the value to Python's `logging`, which does not know `SPAM`, so importing `runai_model_streamer` with `RUNAI_STREAMER_LOG_LEVEL=SPAM` fails with a `ValueError`.
+`SPAM` is the native library's most detailed level. The Python package uses it as `DEBUG`.
 
 #### Default value
 
