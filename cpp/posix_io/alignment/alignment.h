@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -96,7 +97,7 @@ size_t usable_direct_block(unsigned long configured);
 // RUNAI_STREAMER_DIRECT_BLOCK as a number, or DirectBlockSize when it is absent or is not a number.
 //
 // Separate from usable_direct_block(), which judges a value that already parsed. Reading THROWS on a
-// non-numeric value - std::stoul on "abc" or "", a fatal ASSERT on "4096x" - and that exception used
+// non-numeric value - "abc", "" or "4096x" - and that exception used
 // to escape the mount probe and end as a ZeroDivisionError in Python. Exposed so the fallback can be
 // tested; direct_block_size() and direct_block_override() both cache, so neither can be.
 unsigned long configured_direct_block();

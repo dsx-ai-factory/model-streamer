@@ -1,5 +1,11 @@
 ## Environment Variables
 
+For variables read while building the streamer configuration, a value that does not parse, such as
+`RUNAI_STREAMER_CONCURRENCY=abc` or `RUNAI_STREAMER_FS_REGISTER_BUFFERS=true`, makes
+`runai_file_streamer_start` return `RUNAI_FILE_STREAMER_RESPONSE_INVALID_PARAMETER_ERROR`, and the
+streamer log gets an error naming the variable and its value. To see it on stderr, set
+`RUNAI_STREAMER_LOG_TO_STDERR=1` before the process starts; each thread reads it once, on its first log.
+
 ### RUNAI_STREAMER_CONCURRENCY
 
 Controls the level of concurrency reading tensors into the CPU buffer.

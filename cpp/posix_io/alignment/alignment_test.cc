@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -236,8 +237,8 @@ TEST(DirectBlock, Unusable_Values_Are_REJECTED)
 
 // A value that is not a NUMBER is rejected too, and by the same route.
 //
-// getenv<unsigned long> raises on "abc" and on an empty string, and its ASSERT is fatal on trailing
-// garbage like "4096x". Those throws are deliberately NOT caught: an earlier version swallowed them
+// getenv<unsigned long> raises on "abc", on an empty string and on trailing garbage like "4096x".
+// Those throws are deliberately NOT caught: an earlier version swallowed them
 // and returned the default, which meant a mistyped variable was served silently - and, when the throw
 // escaped instead, left the block at 0 and ended as a ZeroDivisionError in Python, nowhere near its
 // cause.

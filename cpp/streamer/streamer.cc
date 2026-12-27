@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -22,6 +23,7 @@
 #include "streamer/impl/config/config/config.h"
 #include "streamer/impl/streamer/streamer.h"
 #include "posix_io/alignment/alignment.h"
+#include "utils/logging/logging.h"
 
 namespace runai::llm::streamer
 {
@@ -196,8 +198,14 @@ int runai_file_streamer_start(void ** streamer)
     {
         config = std::make_unique<impl::Config>();
     }
+    catch (const std::exception & e)
+    {
+        LOG(ERROR) << "Invalid streamer configuration: " << e.what();
+        return static_cast<int>(common::ResponseCode::InvalidParameterError);
+    }
     catch(...)
     {
+        LOG(ERROR) << "Invalid streamer configuration";
         return static_cast<int>(common::ResponseCode::InvalidParameterError);
     }
 
