@@ -4,12 +4,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Optional, List, Tuple
+from typing import Final, Optional, List, Tuple
 from runai_model_streamer_azure.credentials.credentials import AzureCredentials, get_credentials
 
 import fnmatch
 import os
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import posixpath
 from pathlib import Path
 
@@ -21,7 +21,7 @@ from azure.storage.blob import BlobServiceClient, BlobProperties
 _USER_AGENT = "azpartner-runai"
 
 # Most blob downloads pull_files keeps in flight at once.
-_MAX_CONCURRENT_DOWNLOADS = 8
+_MAX_CONCURRENT_DOWNLOADS: Final[int] = 8
 
 
 def _create_client(credentials: Optional[AzureCredentials] = None) -> BlobServiceClient:
@@ -130,15 +130,11 @@ def pull_files(
     if len(files) == 0:
         return
 
-    # Every destination is checked before any download starts, so a key that escapes dst fails the
-    # call without writing anything.
-    destinations = [_safe_destination_path(dst, base_dir, file) for file in files]
-    for destination_file in destinations:
-        os.makedirs(Path(destination_file).parent, exist_ok=True)
-
-    # Keys such as "a//b" and "a/b" map to the same file. The last-listed key wins, and only it is
-    # downloaded, so two workers never write one file.
-    downloads = [(file, destination_file) for destination_file, file in dict(zip(destinations, files)).items()]
+    # Every destination is checked before any folder is created or any download starts, so a key
+    # that escapes dst fails the call without writing anything. Keys such as "a//b" and "a/b" map
+    # to the same file: the last-listed key wins, and only it is downloaded, so two workers never
+    # write one file.
+    downloads = {_safe_destination_path(dst, base_dir, file): file for file in files}
 
     container_client = client.get_container_client(container_name)
 
@@ -148,13 +144,17 @@ def pull_files(
             blob_client.download_blob().readinto(download_file)
 
     with ThreadPoolExecutor(max_workers=min(_MAX_CONCURRENT_DOWNLOADS, len(downloads))) as pool:
-        futures = [pool.submit(download, file, destination_file) for file, destination_file in downloads]
-        done, pending = wait(futures, return_when=FIRST_EXCEPTION)
-        for future in pending:
-            future.cancel()
-        for future in futures:
-            if future in done and future.exception() is not None:
-                raise future.exception()
+        futures = []
+        # Cancel in finally, so a failed download and an interrupt (Ctrl-C) both stop the queued downloads.
+        try:
+            for destination_file, file in downloads.items():
+                os.makedirs(Path(destination_file).parent, exist_ok=True)
+                futures.append(pool.submit(download, file, destination_file))
+            for future in as_completed(futures):
+                future.result()
+        finally:
+            for future in futures:
+                future.cancel()
 
 
 def list_files(

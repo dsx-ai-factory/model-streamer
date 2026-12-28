@@ -254,9 +254,12 @@ class FakeBlobClient:
             container.in_flight += 1
             container.max_in_flight = max(container.max_in_flight, container.in_flight)
         try:
-            time.sleep(container.delay)
             if self.name in container.failing:
                 raise RuntimeError(f"download failed: {self.name}")
+            time.sleep(container.delay)
+            if container.hold is not None:
+                # Bounded, so a missing cancel shows up as extra downloads instead of a hang.
+                container.hold.wait(timeout=0.5)
             return stream.write(self.name.encode())
         finally:
             with container.lock:
@@ -264,8 +267,9 @@ class FakeBlobClient:
 
 
 class FakeContainerClient:
-    def __init__(self, delay=0.02, failing=()):
+    def __init__(self, delay=0.02, failing=(), hold=None):
         self.lock = threading.Lock()
+        self.hold = hold
         self.in_flight = 0
         self.max_in_flight = 0
         self.delay = delay
@@ -345,6 +349,29 @@ class TestPullFilesConcurrent(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "3.bin"):
             self.pull(keys, container)
+
+    def test_a_failing_download_cancels_the_queued_ones(self):
+        keys = [f"{self.BASE}{i:02d}.bin" for i in range(4 * files._MAX_CONCURRENT_DOWNLOADS)]
+        container = FakeContainerClient(delay=0, failing={keys[0]}, hold=threading.Event())
+
+        with self.assertRaisesRegex(RuntimeError, keys[0]):
+            self.pull(keys, container)
+
+        # The failed worker may take one more file before the cancel; the others are held until then.
+        self.assertLessEqual(len(container.requested), files._MAX_CONCURRENT_DOWNLOADS + 1)
+
+    def test_an_interrupt_cancels_the_queued_downloads(self):
+        keys = [f"{self.BASE}{i:02d}.bin" for i in range(4 * files._MAX_CONCURRENT_DOWNLOADS)]
+        container = FakeContainerClient(delay=0, hold=threading.Event())
+
+        def interrupted(futures):
+            raise KeyboardInterrupt
+
+        with patch.object(files, "as_completed", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                self.pull(keys, container)
+
+        self.assertLessEqual(len(container.requested), files._MAX_CONCURRENT_DOWNLOADS)
 
     def test_traversal_key_is_rejected_before_any_download(self):
         keys = [f"{self.BASE}a.safetensors", self.BASE + ("../" * 12) + "tmp/pwned"]
