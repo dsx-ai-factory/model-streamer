@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2026 Microsoft Corporation
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
@@ -211,7 +212,8 @@ class StreamerPatcher:
                           device: Optional[str] = "cpu", is_distributed: bool = False,
                           tensor_names: Optional[Collection[str]] = None,
                           owned: bool = True,
-                          memory_limit: Optional[int] = None) -> None:
+                          memory_limit: Optional[int] = None,
+                          exclude_tensor_names: Optional[Collection[str]] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_file is called with path: {path}")
             rewritten_path = self.patcher.convert_remote_path_to_local_path(path)
             return self.original_streamer.stream_file(
@@ -222,13 +224,15 @@ class StreamerPatcher:
                 tensor_names=tensor_names,
                 owned=owned,
                 memory_limit=memory_limit,
+                exclude_tensor_names=exclude_tensor_names,
             )
 
         def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,
                            device: Optional[str] = "cpu", is_distributed: bool = False,
                            tensor_names: Optional[Collection[str]] = None,
                            owned: bool = True,
-                           memory_limit: Optional[int] = None) -> None:
+                           memory_limit: Optional[int] = None,
+                           exclude_tensor_names: Optional[Collection[str]] = None) -> None:
             logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
@@ -239,6 +243,7 @@ class StreamerPatcher:
                 tensor_names=tensor_names,
                 owned=owned,
                 memory_limit=memory_limit,
+                exclude_tensor_names=exclude_tensor_names,
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:
