@@ -69,7 +69,9 @@ flowchart TD
    tensors stay valid; with `owned=False` they are views into buffers that step 4 refills. Outside distributed
    mode that applies to a CPU destination only: to a GPU every tensor is a copy, so `owned` makes no difference
    there. In distributed mode, `owned=False` yields GPU tensors that are views into a buffer the next broadcast
-   overwrites, so keep the default `owned=True` or clone each tensor before asking for the next. See
+   overwrites, so keep the default `owned=True` or clone each tensor before asking for the next, on the stream
+   the iteration runs on: the event that lets the buffer be refilled is recorded on that stream only, so a clone
+   on another stream needs that stream synchronized first. See
    [Tensor ownership](src/usage.md#tensor-ownership-owned).
 
 **Distributed mode** (`is_distributed=True`, when `DistributedStreamer.set_is_distributed` does not fall back to the steps above; see [`RUNAI_STREAMER_DIST`](src/env-vars.md#runai_streamer_dist)): `_distributedStreamer.stream_files`
