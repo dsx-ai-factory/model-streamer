@@ -62,7 +62,6 @@ class WriteSessions
     mutable std::mutex _mutex;
     WriteHandle _next_handle = 1;
     std::map<WriteHandle, WriteSession> _sessions;
-    std::map<SubmissionId, WriteHandle> _closing;
 };
 
 }; // namespace runai::llm::streamer::impl

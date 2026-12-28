@@ -5,6 +5,7 @@
 
 #include "streamer/impl/write/write_sessions/write_sessions.h"
 
+#include <algorithm>
 #include <set>
 
 #include "common/exception/exception.h"
@@ -102,7 +103,6 @@ common::ResponseCode WriteSessions::close(WriteHandle handle, bool commit, Submi
     }
 
     session.close_id = close_id;
-    _closing[close_id] = handle;
     return common::ResponseCode::Success;
 }
 
@@ -110,15 +110,21 @@ std::optional<WriteHandle> WriteSessions::on_response(const common::Response & r
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-    const auto found = _closing.find(response.submission_id);
-    if (found == _closing.end())
+    // 0 is the close_id of a session that is not closing, and is never the id of a submission.
+    if (response.submission_id == 0)
     {
         return std::nullopt;
     }
 
-    const auto handle = found->second;
-    _closing.erase(found);
-    _sessions.erase(handle);
+    const auto found = std::find_if(_sessions.begin(), _sessions.end(),
+        [&](const auto & entry) { return entry.second.close_id == response.submission_id; });
+    if (found == _sessions.end())
+    {
+        return std::nullopt;
+    }
+
+    const auto handle = found->first;
+    _sessions.erase(found);
     return handle;
 }
 
