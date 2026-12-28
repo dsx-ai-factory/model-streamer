@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
 # SPDX-License-Identifier: Apache-2.0
 
 import unittest
@@ -133,6 +134,32 @@ class TestTensorNamesDistributedFiltering(unittest.TestCase):
                     our[name] = tensor.clone().detach()
 
         self.assertEqual(set(our.keys()), set(names))
+
+    def test_exclude_tensor_names_same_set_different_order_and_collection_type_succeeds(self):
+        excluded = self.NAMES
+        my_excluded = excluded if self.rank == 0 else set(reversed(excluded))
+
+        with unittest.mock.patch.dict(os.environ, self.ENV_VARS):
+            with SafetensorsStreamer() as run_sf:
+                run_sf.stream_file(
+                    self._file_path(), None, "cpu", True, exclude_tensor_names=my_excluded
+                )
+                our = {}
+                for name, tensor in run_sf.get_tensors():
+                    our[name] = tensor.clone().detach()
+
+        their = {}
+        with safe_open(self._file_path(), framework="pt", device="cpu") as f:
+            for name in f.keys():
+                if name not in excluded:
+                    their[name] = f.get_tensor(name)
+
+        self.assertEqual(set(our.keys()), set(their.keys()))
+        for name, our_tensor in our.items():
+            self.assertTrue(our_tensor.is_contiguous())
+            self.assertEqual(our_tensor.dtype, their[name].dtype)
+            self.assertEqual(our_tensor.shape, their[name].shape)
+            self.assertTrue(torch.all(our_tensor.eq(their[name])))
 
 
 if __name__ == "__main__":
