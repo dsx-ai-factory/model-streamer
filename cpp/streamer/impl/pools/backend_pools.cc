@@ -154,6 +154,11 @@ void BackendPools::push_async(dev_t device, size_t block, unsigned depth, bool r
         }
     }
 
+    // RLIMIT_NOFILE is per process, but each reader budgets its optional descriptors alone: tell
+    // it how many readers share the budget. Engines serving other mounts are not counted, so the
+    // optional descriptors are bounded per engine rather than per process.
+    workload.readers = std::max(1u, pool->threads());
+
     pool->push(std::move(workload));
 }
 
