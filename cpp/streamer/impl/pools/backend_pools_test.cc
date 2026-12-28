@@ -112,6 +112,36 @@ TEST(BackendPools, WorkersPerMountBuildsThatManyWorkersForOneMount)
     EXPECT_EQ(built.load(), 3u) << "one mount must get the configured number of workers";
 }
 
+// Each reader budgets its optional descriptors alone against one per-process limit, so a workload
+// must carry how many readers its engine runs (AsyncIoWorker::extra_fd_budget divides by it).
+TEST(BackendPools, AWorkloadCarriesItsEnginesReaderCount)
+{
+    utils::temp::Env workers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 3UL);
+
+    struct RecordingWorker : utils::Worker<Workload>
+    {
+        explicit RecordingWorker(std::atomic<unsigned> & seen) : seen(seen) {}
+        void execute(Workload && w, std::atomic<bool> &) override { seen = w.readers; }
+        void drain(std::atomic<bool> &) override {}
+        bool idle() const override { return true; }
+        std::atomic<unsigned> & seen;
+    };
+
+    std::atomic<unsigned> seen{0};
+    auto recording = [&](dev_t, size_t, unsigned, bool, bool) -> std::unique_ptr<utils::Worker<Workload>>
+    { return std::make_unique<RecordingWorker>(seen); };
+
+    BackendPools pools(run, recording, noop_factory, 2, 3);
+    pools.push_async(makedev(8, 1), 0 /* block */, 512, true /* register buffers */, true /* async direct */, Workload{});
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (seen.load() == 0 && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_EQ(seen.load(), 3u) << "three readers share the descriptor budget";
+}
+
 // THE DEPTH IS A BUDGET FOR THE MOUNT, SHARED BETWEEN ITS READERS. Handing each the full number
 // would multiply the node's in-flight requests by the reader count, which is the one thing the
 // node-wide promise rules out.
