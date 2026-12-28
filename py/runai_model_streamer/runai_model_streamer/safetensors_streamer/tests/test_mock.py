@@ -110,7 +110,7 @@ class TestSafetensorsStreamerMock(unittest.TestCase):
 
         with safe_open(self.local_file_path, framework="pt", device="cpu") as f:
             all_names = set(f.keys())
-        excluded = next(iter(all_names))
+        excluded = min(all_names)
 
         for stream in (
             lambda run_sf: run_sf.stream_file(fake_s3_path, None, "cpu", exclude_tensor_names={excluded}),

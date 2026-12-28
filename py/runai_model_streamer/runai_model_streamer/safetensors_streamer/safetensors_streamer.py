@@ -252,6 +252,59 @@ class SafetensorsStreamer:
                 f"could not use"
             )
 
+    @staticmethod
+    def _validate_tensor_filters(
+        tensor_names: Optional[Collection[str]],
+        exclude_tensor_names: Optional[Collection[str]],
+    ) -> None:
+        if tensor_names is not None and exclude_tensor_names is not None:
+            raise ValueError("Cannot specify both 'tensor_names' and 'exclude_tensor_names'")
+        # str satisfies Collection[str] structurally, so `in` would silently become substring matching.
+        if tensor_names is not None and (isinstance(tensor_names, str) or len(tensor_names) == 0):
+            raise ValueError(
+                "'tensor_names' must be a non-empty collection of names, not a str "
+                "(pass None to load every tensor)"
+            )
+        if exclude_tensor_names is not None and (
+            isinstance(exclude_tensor_names, str) or len(exclude_tensor_names) == 0
+        ):
+            raise ValueError(
+                "'exclude_tensor_names' must be a non-empty collection of names, not a str "
+                "(pass None to exclude nothing)"
+            )
+
+    @staticmethod
+    def _select_tensors(
+        tensors_metadata: List[safetensors_pytorch.SafetensorMetadata],
+        tensor_names: Optional[Collection[str]],
+        exclude_tensor_names: Optional[Collection[str]],
+    ) -> List[safetensors_pytorch.SafetensorMetadata]:
+        if tensor_names is not None:
+            return [tm for tm in tensors_metadata if tm.name in tensor_names]
+        return [tm for tm in tensors_metadata if tm.name not in (exclude_tensor_names or ())]
+
+    @staticmethod
+    def _validate_matched_filter_names(
+        param_name: str,
+        requested: Collection[str],
+        matched_names: List[str],
+    ) -> None:
+        # A name only counts as unknown if it matched in NONE of the files, so dedupe across all
+        # of them first.
+        matched_set = set(matched_names)
+
+        missing = set(requested) - matched_set
+        if missing:
+            raise ValueError(f"{param_name} not found in checkpoint: {sorted(missing)}")
+
+        # Only pay for finding which names collided when the gate actually trips.
+        if len(matched_set) != len(matched_names):
+            counts = Counter(matched_names)
+            duplicates = sorted(name for name, count in counts.items() if count > 1)
+            raise ValueError(
+                f"{param_name} matched tensors that appear in more than one file: {duplicates}"
+            )
+
     def stream_file(
             self,
             path: str,
@@ -300,8 +353,8 @@ class SafetensorsStreamer:
         the iteration advances. Retaining one then reads whatever was written next, silently.
 
         exclude_tensor_names skips the named tensors during this stream (mutually exclusive with
-        tensor_names). Unknown names in exclude_tensor_names are ignored, and an empty collection
-        loads every tensor.
+        tensor_names). An empty collection, an unknown name, or an excluded name appearing in more
+        than one file raises ValueError.
 
         Alignment is not under this flag, and nor is a device destination without distributed
         streaming - see docs/src/usage.md.
@@ -310,17 +363,7 @@ class SafetensorsStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
         """
-        if tensor_names is not None and exclude_tensor_names is not None:
-            raise ValueError("Cannot specify both tensor_names and exclude_tensor_names")
-        # None = no filter (today's behavior). str satisfies Collection[str] structurally, so
-        # reject it - otherwise `in` below silently becomes substring matching.
-        if isinstance(tensor_names, str):
-            raise ValueError("tensor_names must be a collection of names, not a single str")
-        if isinstance(exclude_tensor_names, str):
-            raise ValueError("exclude_tensor_names must be a collection of names, not a single str")
-        # Empty = certainly a caller bug, reject it up front.
-        if tensor_names is not None and len(tensor_names) == 0:
-            raise ValueError("tensor_names must not be empty - pass None to load every tensor")
+        self._validate_tensor_filters(tensor_names, exclude_tensor_names)
 
         # Normalize once for O(1) membership below.
         if tensor_names is not None:
@@ -363,15 +406,22 @@ class SafetensorsStreamer:
                 f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
             )
 
-        # Every kept name, WITH duplicates - only tensor_names carries the expectation of one
-        # tensor per requested name, so this is never tracked for the unfiltered load.
-        all_kept_names: List[str] = [] if tensor_names is not None else None
+        active_filter_name: Optional[str] = None
+        active_filter: Optional[frozenset] = None
+        if tensor_names is not None:
+            active_filter_name, active_filter = "tensor_names", tensor_names
+        elif exclude_tensor_names is not None:
+            active_filter_name, active_filter = "exclude_tensor_names", exclude_tensor_names
+
+        # Every matched filter name, WITH duplicates - tracked whenever either filter is active so
+        # unknown names and cross-file duplicates are caught across all shards.
+        matched_filter_names: Optional[List[str]] = [] if active_filter is not None else None
 
         for i in range(len(paths)):
             (file_offset, tensors_metadata, tensor_sizes) = safetensors_metadatas[i]
             path = paths[i]
 
-            if tensor_names is None and exclude_tensor_names is None:
+            if active_filter is None:
                 self.files_to_tensors_metadata[i] = tensors_metadata
                 self.total_size += sum(tensor_sizes)
                 file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
@@ -379,15 +429,14 @@ class SafetensorsStreamer:
 
             # Filtered tensors may have gaps between them, so compute each one's absolute file
             # offset directly instead of the cumulative walk FileChunks.contiguous() does.
+            kept_metadata = self._select_tensors(
+                tensors_metadata, tensor_names, exclude_tensor_names
+            )
             if tensor_names is not None:
-                kept_metadata = [tm for tm in tensors_metadata if tm.name in tensor_names]
-                all_kept_names.extend(tm.name for tm in kept_metadata)
-            elif exclude_tensor_names is not None:
-                kept_metadata = [tm for tm in tensors_metadata if tm.name not in exclude_tensor_names]
+                matched_filter_names.extend(tm.name for tm in kept_metadata)
             else:
-                raise RuntimeError(
-                    "Internal error: entered tensor filtering path with neither tensor_names "
-                    "nor exclude_tensor_names set"
+                matched_filter_names.extend(
+                    tm.name for tm in tensors_metadata if tm.name in exclude_tensor_names
                 )
             kept_offsets = [file_offset + tm.offsets.start for tm in kept_metadata]
             kept_sizes = [tm.get_bytesize() for tm in kept_metadata]
@@ -396,22 +445,10 @@ class SafetensorsStreamer:
             self.total_size += sum(kept_sizes)
             file_stream_requests.append(FileChunks(i, path, kept_offsets, kept_sizes))
 
-        if tensor_names is not None:
-            # A name only counts as "unknown" if it matched in NONE of the files, not just the
-            # one being processed at the time - so dedupe across all of them first.
-            kept_set = set(all_kept_names)
-
-            missing = tensor_names - kept_set
-            if missing:
-                raise ValueError(f"tensor_names not found in checkpoint: {sorted(missing)}")
-
-            # Only pay for finding WHICH names collided when the gate actually trips.
-            if len(kept_set) != len(all_kept_names):
-                counts = Counter(all_kept_names)
-                duplicates = sorted(name for name, count in counts.items() if count > 1)
-                raise ValueError(
-                    f"tensor_names requested tensors that appear in more than one file: {duplicates}"
-                )
+        if active_filter is not None:
+            self._validate_matched_filter_names(
+                active_filter_name, active_filter, matched_filter_names
+            )
 
         self.file_streamer.stream_files(
             file_stream_requests,

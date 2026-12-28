@@ -80,7 +80,9 @@ with SafetensorsStreamer() as streamer:
         tensor.to('cuda:0')
 ```
 
-`exclude_tensor_names` accepts any container type (set, list, tuple) and is mutually exclusive with `tensor_names`. `None` or an empty container loads every tensor. Unlike `tensor_names`, unknown names in `exclude_tensor_names` are ignored rather than raising an error, and duplicate names across files are handled the same as an unfiltered load. Whole-file header and truncation validation still runs on every file regardless of which tensors are excluded.
+`exclude_tensor_names` is treated as a set - the order does not matter, any container type (set, list, tuple) is accepted, and it is mutually exclusive with `tensor_names`. `None` (the default) loads every tensor. An empty container raises an error (pass `None` to exclude nothing).
+
+Like `tensor_names`, an excluded name that does not exist in the checkpoint raises an error (so a typo cannot silently load a tensor you meant to skip), and an excluded name that appears in more than one file also raises an error. Non-excluded tensors duplicated across files are unaffected, and whole-file header and truncation validation still runs on every file regardless of which tensors are excluded.
 
 Excluded tensors are never read from storage and do not count toward the largest-tensor sizing floor for host or distributed device buffers.
 

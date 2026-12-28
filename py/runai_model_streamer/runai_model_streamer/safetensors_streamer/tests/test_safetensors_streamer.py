@@ -708,25 +708,24 @@ class TestSafetensorsStreamer(unittest.TestCase):
     # EXCLUDE_TENSOR_NAMES FILTER TESTS
     # -------------------------------------------------------------------------
 
-    def test_exclude_tensor_names_none_and_empty_load_every_tensor(self):
+    def test_exclude_tensor_names_none_loads_every_tensor(self):
         header_dict = {
             "A": {"dtype": "U8", "shape": [10], "data_offsets": [0, 10]},
             "B": {"dtype": "U8", "shape": [10], "data_offsets": [10, 20]},
         }
         json_str = json.dumps(header_dict)
         path = self.create_corrupted_safetensors(
-            "exclude_empty.st", len(json_str), json_str, (b"\x01" * 10) + (b"\x02" * 10)
+            "exclude_none.st", len(json_str), json_str, (b"\x01" * 10) + (b"\x02" * 10)
         )
 
-        for exclude in (None, set(), []):
-            with SafetensorsStreamer() as streamer:
-                streamer.stream_file(path, None, "cpu", exclude_tensor_names=exclude)
-                tensors = {name: tensor.clone() for name, tensor in streamer.get_tensors()}
-            self.assertEqual(set(tensors.keys()), {"A", "B"})
-            self.assertTrue(torch.all(tensors["A"].eq(1)))
-            self.assertTrue(torch.all(tensors["B"].eq(2)))
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_file(path, None, "cpu", exclude_tensor_names=None)
+            tensors = {name: tensor.clone() for name, tensor in streamer.get_tensors()}
+        self.assertEqual(set(tensors.keys()), {"A", "B"})
+        self.assertTrue(torch.all(tensors["A"].eq(1)))
+        self.assertTrue(torch.all(tensors["B"].eq(2)))
 
-    def test_exclude_tensor_names_skips_middle_and_ignores_unknown(self):
+    def test_exclude_tensor_names_skips_middle_tensor(self):
         header_dict = {
             "A": {"dtype": "U8", "shape": [10], "data_offsets": [0, 10]},
             "B": {"dtype": "U8", "shape": [10], "data_offsets": [10, 20]},
@@ -737,12 +736,22 @@ class TestSafetensorsStreamer(unittest.TestCase):
         path = self.create_corrupted_safetensors("exclude_mid.st", len(json_str), json_str, tensor_data)
 
         with SafetensorsStreamer() as streamer:
-            streamer.stream_file(path, None, "cpu", exclude_tensor_names={"B", "not_in_checkpoint"})
+            streamer.stream_file(path, None, "cpu", exclude_tensor_names={"B"})
             tensors = {name: tensor.clone() for name, tensor in streamer.get_tensors()}
 
         self.assertEqual(set(tensors.keys()), {"A", "C"})
         self.assertTrue(torch.all(tensors["A"].eq(1)))
         self.assertTrue(torch.all(tensors["C"].eq(3)))
+
+    def test_exclude_tensor_names_unknown_name_raises(self):
+        p1 = self._make_single_tensor_file("ex_unk1.st", "A")
+        p2 = self._make_single_tensor_file("ex_unk2.st", "B")
+
+        with SafetensorsStreamer() as streamer:
+            with self.assertRaisesRegex(ValueError, "does_not_exist"):
+                streamer.stream_file(p1, None, "cpu", exclude_tensor_names={"A", "does_not_exist"})
+            with self.assertRaisesRegex(ValueError, "does_not_exist"):
+                streamer.stream_files([p1, p2], None, "cpu", exclude_tensor_names={"A", "does_not_exist"})
 
     def test_exclude_tensor_names_accepts_a_list(self):
         header_dict = {
@@ -785,19 +794,32 @@ class TestSafetensorsStreamer(unittest.TestCase):
         with SafetensorsStreamer() as streamer:
             with self.assertRaisesRegex(ValueError, "str"):
                 streamer.stream_file(path, None, "cpu", exclude_tensor_names="A")
+            for empty in (set(), []):
+                with self.assertRaisesRegex(ValueError, "non-empty"):
+                    streamer.stream_file(path, None, "cpu", exclude_tensor_names=empty)
             with self.assertRaisesRegex(ValueError, "both"):
                 streamer.stream_file(path, None, "cpu", tensor_names={"A"}, exclude_tensor_names={"A"})
             with self.assertRaisesRegex(ValueError, "both"):
                 streamer.stream_file(path, None, "cpu", tensor_names={"A"}, exclude_tensor_names=set())
 
-    def test_exclude_tensor_names_allows_duplicate_kept_names_across_files(self):
-        path1 = self._make_single_tensor_file("ex_dup1.st", "A")
-        path2 = self._make_single_tensor_file("ex_dup2.st", "A")
+    def test_duplicate_excluded_tensor_name_across_files_raises(self):
+        path1 = self._make_single_tensor_file("ex_dup_err1.st", "A")
+        path2 = self._make_single_tensor_file("ex_dup_err2.st", "A")
 
         with SafetensorsStreamer() as streamer:
-            streamer.stream_files([path1, path2], None, "cpu", exclude_tensor_names={"other"})
+            with self.assertRaisesRegex(ValueError, "A"):
+                streamer.stream_files([path1, path2], None, "cpu", exclude_tensor_names={"A"})
+
+    def test_exclude_tensor_names_allows_duplicate_kept_names_across_files(self):
+        p1 = os.path.join(self.test_dir, "ex_kept_dup1.safetensors")
+        p2 = os.path.join(self.test_dir, "ex_kept_dup2.safetensors")
+        save_file({"A": torch.ones(4), "B": torch.zeros(4)}, p1)
+        save_file({"A": torch.ones(4), "C": torch.zeros(4)}, p2)
+
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([p1, p2], None, "cpu", exclude_tensor_names={"B"})
             names = [name for name, _ in streamer.get_tensors()]
-        self.assertEqual(names, ["A", "A"])
+        self.assertEqual(sorted(names), ["A", "A", "C"])
 
     def test_exclude_tensor_names_does_not_bypass_header_validation(self):
         overlap_header = json.dumps({
