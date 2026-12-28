@@ -326,9 +326,9 @@ TEST(FsAsyncRouter, Nfs_Reads_Go_To_Io_Wq_And_Are_Spread)
     EXPECT_FALSE(groups.spreads[1]) << "a block device gains nothing from spreading";
 }
 
-// Buffered io_uring reads on NFS are spread too: they always go to io-wq, whose workers would
-// otherwise share one descriptor just the same.
-TEST(FsAsyncRouter, Buffered_Nfs_Reads_Are_Spread_As_Well)
+// Buffered io_uring reads on NFS go to io-wq but are not spread: a buffered file is opened through
+// one descriptor.
+TEST(FsAsyncRouter, Buffered_Nfs_Reads_Are_Not_Spread)
 {
     FsAsyncRouter router(async_candidates, with_mounts(nfs4));
     ASSERT_EQ(router.resolve(), common::ResponseCode::Success);
@@ -336,7 +336,7 @@ TEST(FsAsyncRouter, Buffered_Nfs_Reads_Are_Spread_As_Well)
     const auto groups = router.groups(request_for({ "/nfs/a.st" }), FsQueueDepth(512), common::Device::host());
 
     ASSERT_EQ(groups.spreads.size(), 1u);
-    EXPECT_TRUE(groups.spreads[0]);
+    EXPECT_FALSE(groups.spreads[0]);
 }
 
 // The kill switch turns all of it off on NFS as well.

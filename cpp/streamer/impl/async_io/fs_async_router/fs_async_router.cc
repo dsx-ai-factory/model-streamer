@@ -130,6 +130,7 @@ FsAsyncRouter::Groups FsAsyncRouter::groups(const std::vector<FileRanges> & requ
 
     const auto strategy = _strategy_resolver->resolved();
     const bool io_uring = strategy == posix_io::Strategy::IoUringDirect || strategy == posix_io::Strategy::IoUringBuffered;
+    const bool io_uring_direct = strategy == posix_io::Strategy::IoUringDirect;
 
     // Directory -> its group. MountCapabilities caches by st_dev, which saves the statfs but NOT the
     // stat that finds st_dev - so without this a 200-shard model would stat its directory 200 times.
@@ -183,16 +184,18 @@ FsAsyncRouter::Groups FsAsyncRouter::groups(const std::vector<FileRanges> & requ
                         const bool may_register = registers == nullptr || registers(capability.fs_type);
                         out.registers.push_back(may_register);
 
-                        // Only under io_uring, whose punted reads run on io-wq workers that would
-                        // otherwise share one descriptor. libaio issues every read inline.
-                        const bool spread = direct_async && io_uring && spreads_reads(capability.fs_type);
+                        // Only direct reads under io_uring, whose punted reads run on io-wq workers
+                        // that would otherwise share one descriptor. libaio issues every read inline,
+                        // and buffered files are opened through one descriptor (AsyncIoWorker::fd_for).
+                        const bool spread = direct_async && io_uring_direct && spreads_reads(capability.fs_type);
                         out.spreads.push_back(spread);
 
                         // Block devices by device, not type name: a name list would miss unlisted
-                        // network file systems. NFS by name, because it spreads its reads as well.
+                        // network file systems. NFS by name, the list in spreads_reads().
                         // Never under libaio, which has no io-wq: the flag would only split the
                         // engine key and build a second engine for nothing.
-                        const bool to_io_wq = direct_async && io_uring && (capability.block_backed || spread);
+                        const bool to_io_wq = direct_async && io_uring
+                                            && (capability.block_backed || spreads_reads(capability.fs_type));
                         out.async_direct.push_back(to_io_wq);
 
                         LOG(DEBUG) << "Mount " << major(capability.dev) << ":" << minor(capability.dev)
