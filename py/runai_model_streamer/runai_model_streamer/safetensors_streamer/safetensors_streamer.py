@@ -285,24 +285,23 @@ class SafetensorsStreamer:
 
     @staticmethod
     def _validate_matched_filter_names(
-        param_name: str,
-        requested: Collection[str],
+        active_filter: Collection[str],
         matched_names: List[str],
     ) -> None:
         # A name only counts as unknown if it matched in NONE of the files, so dedupe across all
         # of them first.
         matched_set = set(matched_names)
 
-        missing = set(requested) - matched_set
+        missing = set(active_filter) - matched_set
         if missing:
-            raise ValueError(f"{param_name} not found in checkpoint: {sorted(missing)}")
+            raise ValueError(f"Filtered tensor names not found in checkpoint: {sorted(missing)}")
 
         # Only pay for finding which names collided when the gate actually trips.
         if len(matched_set) != len(matched_names):
             counts = Counter(matched_names)
             duplicates = sorted(name for name, count in counts.items() if count > 1)
             raise ValueError(
-                f"{param_name} matched tensors that appear in more than one file: {duplicates}"
+                f"Filtered tensor names matched tensors that appear in more than one file: {duplicates}"
             )
 
     def stream_file(
@@ -406,15 +405,11 @@ class SafetensorsStreamer:
                 f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
             )
 
-        active_filter_name: Optional[str] = None
-        active_filter: Optional[frozenset] = None
-        if tensor_names is not None:
-            active_filter_name, active_filter = "tensor_names", tensor_names
-        elif exclude_tensor_names is not None:
-            active_filter_name, active_filter = "exclude_tensor_names", exclude_tensor_names
+        # Only one filter can be set and empty filters are rejected upfront.
+        active_filter = tensor_names or exclude_tensor_names
 
-        # Every matched filter name, WITH duplicates - tracked whenever either filter is active so
-        # unknown names and cross-file duplicates are caught across all shards.
+        # Every name matching active_filter, WITH duplicates - tracked across all files so unknown
+        # names and cross-file duplicates are caught before streaming starts.
         matched_filter_names: Optional[List[str]] = [] if active_filter is not None else None
 
         for i in range(len(paths)):
@@ -432,12 +427,9 @@ class SafetensorsStreamer:
             kept_metadata = self._select_tensors(
                 tensors_metadata, tensor_names, exclude_tensor_names
             )
-            if tensor_names is not None:
-                matched_filter_names.extend(tm.name for tm in kept_metadata)
-            else:
-                matched_filter_names.extend(
-                    tm.name for tm in tensors_metadata if tm.name in exclude_tensor_names
-                )
+            matched_filter_names.extend(
+                tm.name for tm in tensors_metadata if tm.name in active_filter
+            )
             kept_offsets = [file_offset + tm.offsets.start for tm in kept_metadata]
             kept_sizes = [tm.get_bytesize() for tm in kept_metadata]
 
@@ -446,9 +438,7 @@ class SafetensorsStreamer:
             file_stream_requests.append(FileChunks(i, path, kept_offsets, kept_sizes))
 
         if active_filter is not None:
-            self._validate_matched_filter_names(
-                active_filter_name, active_filter, matched_filter_names
-            )
+            self._validate_matched_filter_names(active_filter, matched_filter_names)
 
         self.file_streamer.stream_files(
             file_stream_requests,
