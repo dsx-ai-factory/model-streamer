@@ -5,6 +5,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
+import concurrent.futures
 import os
 import shutil
 import tempfile
@@ -258,8 +259,9 @@ class FakeBlobClient:
                 raise RuntimeError(f"download failed: {self.name}")
             time.sleep(container.delay)
             if container.hold is not None:
-                # Bounded, so a missing cancel shows up as extra downloads instead of a hang.
-                container.hold.wait(timeout=0.5)
+                # Released once pull_files has cancelled every future. The timeout only keeps a
+                # missing cancel from hanging the test; it then shows up as extra downloads.
+                container.hold.wait(timeout=2)
             return stream.write(self.name.encode())
         finally:
             with container.lock:
@@ -350,13 +352,28 @@ class TestPullFilesConcurrent(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "3.bin"):
             self.pull(keys, container)
 
+    def release_after_every_cancel(self, container, count):
+        cancelled = []
+        original_cancel = concurrent.futures.Future.cancel
+
+        def cancel(future):
+            result = original_cancel(future)
+            cancelled.append(future)
+            if len(cancelled) == count:
+                container.hold.set()
+            return result
+
+        return patch.object(concurrent.futures.Future, "cancel", autospec=True, side_effect=cancel)
+
     def test_a_failing_download_cancels_the_queued_ones(self):
         keys = [f"{self.BASE}{i:02d}.bin" for i in range(4 * files._MAX_CONCURRENT_DOWNLOADS)]
         container = FakeContainerClient(delay=0, failing={keys[0]}, hold=threading.Event())
 
-        with self.assertRaisesRegex(RuntimeError, keys[0]):
-            self.pull(keys, container)
+        with self.release_after_every_cancel(container, len(keys)):
+            with self.assertRaisesRegex(RuntimeError, keys[0]):
+                self.pull(keys, container)
 
+        self.assertTrue(container.hold.is_set())
         # The failed worker may take one more file before the cancel; the others are held until then.
         self.assertLessEqual(len(container.requested), files._MAX_CONCURRENT_DOWNLOADS + 1)
 
@@ -367,10 +384,12 @@ class TestPullFilesConcurrent(unittest.TestCase):
         def interrupted(futures):
             raise KeyboardInterrupt
 
-        with patch.object(files, "as_completed", side_effect=interrupted):
+        with self.release_after_every_cancel(container, len(keys)), \
+             patch.object(files, "as_completed", side_effect=interrupted):
             with self.assertRaises(KeyboardInterrupt):
                 self.pull(keys, container)
 
+        self.assertTrue(container.hold.is_set())
         self.assertLessEqual(len(container.requested), files._MAX_CONCURRENT_DOWNLOADS)
 
     def test_traversal_key_is_rejected_before_any_download(self):
