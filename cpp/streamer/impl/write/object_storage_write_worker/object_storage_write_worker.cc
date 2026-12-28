@@ -117,7 +117,7 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
 
         if (error != common::ResponseCode::Success)
         {
-            batch.handle_error(error);
+            batch.handle_error(error, Batch::Operation::Write);
             continue;
         }
 
@@ -376,7 +376,7 @@ void ObjectStorageWriteWorker::answer_rest(common::ResponseCode code)
     answer_copied();
     for (auto & batch : _upload->batches)
     {
-        batch.handle_error(code);
+        batch.handle_error(code, Batch::Operation::Write);
     }
     _upload->batches.clear();
 }

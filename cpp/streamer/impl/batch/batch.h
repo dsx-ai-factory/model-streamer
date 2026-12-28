@@ -108,8 +108,10 @@ struct Batch
   // handle response from the reader
   void handle_response(const common::backend_api::Response & response, const Task * task_ptr);
 
+  enum class Operation { Read, Write };
+
   // handle error
-  void handle_error(common::ResponseCode response_code);
+  void handle_error(common::ResponseCode response_code, Operation operation = Operation::Read);
 
   // notify tasks until file offset
   void finished_until(size_t file_offset, common::ResponseCode ret = common::ResponseCode::Success);
