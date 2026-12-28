@@ -353,7 +353,7 @@ TEST(FsAsyncRouter, The_Kill_Switch_Turns_Nfs_Spreading_Off)
     EXPECT_FALSE(groups.spreads[0]);
 }
 
-// libaio issues every read inline and has no io-wq, so NFS under libaio is left as it was.
+// libaio issues every read inline and has no io-wq, so NFS under libaio reads through one descriptor.
 TEST(FsAsyncRouter, Libaio_Does_Not_Spread_Nfs)
 {
     FsAsyncRouter router(libaio_candidates, with_direct(nfs4));

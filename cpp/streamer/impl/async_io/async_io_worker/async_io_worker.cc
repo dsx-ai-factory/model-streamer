@@ -811,7 +811,6 @@ int AsyncIoWorker::fd_for(Inflight & wl, unsigned batch_index, size_t file_offse
             return entry.fd;
         }
 
-        // Dealt in turn, so reads in flight at once spread over every descriptor of the file.
         const unsigned slot = entry.next++ % (entry.extra.size() + 1);
         return slot == 0 ? entry.fd : entry.extra[slot - 1];
     }
@@ -828,7 +827,10 @@ int AsyncIoWorker::fd_for(Inflight & wl, unsigned batch_index, size_t file_offse
             // Opened together with the first. All of it is optional: a failed open, a different
             // file, or no budget left only means fewer descriptors to share the reads, never a
             // wrong read or a failed one, so each of those stops here.
-            const size_t wanted = wl.workload.direct_fds > 1 ? wl.workload.direct_fds - 1 : 0;
+            // No more than the batch has reads to share them: each extra costs an open, two fstat()s
+            // and a close on this thread, and a batch of one chunk is read through `fd` alone.
+            const size_t asked = wl.workload.direct_fds > 1 ? wl.workload.direct_fds - 1 : 0;
+            const size_t wanted = std::min(asked, entry.pending_chunks > 1 ? entry.pending_chunks - 1 : 0);
             size_t allowed = 0;
             if (wanted > 0)
             {
@@ -880,13 +882,12 @@ int AsyncIoWorker::fd_for(Inflight & wl, unsigned batch_index, size_t file_offse
             {
                 wl.fewer_fds_logged = true;
                 LOG(WARNING) << "Reading " << path << " through " << entry.extra.size() + 1
-                             << " direct descriptor(s), not the " << wanted + 1
-                             << " RUNAI_STREAMER_FS_DIRECT_FDS asks for; other files of this load may"
+                             << " direct descriptor(s), not " << wanted + 1
+                             << " (RUNAI_STREAMER_FS_DIRECT_FDS); other files of this load may"
                              << " get fewer too. Raise the soft RLIMIT_NOFILE (ulimit -n) to restore them";
             }
 
-            // This read takes `fd`, so the turn starts at the first extra one.
-            entry.next = 1;
+            entry.next = 1;   // this read takes `fd`
             return entry.fd;
         }
 

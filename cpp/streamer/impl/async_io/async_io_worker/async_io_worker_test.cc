@@ -899,6 +899,53 @@ TEST(AsyncIoWorker, Punted_Direct_Reads_Are_Spread_Over_Descriptors)
 }
 
 // Anywhere else nothing changes: one descriptor.
+namespace
+{
+
+size_t open_fd_count()
+{
+    size_t count = 0;
+    DIR * dir = ::opendir("/proc/self/fd");
+    while (dir != nullptr && ::readdir(dir) != nullptr)
+    {
+        ++count;
+    }
+    if (dir != nullptr)
+    {
+        ::closedir(dir);
+    }
+    return count;
+}
+
+} // namespace
+
+// A batch opens no more descriptors than it has reads to share them, whatever direct_fds asks for.
+TEST(AsyncIoWorker, Extras_Never_Outnumber_The_Batch_Reads)
+{
+    for (size_t chunks = 1; chunks <= 3; ++chunks)
+    {
+        std::vector<char> raw(chunks * ChunkSize + 4096);
+        char * const aligned = raw.data() + ((-reinterpret_cast<uintptr_t>(raw.data())) % 4096);
+        Fixture fixture{ std::vector<size_t>(chunks, ChunkSize) };
+        for (size_t i = 0; i < chunks; ++i)
+        {
+            fixture.request[0].ranges[i].dst = aligned + i * ChunkSize;
+        }
+
+        auto w = fixture.workload();
+        w.direct_fds = 8;
+        Driver driver(Strategy::IoUringDirect);
+        const size_t before = open_fd_count();
+        driver.execute(std::move(w));   // staged, not completed: every descriptor is still open
+        ASSERT_EQ(driver.engine->staged_count(), chunks);
+        for (const auto id : driver.engine->staged())
+        {
+            EXPECT_TRUE(driver.engine->request(id).file.direct) << "the setup must produce DIRECT reads";
+        }
+        EXPECT_EQ(open_fd_count() - before, chunks) << chunks << " chunk(s) with 8 descriptors asked for";
+    }
+}
+
 TEST(AsyncIoWorker, Unlisted_Mount_Reads_Inline_Through_One_Descriptor)
 {
     PuntFixture punt;
