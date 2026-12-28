@@ -91,7 +91,8 @@ class FsAsyncRouter
     // the same parameter: defaulting to the host would quietly treat a device destination as host
     // memory, and here that decides which reader serves the file.
     //
-    // `direct_async` false keeps all direct reads inline (RUNAI_STREAMER_FS_DIRECT_ASYNC=0).
+    // `direct_async` false keeps all direct reads inline. The streamer passes the config value, which
+    // defaults to false (RUNAI_STREAMER_FS_DIRECT_ASYNC=0); the argument default only serves direct callers.
     Groups groups(const std::vector<FileRanges> & request, const FsQueueDepth & depth,
                   common::Device destination, const RegisterPolicy & registers = nullptr,
                   bool direct_async = true);
