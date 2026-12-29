@@ -144,6 +144,7 @@ TEST_F(WriteWorkerDeviceTest, DeviceRangesAreCopiedFromTheDevice)
     total_size = data.size();
     const auto gpu = device(0);
     const unsigned streams_before = gpu->streams_created;
+    const unsigned events_before = gpu->events_created;
 
     write(1, data, {{0, 4000}, {4000, 5999}, {9999, 1}}, common::Device::cuda(0));
     for (const auto & [index, code] : answers(1, 3))
@@ -158,7 +159,10 @@ TEST_F(WriteWorkerDeviceTest, DeviceRangesAreCopiedFromTheDevice)
 
     EXPECT_GE(gpu->host_copies, 3u);
     EXPECT_EQ(gpu->copies, 0u) << "nothing goes to the device, and nothing is staged";
-    EXPECT_EQ(gpu->streams_created, streams_before + 1) << "one stream of the worker's own";
+    EXPECT_EQ(gpu->streams_created, streams_before + 1) << "one stream for the writes from the device";
+    EXPECT_EQ(gpu->events_created, events_before + 1) << "one event of the worker's own";
+    EXPECT_GE(gpu->event_syncs, 3u) << "every copy is waited for";
+    EXPECT_EQ(gpu->foreign_records, 0u);
     EXPECT_GE(gpu->bind_calls, 1u);
 }
 
@@ -186,9 +190,11 @@ TEST_F(WriteWorkerDeviceTest, RangesFromSeveralDevicesMakeOneObject)
     total_size = data.size();
     const std::vector<std::shared_ptr<device::MockDevice>> gpus = { device(0), device(1), device(2) };
     std::vector<unsigned> streams_before;
+    std::vector<unsigned> events_before;
     for (const auto & gpu : gpus)
     {
         streams_before.push_back(gpu->streams_created);
+        events_before.push_back(gpu->events_created);
     }
 
     write(1, data, {{0, 2000}}, common::Device::cuda(0));
@@ -209,7 +215,8 @@ TEST_F(WriteWorkerDeviceTest, RangesFromSeveralDevicesMakeOneObject)
     EXPECT_GE(gpus[2]->host_copies, 1u);
     for (unsigned i = 0; i < gpus.size(); ++i)
     {
-        EXPECT_EQ(gpus[i]->streams_created, streams_before[i] + 1) << "one stream for device " << i << ", kept for its later ranges";
+        EXPECT_EQ(gpus[i]->streams_created, streams_before[i] + 1) << "one stream for the writes from device " << i;
+        EXPECT_EQ(gpus[i]->events_created, events_before[i] + 1) << "one event for device " << i << ", kept for its later ranges";
     }
 }
 
@@ -226,6 +233,38 @@ TEST_F(WriteWorkerDeviceTest, FailedDeviceCopyFailsTheUpload)
     EXPECT_EQ(codes.at(0), Code::Success);
     EXPECT_EQ(codes.at(1), Code::DeviceTransferError);
     EXPECT_EQ(codes.at(2), Code::DeviceTransferError);
+
+    close(2, true);
+    EXPECT_EQ(answers(2, 1).at(0), Code::DeviceTransferError);
+    EXPECT_EQ(stored_size(), NOT_STORED);
+}
+
+TEST_F(WriteWorkerDeviceTest, CopyThatCannotBeWaitedForFailsTheUpload)
+{
+    const auto data = utils::random::buffer(2000);
+    total_size = data.size();
+    const auto gpu = device(0);
+    gpu->fail_event_synchronize = true;
+
+    write(1, data, {{0, 2000}}, common::Device::cuda(0));
+    EXPECT_EQ(answers(1, 1).at(0), Code::DeviceTransferError);
+
+    close(2, true);
+    EXPECT_EQ(answers(2, 1).at(0), Code::DeviceTransferError);
+    EXPECT_EQ(stored_size(), NOT_STORED);
+}
+
+TEST_F(WriteWorkerDeviceTest, CopyWithoutAnEventFailsTheUploadAfterTheStreamIsDrained)
+{
+    const auto data = utils::random::buffer(2000);
+    total_size = data.size();
+    const auto gpu = device(0);
+    gpu->fail_event_record = true;
+    const unsigned drains_before = gpu->stream_syncs;
+
+    write(1, data, {{0, 2000}}, common::Device::cuda(0));
+    EXPECT_EQ(answers(1, 1).at(0), Code::DeviceTransferError);
+    EXPECT_GE(gpu->stream_syncs, drains_before + 1) << "the copy must not outlive the callback";
 
     close(2, true);
     EXPECT_EQ(answers(2, 1).at(0), Code::DeviceTransferError);

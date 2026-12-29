@@ -226,16 +226,20 @@ common::ResponseCode ObjectStorageWriteWorker::device_source(common::Device devi
 
     DeviceSource source;
     source.device = _device_writer->device(channel);
+    if (const auto ret = _device_writer->source_stream(channel, source.stream); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
     if (const auto ret = source.device->bind_thread(); ret != common::ResponseCode::Success)
     {
         return ret;
     }
-    device::StreamHandle stream = nullptr;
-    if (const auto ret = source.device->stream_create(stream); ret != common::ResponseCode::Success)
+    device::EventHandle event = nullptr;
+    if (const auto ret = source.device->event_create(event); ret != common::ResponseCode::Success)
     {
         return ret;
     }
-    source.stream = device::OwnedStream(stream, device::StreamDeleter{ source.device });
+    source.event = device::OwnedEvent(event, device::EventDeleter{ source.device });
 
     out = &_device_sources.emplace(device, std::move(source)).first->second;
     return common::ResponseCode::Success;
@@ -253,13 +257,21 @@ common::ResponseCode ObjectStorageWriteWorker::copy(char * dst, const char * src
     auto ret = device->device->bind_thread();
     if (ret == common::ResponseCode::Success)
     {
-        ret = device->device->memcpy_d2h_async(dst, src, count, device->stream.get());
+        ret = device->device->memcpy_d2h_async(dst, src, count, device->stream);
     }
-    if (ret == common::ResponseCode::Success)
+    if (ret != common::ResponseCode::Success)
     {
-        ret = device->device->stream_synchronize(device->stream.get());
+        return ret;
     }
-    return ret;
+
+    ret = device->device->event_record(device->event.get(), device->stream);
+    if (ret != common::ResponseCode::Success)
+    {
+        // The copy is on the stream with no event to mark it, and dst is the plugin's again once this returns.
+        device->device->stream_synchronize(device->stream);
+        return ret;
+    }
+    return device->device->event_synchronize(device->event.get());
 }
 
 void ObjectStorageWriteWorker::close(const WriteWorkload & workload)

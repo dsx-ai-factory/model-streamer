@@ -69,6 +69,10 @@ class DeviceWriter
     // So a client can allocate pinned memory, which needs a context. Null for a null channel.
     std::shared_ptr<device::Device> device(Channel channel) const;
 
+    // A second stream on the channel's device, made on the first call and owned by this object: copies out
+    // of the device run on it, apart from the stream of the copies into the device.
+    common::ResponseCode source_stream(Channel channel, device::StreamHandle & out);
+
     // What one copy needs, and what has to come back when it lands. The EVENT comes from the caller
     // because it belongs to the context that made it - a buffer serves any device, an event does not.
     using Copy = StreamWaiter::Copy;
@@ -100,6 +104,7 @@ class DeviceWriter
  private:
     // One device's stream and the waiter that drains it. Created the first time that device is
     // opened, and never removed - which is what lets a Channel stay valid for the writer's life.
+    // source_stream is empty until something is copied out of the device.
     struct Target
     {
         // No destructor and no hand-written moves: unique_ptr frees the stream exactly once and a
@@ -110,6 +115,7 @@ class DeviceWriter
         std::shared_ptr<device::Device> device;
         device::OwnedStream stream;
         std::unique_ptr<StreamWaiter> waiter;
+        device::OwnedStream source_stream;
     };
 
     // Built once, then only read, with the lock that guards the building. Its own type so the lock's
@@ -122,6 +128,8 @@ class DeviceWriter
         // Calls the lookup only for a type it has not opened yet - each driver is reached once per
         // writer, whatever the ordinal.
         common::ResponseCode open(const BackendLookup & backends, common::Device device, Target ** out);
+
+        common::ResponseCode source_stream(Target & target, device::StreamHandle & out);
 
         unsigned count() const;
 

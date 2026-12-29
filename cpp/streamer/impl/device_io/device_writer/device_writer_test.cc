@@ -124,6 +124,28 @@ TEST_F(DeviceWriterTest, Opening_Twice_Gives_The_Same_Channel)
 
 // A client allocates pinned memory, and it needs a context to do that. This is the only reason a
 // device leaves the writer.
+TEST_F(DeviceWriterTest, Copies_Out_Of_A_Device_Share_One_Stream_Of_Their_Own)
+{
+    DeviceWriter writer(lookup());
+
+    DeviceWriter::Channel channel = nullptr;
+    ASSERT_EQ(writer.open(common::Device::cuda(0), channel), common::ResponseCode::Success);
+    EXPECT_EQ(_backend->opened(0)->streams_created, 1u) << "a device that nothing is written from has one stream";
+
+    device::StreamHandle first = nullptr;
+    device::StreamHandle again = nullptr;
+    ASSERT_EQ(writer.source_stream(channel, first), common::ResponseCode::Success);
+    ASSERT_EQ(writer.source_stream(channel, again), common::ResponseCode::Success);
+
+    EXPECT_NE(first, nullptr);
+    EXPECT_EQ(first, again);
+    EXPECT_EQ(_backend->opened(0)->streams_created, 2u);
+
+    device::StreamHandle none = first;
+    EXPECT_EQ(writer.source_stream(nullptr, none), common::ResponseCode::InvalidParameterError);
+    EXPECT_EQ(none, nullptr);
+}
+
 TEST_F(DeviceWriterTest, The_Device_Behind_A_Channel_Is_Reachable)
 {
     DeviceWriter writer(lookup());

@@ -40,7 +40,8 @@ namespace runai::llm::streamer::impl
 // The worker holds one client for its whole life, because the plugin runs one upload at a time on a client.
 //
 // A range on a device is copied by the plugin's thread from the device straight into the plugin's
-// buffer, on a stream that belongs to this worker.
+// buffer, on the stream that the streamer's writes share on that device. The worker waits for each copy
+// with an event of its own.
 class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
 {
  public:
@@ -80,11 +81,13 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
  private:
     enum class Closing { None, Commit, Discard };
 
-    // A device that ranges are copied from, with the stream of this worker on it.
+    // A device that ranges are copied from: the stream the streamer's writes share on it, and this worker's
+    // event for its copies.
     struct DeviceSource
     {
         std::shared_ptr<device::Device> device;
-        device::OwnedStream stream;
+        device::StreamHandle stream = nullptr;
+        device::OwnedEvent event;
     };
 
     // Bytes of one range not yet copied out of the caller's memory.

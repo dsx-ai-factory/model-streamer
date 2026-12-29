@@ -105,6 +105,41 @@ std::shared_ptr<device::Device> DeviceWriter::device(Channel channel) const
     return target != nullptr ? target->device : nullptr;
 }
 
+common::ResponseCode DeviceWriter::Channels::source_stream(Target & target, device::StreamHandle & out)
+{
+    const std::lock_guard<std::mutex> guard(_mutex);
+
+    if (target.source_stream == nullptr)
+    {
+        auto code = target.device->bind_thread();
+        device::StreamHandle stream = nullptr;
+        if (code == common::ResponseCode::Success)
+        {
+            code = target.device->stream_create(stream);
+        }
+        if (code != common::ResponseCode::Success)
+        {
+            return code;
+        }
+        target.source_stream = device::OwnedStream(stream, device::StreamDeleter{target.device});
+    }
+
+    out = target.source_stream.get();
+    return common::ResponseCode::Success;
+}
+
+common::ResponseCode DeviceWriter::source_stream(Channel channel, device::StreamHandle & out)
+{
+    out = nullptr;
+    if (channel == nullptr)
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    // A channel is a Target of _channels, which hands them out as const only to keep callers out of them.
+    return _channels.source_stream(*const_cast<Target *>(static_cast<const Target *>(channel)), out);
+}
+
 common::ResponseCode DeviceWriter::write(Channel channel,
                                          Copy copy,
                                          size_t skip,
