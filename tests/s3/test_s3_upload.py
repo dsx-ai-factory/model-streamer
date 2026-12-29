@@ -65,7 +65,8 @@ class Upload:
         self.done = DONE(self._done)
 
     def _read(self, _context, destination, length):
-        self.release.wait()
+        if not self.release.wait(120):
+            return FAILED
         if self.fail_at is not None and self.offset >= self.fail_at:
             return FAILED
         count = min(length, len(self.data) - self.offset)
@@ -200,11 +201,12 @@ class TestS3Upload(unittest.TestCase):
             SUCCESS)
 
         second = Upload(data)
-        self.assertEqual(
-            self.plugin.obj_upload_start(self.client, self.path, len(data), second.source, None, second.done, None),
-            BUSY)
-
-        first.release.set()
+        try:
+            self.assertEqual(
+                self.plugin.obj_upload_start(self.client, self.path, len(data), second.source, None, second.done, None),
+                BUSY)
+        finally:
+            first.release.set()
         self.assertTrue(first.ended.wait(120), "the upload did not end")
         self.assertEqual(first.result, SUCCESS)
         self.assertEqual(self.stored(), data)
