@@ -70,8 +70,8 @@ TEST_F(ClientConfigurationTest, The_Target_Is_Per_Client)
     EXPECT_DOUBLE_EQ(ClientConfiguration().config.throughputTargetGbps, 25.0);
 }
 
-// A client that uploads has settings of its own: the read variables do not reach it, and the write
-// variables do not reach a read client.
+// A client that uploads has a part size and a target of its own: the read variables for them do not reach
+// it, and the write variables do not reach a read client.
 TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Part_Size_And_Target)
 {
     using Skip = Aws::S3Crt::ClientConfiguration::CONTENT_LENGTH_CONFIGURATION;
@@ -97,6 +97,22 @@ TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Part_Size_And_Target)
     EXPECT_EQ(read.config.partSize, 32u * 1024 * 1024);
     EXPECT_EQ(read.config.throughputTargetGbps, 7.0);
     EXPECT_NE(read.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
+}
+
+// The settings of the connection are not about reading or writing, so one variable serves both clients.
+TEST_F(ClientConfigurationTest, Connection_Settings_Reach_Read_And_Write_Clients)
+{
+    utils::temp::Env connections(std::string("RUNAI_STREAMER_S3_MAX_CONNECTIONS"), 7UL);
+    utils::temp::Env timeout(std::string("RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS"), 2500UL);
+    utils::temp::Env low_speed(std::string("RUNAI_STREAMER_S3_LOW_SPEED_LIMIT"), 4096UL);
+
+    for (const bool write : { false, true })
+    {
+        const ClientConfiguration client(write);
+        EXPECT_EQ(client.config.maxConnections, 7u) << (write ? "write" : "read");
+        EXPECT_EQ(client.config.requestTimeoutMs, 2500) << (write ? "write" : "read");
+        EXPECT_EQ(client.config.lowSpeedLimit, 4096u) << (write ? "write" : "read");
+    }
 }
 
 TEST_F(ClientConfigurationTest, A_Write_Client_Sends_A_Checksum_Unless_It_Is_Turned_Off)
