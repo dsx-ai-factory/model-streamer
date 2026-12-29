@@ -785,7 +785,7 @@ Non-negative integer
 
 Usage depends on object storage type
 
-For S3 it caps the connections each client may open.
+For S3 it caps the connections each client may open, whether the client reads or writes.
 A resource guard, not a throughput control: the CRT already scales connections from the throughput target.
 Set it only to bound resource usage, for example against a file descriptor limit.
 
