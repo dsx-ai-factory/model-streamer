@@ -153,7 +153,7 @@ class TestS3Upload(unittest.TestCase):
         self.assertEqual(self.stored(), data)
 
     def test_unknown_size(self):
-        for size in (1000, 16 * MIB, 20 * MIB + 5):
+        for size in (0, 1000, 16 * MIB, 20 * MIB + 5):
             with self.subTest(size=size):
                 data = os.urandom(size)
                 upload = self.upload(data, 0)
@@ -164,6 +164,15 @@ class TestS3Upload(unittest.TestCase):
         data = os.urandom(40 * MIB)
         upload = self.upload(data, len(data), fail_at=32 * MIB)
         self.assertNotEqual(upload.result, SUCCESS)
+        self.assert_not_stored()
+        uploads = self.s3.list_multipart_uploads(Bucket=self.bucket).get("Uploads", [])
+        self.assertEqual([u for u in uploads if u["Key"] == self.key], [])
+
+    def test_source_shorter_than_the_given_size_stores_nothing(self):
+        data = os.urandom(20 * MIB)
+        upload = self.upload(data, len(data) + 5 * MIB)
+        self.assertNotEqual(upload.result, SUCCESS)
+        self.assertEqual(upload.offset, len(data))
         self.assert_not_stored()
         uploads = self.s3.list_multipart_uploads(Bucket=self.bucket).get("Uploads", [])
         self.assertEqual([u for u in uploads if u["Key"] == self.key], [])

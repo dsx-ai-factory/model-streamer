@@ -207,8 +207,9 @@ ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
 // --- Uploads ---
 
 // Copies the next bytes of the object, in order, into destination and returns how many it copied.
-// It may block until it has length bytes. Fewer than length ends the object; OBJECT_WRITE_FAILED aborts
-// the upload, and nothing is stored. Called on a thread of the plugin.
+// It may block until it has length bytes. Fewer than length ends an object whose size was not given, and
+// fails the upload of one whose size was given. OBJECT_WRITE_FAILED aborts the upload. An upload that
+// fails or is aborted stores nothing. Called on a thread of the plugin.
 using ObjectWriteSource_t = size_t (*)(void* source_context, char* destination, size_t length);
 constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
 
