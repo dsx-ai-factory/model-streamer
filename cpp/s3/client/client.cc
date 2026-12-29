@@ -532,7 +532,7 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
         return common::ResponseCode::BusyError;
     }
 
-    _client->PutObjectAsync(request,
+    const auto handler =
         [done_callback, done_context, uploading = _uploading, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
                                                                  const Aws::S3Crt::Model::PutObjectRequest &,
                                                                  const Aws::S3Crt::Model::PutObjectOutcome & outcome,
@@ -549,7 +549,17 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
             // Before the callback: its receiver may start the client's next upload from it.
             uploading->store(false);
             done_callback(done_context, result);
-        });
+        };
+
+    try
+    {
+        _client->PutObjectAsync(request, handler);
+    }
+    catch (...)
+    {
+        _uploading->store(false);
+        throw;
+    }
 
     return common::ResponseCode::Success;
 }
