@@ -6,6 +6,7 @@ import logging
 from typing import Dict, Final, Optional
 
 RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME: Final[str] = "RUNAI_STREAMER_LOG_LEVEL"
+RUNAI_STREAMER_LOG_TO_STDERR_ENV_VAR_NAME: Final[str] = "RUNAI_STREAMER_LOG_TO_STDERR"
 SPAM: Final[str] = "SPAM"
 
 logger = logging.getLogger(__name__)

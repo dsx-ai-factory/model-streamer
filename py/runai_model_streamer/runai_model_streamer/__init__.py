@@ -11,7 +11,7 @@ from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer
 from runai_model_streamer.file_streamer.requests_iterator import FileChunks
 from runai_model_streamer.distributed_streamer.distributed_streamer import DistributedStreamer
-from runai_model_streamer.libstreamer.libstreamer import RunaiStreamerError
+from runai_model_streamer.libstreamer.libstreamer import NativeStreamerError
 from runai_model_streamer.log_level.log_level import (
     RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME as _LOG_LEVEL_ENV_VAR_NAME,
     get_log_level as _get_log_level,
@@ -29,7 +29,7 @@ __all__ = [
     "FileChunks",
     "list_safetensors",
     "pull_files",
-    "RunaiStreamerError",
+    "NativeStreamerError",
 ]
 
 _logger = logging.getLogger(__name__)
