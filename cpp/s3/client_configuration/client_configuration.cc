@@ -93,6 +93,11 @@ ClientConfiguration::ClientConfiguration(bool write)
         config.crtRetryStrategyConfig.crtRetryStrategyType = RetryStrategyType::EXPONENTIAL_BACKOFF;
         config.crtRetryStrategyConfig.config.maxRetries = static_cast<size_t>(write_max_retries);
         LOG(DEBUG) << "S3 write maximum retries per part is set to " << write_max_retries;
+
+        if (utils::getenv<bool>("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM", true))
+        {
+            write_checksum = Aws::S3Crt::Model::ChecksumAlgorithm::CRC32C;
+        }
     }
 
     LOG(DEBUG) << "S3 " << (write ? "write " : "") << "target throughput is " << config.throughputTargetGbps << " Gbps per client,"

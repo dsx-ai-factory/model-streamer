@@ -8,6 +8,7 @@
 #include <aws/core/Aws.h>
 #include <aws/s3-crt/S3CrtClient.h>
 #include <aws/s3-crt/model/BucketLocationConstraint.h>
+#include <aws/s3-crt/model/ChecksumAlgorithm.h>
 
 
 #include <cstddef>
@@ -35,6 +36,9 @@ struct ClientConfiguration
     explicit ClientConfiguration(bool write = false);
 
     Aws::S3Crt::ClientConfiguration config;
+
+    // The checksum a write client sends with an upload: CRC32C, or NOT_SET when RUNAI_STREAMER_OBJ_WRITE_CHECKSUM is off.
+    Aws::S3Crt::Model::ChecksumAlgorithm write_checksum = Aws::S3Crt::Model::ChecksumAlgorithm::NOT_SET;
 };
 
 }; //namespace runai::llm::streamer::impl::s3

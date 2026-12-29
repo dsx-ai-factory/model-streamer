@@ -99,6 +99,25 @@ TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Part_Size_And_Target)
     EXPECT_NE(read.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
 }
 
+TEST_F(ClientConfigurationTest, A_Write_Client_Sends_A_Checksum_Unless_It_Is_Turned_Off)
+{
+    using Algorithm = Aws::S3Crt::Model::ChecksumAlgorithm;
+
+    {
+        utils::temp::UnsetEnv unset(std::string("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM"));
+        EXPECT_EQ(ClientConfiguration(true).write_checksum, Algorithm::CRC32C);
+        EXPECT_EQ(ClientConfiguration().write_checksum, Algorithm::NOT_SET) << "a read client has no upload";
+    }
+    {
+        utils::temp::Env off(std::string("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM"), 0UL);
+        EXPECT_EQ(ClientConfiguration(true).write_checksum, Algorithm::NOT_SET);
+    }
+    {
+        utils::temp::Env on(std::string("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM"), 1UL);
+        EXPECT_EQ(ClientConfiguration(true).write_checksum, Algorithm::CRC32C);
+    }
+}
+
 TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Retry_Limit)
 {
     using Strategy = Aws::S3Crt::S3CrtClientConfiguration::CrtRetryStrategyConfig::CrtRetryStrategyType;

@@ -11,6 +11,7 @@ import os
 import threading
 import unittest
 import uuid
+from unittest import mock
 
 import boto3
 from botocore.exceptions import ClientError
@@ -202,6 +203,34 @@ class TestS3Upload(unittest.TestCase):
         self.assertEqual(second.offset, 0)
 
         self.assertEqual(self.upload(data, len(data)).result, SUCCESS)
+
+    def test_upload_carries_a_checksum_unless_it_is_turned_off(self):
+        data = os.urandom(20 * MIB)
+        self.assertEqual(self.upload(data, len(data)).result, SUCCESS)
+        self.assertEqual(self.stored(), data)
+        head = self.s3.head_object(Bucket=self.bucket, Key=self.key, ChecksumMode="ENABLED")
+        self.assertTrue(head.get("ChecksumCRC32C"), "the store kept no checksum for the object")
+
+        # A client of its own, made while the variable is off: the plugin reads it when it makes a client.
+        params = (ConfigParam * 3)(
+            ConfigParam(b"access_key_id", os.environ["AWS_ACCESS_KEY_ID"].encode()),
+            ConfigParam(b"secret_access_key", os.environ["AWS_SECRET_ACCESS_KEY"].encode()),
+            ConfigParam(b"region", b"us-west-2"),
+        )
+        config = ClientConfig(self.endpoint.encode(), 8 * MIB, params, 3, 1)
+        self.assertEqual(self.plugin.obj_release_client(self.client), SUCCESS)
+        with mock.patch.dict(os.environ, {"RUNAI_STREAMER_OBJ_WRITE_CHECKSUM": "0"}):
+            self.assertEqual(
+                self.plugin.obj_manager_get_write_client(
+                    self.manager, self.backend, ctypes.byref(config), ctypes.byref(self.client)),
+                SUCCESS)
+
+        self.key = f"upload/{uuid.uuid4().hex}"
+        self.path = f"s3://{self.bucket}/{self.key}".encode()
+        self.assertEqual(self.upload(data, len(data)).result, SUCCESS)
+        self.assertEqual(self.stored(), data)
+        head = self.s3.head_object(Bucket=self.bucket, Key=self.key, ChecksumMode="ENABLED")
+        self.assertFalse(head.get("ChecksumCRC32C"), "a checksum was sent although it is turned off")
 
     def test_denied_access_is_reported_by_the_done_callback(self):
         params = (ConfigParam * 3)(

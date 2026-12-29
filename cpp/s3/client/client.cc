@@ -521,6 +521,10 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
         request.SetContentLength(static_cast<long long>(total_size));
     }
     request.SetBody(Aws::MakeShared<SourceStream>("RunaiUpload", source_callback, source_context, total_size));
+    if (_client_config.write_checksum != Aws::S3Crt::Model::ChecksumAlgorithm::NOT_SET)
+    {
+        request.SetChecksumAlgorithm(_client_config.write_checksum);
+    }
 
     if (_uploading->exchange(true))
     {
