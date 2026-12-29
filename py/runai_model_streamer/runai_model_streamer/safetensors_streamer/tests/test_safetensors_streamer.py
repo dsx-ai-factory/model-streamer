@@ -636,7 +636,7 @@ class TestSafetensorsStreamer(unittest.TestCase):
             with self.assertRaises(ValueError) as context:
                 streamer.stream_file(path, None, "cpu", tensor_names={"A", "does_not_exist"})
             self.assertEqual(str(context.exception),
-                             "tensor_names not found in checkpoint: ['does_not_exist']")
+                             "Filtered tensor names not found in checkpoint: ['does_not_exist']")
 
     def test_tensor_names_unknown_names_are_listed_sorted(self):
         """Every missing name is reported, sorted, and names that were found are left out."""
@@ -661,7 +661,7 @@ class TestSafetensorsStreamer(unittest.TestCase):
             with self.assertRaises(ValueError) as context:
                 streamer.stream_files([path1, path2], None, "cpu", tensor_names=names)
             self.assertEqual(str(context.exception),
-                             "tensor_names not found in checkpoint: ['x', 'y']")
+                             "Filtered tensor names not found in checkpoint: ['x', 'y']")
 
     def _make_single_tensor_file(self, filename, tensor_name):
         header_dict = {tensor_name: {"dtype": "U8", "shape": [10], "data_offsets": [0, 10]}}
@@ -678,7 +678,7 @@ class TestSafetensorsStreamer(unittest.TestCase):
             with self.assertRaises(ValueError) as context:
                 streamer.stream_files([path1, path2], None, "cpu", tensor_names={"A"})
             self.assertEqual(str(context.exception),
-                             "tensor_names requested tensors that appear in more than one file: ['A']")
+                             "Filtered tensor names matched tensors that appear in more than one file: ['A']")
 
     def test_duplicate_tensor_names_list_only_the_colliding_names(self):
         """Only names found in more than one file are reported, sorted."""
@@ -696,7 +696,7 @@ class TestSafetensorsStreamer(unittest.TestCase):
             with self.assertRaises(ValueError) as context:
                 streamer.stream_files([path1, path2, path3], None, "cpu", tensor_names={"A", "B", "C"})
             self.assertEqual(str(context.exception),
-                             "tensor_names requested tensors that appear in more than one file: ['A', 'B']")
+                             "Filtered tensor names matched tensors that appear in more than one file: ['A', 'B']")
 
     def test_duplicate_tensor_name_across_files_allowed_when_not_filtered(self):
         # No filter means "load the whole model as a whole" - no per-name expectation to violate.
