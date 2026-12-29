@@ -799,18 +799,21 @@ TEST_F(UploadTest, DoneCallbackStartsTheNextUpload)
         {
             auto & self = *static_cast<Chain *>(context);
             self.started = self.writer.upload_start(self.path.c_str(), self.second.data.size(), Source::read, &self.second, Source::ended, &self.second);
+            // Destroys a manager on the thread of the upload that has just ended.
+            self.idle.reset();
             Source::ended(&self.first, result);
         }
 
         S3ClientWrapper & writer;
         const std::string & path;
+        std::shared_ptr<BackendContext> idle;
         Source first{4096};
         Source second{10};
         Code started = Code::UnknownError;
     };
 
     S3ClientWrapper writer(BackendContext::make(ObjectPluginType::ObjStorageS3), params, true);
-    Chain chain{writer, path};
+    Chain chain{writer, path, BackendContext::make(ObjectPluginType::ObjStorageS3)};
     ASSERT_EQ(writer.upload_start(path.c_str(), chain.first.data.size(), Source::read, &chain.first, Chain::first_ended, &chain), Code::Success);
     EXPECT_EQ(chain.first.wait(), Code::Success);
     EXPECT_EQ(chain.started, Code::Success);

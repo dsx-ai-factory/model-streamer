@@ -94,7 +94,7 @@ common::backend_api::ObjectShutdownPolicy_t __shutdown_policy = common::backend_
 
 std::set<common::backend_api::ObjectClientHandle_t> __mock_write_clients;
 std::map<common::backend_api::ObjectClientHandle_t, std::thread> __mock_upload_threads;
-// Threads whose done callback started the next upload of their client: a thread cannot join itself.
+// Upload threads left for a later teardown, because the call that would join them came from their own done callback.
 std::vector<std::thread> __mock_chained_upload_threads;
 std::set<common::backend_api::ObjectClientHandle_t> __mock_uploading;
 std::map<std::string, std::string> __mock_objects;
@@ -378,6 +378,25 @@ static std::thread take_upload_thread(common::backend_api::ObjectClientHandle_t 
     return thread;
 }
 
+// Joins the threads, without the mock lock. The calling thread is kept for a later teardown: it cannot join itself.
+static void join_upload_threads(std::vector<std::thread> & threads)
+{
+    for (auto & thread : threads)
+    {
+        if (!thread.joinable())
+        {
+            continue;
+        }
+        if (thread.get_id() != std::this_thread::get_id())
+        {
+            thread.join();
+            continue;
+        }
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+        __mock_chained_upload_threads.push_back(std::move(thread));
+    }
+}
+
 static void run_upload(common::backend_api::ObjectClientHandle_t client_handle, std::string path, size_t total_size,
                        common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
                        common::backend_api::ObjectWriteDone_t done_callback, void* done_context,
@@ -462,17 +481,11 @@ common::backend_api::ResponseCode_t obj_upload_start(
         }
         previous = take_upload_thread(client_handle);
     }
-    const bool chained = previous.get_id() == std::this_thread::get_id();
-    if (previous.joinable() && !chained)
-    {
-        previous.join();
-    }
+    std::vector<std::thread> ended;
+    ended.push_back(std::move(previous));
+    join_upload_threads(ended);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
-    if (chained)
-    {
-        __mock_chained_upload_threads.push_back(std::move(previous));
-    }
     ++__mock_uploads;
     __mock_upload_threads[client_handle] = std::thread(run_upload, client_handle, std::string(path), total_size,
                                                        source_callback, source_context, done_callback, done_context,
@@ -769,13 +782,7 @@ common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::Obj
             }
         }
     }
-    for (auto & upload : uploads)
-    {
-        if (upload.joinable())
-        {
-            upload.join();
-        }
-    }
+    join_upload_threads(uploads);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
     for (const auto & [client, client_manager] : __client_managers)
@@ -945,21 +952,17 @@ void runai_mock_s3_cleanup()
     __backend_closes.store(0);
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
-    std::map<common::backend_api::ObjectClientHandle_t, std::thread> uploads;
-    std::vector<std::thread> chained;
+    std::vector<std::thread> uploads;
     {
         const auto guard = std::unique_lock<std::mutex>(__mutex);
-        uploads.swap(__mock_upload_threads);
-        chained.swap(__mock_chained_upload_threads);
+        uploads.swap(__mock_chained_upload_threads);
+        for (auto & [client, upload] : __mock_upload_threads)
+        {
+            uploads.push_back(std::move(upload));
+        }
+        __mock_upload_threads.clear();
     }
-    for (auto & [client, upload] : uploads)
-    {
-        upload.join();
-    }
-    for (auto & upload : chained)
-    {
-        upload.join();
-    }
+    join_upload_threads(uploads);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
     __mock_uploading.clear();
