@@ -699,6 +699,12 @@ How many objects can be open for writing at once on one streamer. Each open obje
 its own client. Beyond the limit `runai_file_streamer_write_open` returns `WriteLimitReached`; an object
 counts as open until the response to its close is returned.
 
+This is also the limit on the memory that writing takes. For S3, each open object has a client whose buffers
+can grow to 4 GiB at the default `RUNAI_STREAMER_S3_WRITE_TARGET_GBPS` of 50, so eight open objects can take
+32 GiB of host memory. A target of 25 or less halves that, and the AWS CRT's own
+`AWS_CRT_S3_MEMORY_LIMIT_IN_GIB` sets the amount for every client of the process, the ones that read
+included.
+
 #### Values accepted
 
 Positive integer
