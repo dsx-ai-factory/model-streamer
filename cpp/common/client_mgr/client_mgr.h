@@ -112,9 +112,12 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
 template <typename T, const char* ClientType>
 T* ClientMgr<T, ClientType>::pop_write(const common::backend_api::ObjectClientConfig_t & config)
 {
-    const auto client = borrow(config, _unused_write_clients, [&config]() { return std::make_unique<T>(config, true); });
-    ASSERT(client->write_client()) << ClientType << " client made for uploads does not say that it is one";
-    return client;
+    return borrow(config, _unused_write_clients, [&config]()
+    {
+        auto client = std::make_unique<T>(config, true);
+        ASSERT(client->write_client()) << ClientType << " client made for uploads does not say that it is one";
+        return client;
+    });
 }
 
 template <typename T, const char* ClientType>

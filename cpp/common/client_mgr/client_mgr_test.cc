@@ -63,7 +63,6 @@ struct Helper : IClient
 
     explicit Helper(const common::backend_api::ObjectClientConfig_t & config, bool write = false) :
         IClient(write),
-        write(write),
         endpoint_url(to_optional(config.endpoint_url)),
         initial_params(copy_params(config)),
         counter(++global_counter),
@@ -95,8 +94,6 @@ struct Helper : IClient
 
     bool stopped = false;
     void stop() { stopped = true; }
-
-    const bool write;
 
     const OptionalString endpoint_url;
     const std::vector<Param> initial_params;
@@ -503,13 +500,13 @@ TEST_F(ClientMgrTest, WriteClientsAreKeptApartFromReadClients)
     const auto config = params.to_config(initial_params);
 
     auto writer = manager.pop_write(config);
-    EXPECT_TRUE(writer->write);
+    EXPECT_TRUE(writer->write_client());
     EXPECT_EQ(writer->manager(), &manager);
     manager.push(writer);
 
     auto reader = manager.pop(config);
     EXPECT_NE(reader, writer);
-    EXPECT_FALSE(reader->write);
+    EXPECT_FALSE(reader->write_client());
     EXPECT_EQ(manager.size(), 2u);
     EXPECT_EQ(manager.unused(), 1u);
     manager.push(reader);
@@ -519,7 +516,7 @@ TEST_F(ClientMgrTest, WriteClientsAreKeptApartFromReadClients)
     auto third_writer = manager.pop_write(config);
     EXPECT_NE(third_writer, writer);
     EXPECT_NE(third_writer, reader);
-    EXPECT_TRUE(third_writer->write);
+    EXPECT_TRUE(third_writer->write_client());
 
     EXPECT_EQ(manager.pop(config), reader);
     EXPECT_EQ(manager.size(), 3u);
@@ -546,7 +543,7 @@ TEST_F(ClientMgrTest, StaleWriteClientIsReplaced)
 
     auto replaced = manager.pop_write(other_config);
     EXPECT_NE(replaced->counter, created);
-    EXPECT_TRUE(replaced->write);
+    EXPECT_TRUE(replaced->write_client());
     EXPECT_EQ(manager.size(), 1u);
     manager.push(replaced);
 
