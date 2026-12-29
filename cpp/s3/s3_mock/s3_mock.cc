@@ -95,6 +95,7 @@ common::backend_api::ObjectShutdownPolicy_t __shutdown_policy = common::backend_
 // uploads: clients borrowed for writing, the thread of each client's last upload, and the stored objects
 std::set<common::backend_api::ObjectClientHandle_t> __mock_write_clients;
 std::map<common::backend_api::ObjectClientHandle_t, std::thread> __mock_upload_threads;
+std::set<common::backend_api::ObjectClientHandle_t> __mock_uploading;
 std::map<std::string, std::string> __mock_objects;
 size_t __mock_uploads = 0;
 size_t __mock_upload_part_size = 1024 * 1024;
@@ -376,7 +377,7 @@ static std::thread take_upload_thread(common::backend_api::ObjectClientHandle_t 
     return thread;
 }
 
-static void run_upload(std::string path, size_t total_size,
+static void run_upload(common::backend_api::ObjectClientHandle_t client_handle, std::string path, size_t total_size,
                        common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
                        common::backend_api::ObjectWriteDone_t done_callback, void* done_context,
                        size_t part_size, common::ResponseCode failure, size_t failure_after)
@@ -419,10 +420,13 @@ static void run_upload(std::string path, size_t total_size,
         result = common::ResponseCode::FileAccessError;
     }
 
-    if (result == common::ResponseCode::Success)
     {
         const auto guard = std::unique_lock<std::mutex>(__mutex);
-        __mock_objects[path] = std::move(object);
+        if (result == common::ResponseCode::Success)
+        {
+            __mock_objects[path] = std::move(object);
+        }
+        __mock_uploading.erase(client_handle);
     }
     done_callback(done_context, result);
 }
@@ -451,6 +455,10 @@ common::backend_api::ResponseCode_t obj_upload_start(
         {
             return common::ResponseCode::FinishedError;
         }
+        if (!__mock_uploading.insert(client_handle).second)
+        {
+            return common::ResponseCode::BusyError;
+        }
         previous = take_upload_thread(client_handle);
     }
     if (previous.joinable())
@@ -460,7 +468,7 @@ common::backend_api::ResponseCode_t obj_upload_start(
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
     ++__mock_uploads;
-    __mock_upload_threads[client_handle] = std::thread(run_upload, std::string(path), total_size,
+    __mock_upload_threads[client_handle] = std::thread(run_upload, client_handle, std::string(path), total_size,
                                                        source_callback, source_context, done_callback, done_context,
                                                        __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
     return common::ResponseCode::Success;
@@ -941,6 +949,7 @@ void runai_mock_s3_cleanup()
     }
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __mock_uploading.clear();
     __mock_objects.clear();
     __mock_uploads = 0;
     __mock_upload_part_size = 1024 * 1024;

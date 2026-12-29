@@ -619,6 +619,10 @@ struct UploadTest : PluginRegistryTest
         static size_t read(void * context, char * destination, size_t length)
         {
             auto & self = *static_cast<Source *>(context);
+            {
+                auto lock = std::unique_lock<std::mutex>(self.mutex);
+                self.released.wait_for(lock, std::chrono::seconds(30), [&self]() { return !self.held; });
+            }
             if (self.fail_at <= self.offset)
             {
                 return common::backend_api::OBJECT_WRITE_FAILED;
@@ -635,6 +639,15 @@ struct UploadTest : PluginRegistryTest
             static_cast<Source *>(context)->done.set_value(result);
         }
 
+        void release()
+        {
+            {
+                const auto lock = std::unique_lock<std::mutex>(mutex);
+                held = false;
+            }
+            released.notify_all();
+        }
+
         Code wait()
         {
             auto result = done.get_future();
@@ -647,6 +660,11 @@ struct UploadTest : PluginRegistryTest
         size_t calls = 0;
         size_t fail_at = static_cast<size_t>(-1);
         std::promise<Code> done;
+
+        // while held, read gives no bytes
+        std::mutex mutex;
+        std::condition_variable released;
+        bool held = false;
     };
 
     void TearDown() override
@@ -742,6 +760,28 @@ TEST_F(UploadTest, WriteClientsAreBorrowedApartFromReadClients)
         S3ClientWrapper writer(context, params, true);
         EXPECT_EQ(clients(), 2);
     }
+}
+
+TEST_F(UploadTest, SecondUploadOnABusyClientIsRefused)
+{
+    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+    S3ClientWrapper writer(context, params, true);
+
+    Source first(4096);
+    first.held = true;
+    ASSERT_EQ(writer.upload_start(path.c_str(), first.data.size(), Source::read, &first, Source::ended, &first), Code::Success);
+
+    Source second(10);
+    EXPECT_EQ(writer.upload_start(path.c_str(), second.data.size(), Source::read, &second, Source::ended, &second), Code::BusyError);
+    EXPECT_EQ(second.calls, 0u);
+
+    first.release();
+    EXPECT_EQ(first.wait(), Code::Success);
+    EXPECT_EQ(stored(), first.data);
+
+    Source third(10);
+    ASSERT_EQ(writer.upload_start(path.c_str(), third.data.size(), Source::read, &third, Source::ended, &third), Code::Success);
+    EXPECT_EQ(third.wait(), Code::Success);
 }
 
 TEST_F(UploadTest, StoppedManagerStartsNoUpload)
