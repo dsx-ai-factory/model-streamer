@@ -455,12 +455,6 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
         request.SetChecksumAlgorithm(_client_config.write_checksum);
     }
 
-    if (_uploading->exchange(true))
-    {
-        LOG(ERROR) << "Cannot upload " << path << ": the client has an upload that has not ended";
-        return common::ResponseCode::BusyError;
-    }
-
     const auto handler =
         [done_callback, done_context, uploading = _uploading, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
                                                                  const Aws::S3Crt::Model::PutObjectRequest &,
@@ -479,6 +473,12 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
             uploading->store(false);
             done_callback(done_context, result);
         };
+
+    if (_uploading->exchange(true))
+    {
+        LOG(ERROR) << "Cannot upload " << path << ": the client has an upload that has not ended";
+        return common::ResponseCode::BusyError;
+    }
 
     try
     {

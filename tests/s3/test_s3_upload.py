@@ -50,7 +50,9 @@ def plugin_path():
 class Upload:
     """One object handed to the plugin by a source callback, and the result the plugin reports."""
 
-    def __init__(self, data, fail_at=None, hold=False):
+    alive = []
+
+    def __init__(self, data, fail_at=None, hold=False, then=None):
         self.data = data
         self.offset = 0
         # the source gives no bytes until this is set
@@ -60,9 +62,13 @@ class Upload:
         # the source fails at the first call that starts at or past this offset
         self.fail_at = fail_at
         self.result = None
+        # called by the done callback, on the plugin's thread, before the upload counts as ended
+        self.then = then
         self.ended = threading.Event()
         self.source = SOURCE(self._read)
         self.done = DONE(self._done)
+        # the plugin may call these after a test gave up on the upload
+        Upload.alive.append(self)
 
     def _read(self, _context, destination, length):
         if not self.release.wait(120):
@@ -76,6 +82,8 @@ class Upload:
 
     def _done(self, _context, result):
         self.result = result
+        if self.then is not None:
+            self.then()
         self.ended.set()
 
 
@@ -214,6 +222,27 @@ class TestS3Upload(unittest.TestCase):
         self.assertEqual(second.offset, 0)
 
         self.assertEqual(self.upload(data, len(data)).result, SUCCESS)
+
+    def test_done_callback_starts_the_next_upload(self):
+        first_data = os.urandom(MIB)
+        second_data = os.urandom(20 * MIB)
+        second = Upload(second_data)
+        started = []
+
+        def start_second():
+            started.append(self.plugin.obj_upload_start(
+                self.client, self.path, len(second_data), second.source, None, second.done, None))
+
+        first = Upload(first_data, then=start_second)
+        self.assertEqual(
+            self.plugin.obj_upload_start(self.client, self.path, len(first_data), first.source, None, first.done, None),
+            SUCCESS)
+        self.assertTrue(first.ended.wait(120), "the first upload did not end")
+        self.assertEqual(first.result, SUCCESS)
+        self.assertEqual(started, [SUCCESS])
+        self.assertTrue(second.ended.wait(120), "the second upload did not end")
+        self.assertEqual(second.result, SUCCESS)
+        self.assertEqual(self.stored(), second_data)
 
     def test_upload_carries_a_checksum_unless_it_is_turned_off(self):
         data = os.urandom(20 * MIB)

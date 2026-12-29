@@ -99,7 +99,6 @@ ClientConfiguration::ClientConfiguration(bool write)
     LOG(DEBUG) << "S3 " << (write ? "write " : "") << "target throughput is " << config.throughputTargetGbps << " Gbps per client,"
                << " with a part size of " << config.partSize << " bytes";
 
-    // The settings of the connection, for a client of either kind.
     unsigned long max_connections = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_MAX_CONNECTIONS", 0);
     if (max_connections)
     {

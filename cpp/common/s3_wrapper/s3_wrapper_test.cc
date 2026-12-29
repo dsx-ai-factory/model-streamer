@@ -11,12 +11,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <future>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "common/exception/exception.h"
@@ -652,7 +652,12 @@ struct UploadTest : PluginRegistryTest
         Code wait()
         {
             auto result = done.get_future();
-            EXPECT_EQ(result.wait_for(std::chrono::seconds(30)), std::future_status::ready);
+            if (result.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
+            {
+                // The plugin may still call this source, so the test cannot go on and free it.
+                ADD_FAILURE() << "the upload did not end";
+                std::abort();
+            }
             return result.get();
         }
 
@@ -785,6 +790,34 @@ TEST_F(UploadTest, SecondUploadOnABusyClientIsRefused)
     EXPECT_EQ(third.wait(), Code::Success);
 }
 
+// The plugin frees the client before the done callback, so the callback may start the client's next upload.
+TEST_F(UploadTest, DoneCallbackStartsTheNextUpload)
+{
+    struct Chain
+    {
+        static void first_ended(void * context, Code result)
+        {
+            auto & self = *static_cast<Chain *>(context);
+            self.started = self.writer.upload_start(self.path.c_str(), self.second.data.size(), Source::read, &self.second, Source::ended, &self.second);
+            Source::ended(&self.first, result);
+        }
+
+        S3ClientWrapper & writer;
+        const std::string & path;
+        Source first{4096};
+        Source second{10};
+        Code started = Code::UnknownError;
+    };
+
+    S3ClientWrapper writer(BackendContext::make(ObjectPluginType::ObjStorageS3), params, true);
+    Chain chain{writer, path};
+    ASSERT_EQ(writer.upload_start(path.c_str(), chain.first.data.size(), Source::read, &chain.first, Chain::first_ended, &chain), Code::Success);
+    EXPECT_EQ(chain.first.wait(), Code::Success);
+    EXPECT_EQ(chain.started, Code::Success);
+    EXPECT_EQ(chain.second.wait(), Code::Success);
+    EXPECT_EQ(stored(), chain.second.data);
+}
+
 TEST_F(UploadTest, StoppedManagerStartsNoUpload)
 {
     auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
@@ -798,17 +831,23 @@ TEST_F(UploadTest, StoppedManagerStartsNoUpload)
 // A plugin that lacks any entry point of the write feature still loads and reads; only a write client is refused.
 TEST_F(UploadTest, PluginWithoutTheWriteFeature)
 {
-    for (const auto & [has_write_client, has_upload_start] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}})
+    struct Lacks
+    {
+        bool write_client;
+        bool upload_start;
+    };
+
+    for (const auto lacks : {Lacks{true, true}, Lacks{false, true}, Lacks{true, false}})
     {
         PluginRegistry::instance().reset();
-        PluginRegistry::instance().set_loader([=](const ObjectPluginType & type)
+        PluginRegistry::instance().set_loader([lacks](const ObjectPluginType & type)
         {
             auto library = std::make_shared<PluginLibrary>(type);
-            if (!has_write_client)
+            if (lacks.write_client)
             {
                 library->api.manager_get_write_client = nullptr;
             }
-            if (!has_upload_start)
+            if (lacks.upload_start)
             {
                 library->api.upload_start = nullptr;
             }
