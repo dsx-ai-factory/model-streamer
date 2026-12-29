@@ -129,8 +129,9 @@ void PluginLibrary::resolve_api()
     // Resolve every plugin entry point once, here, instead of per call. dlsym takes the process-wide
     // dynamic-linker lock, so resolving on the hot read/response path would serialize all workers on it.
     //
-    // Every entry point is required, so a missing one fails the load - fail fast, before any client is
-    // created or any read is submitted (this makes resolve_api a full-API conformance check on the plugin).
+    // Every entry point outside a feature is required, so a missing one fails the load - fail fast, before
+    // any client is created or any read is submitted (this makes resolve_api a conformance check on the
+    // plugin).
     // dlsym throws a bare std::exception for a missing symbol, which the client-build catch (in
     // ObjectStorageWorker) would only see as a generic UnknownError; wrap it as a typed ObjPluginLoadError so
     // the failure is attributed to the plugin (an incomplete / ABI-mismatched library).
@@ -162,6 +163,7 @@ void PluginLibrary::resolve_api()
     require(api.get_backend_shutdown_policy, "obj_get_backend_shutdown_policy");
     require(api.get_backend_config,          "obj_get_backend_config");
 
+    // An entry point of a feature: a plugin that lacks it loads without the feature, see PluginApi.
     auto optional = [this](auto & fn, const char * name)
     {
         using Fn = typename std::remove_reference<decltype(fn)>::type;
@@ -490,9 +492,9 @@ S3ClientWrapper::~S3ClientWrapper()
 
 void * S3ClientWrapper::create_client(const Params & params, bool write)
 {
-    if (write && !_context->api().uploads())
+    if (write && !_context->api().supports_write())
     {
-        LOG(ERROR) << "The " << _context->type().name() << " plugin does not upload";
+        LOG(ERROR) << "The " << _context->type().name() << " plugin does not support writing";
         throw Exception(ResponseCode::InvalidParameterError);
     }
 
@@ -544,7 +546,7 @@ common::ResponseCode S3ClientWrapper::upload_start(const char * path, size_t tot
                                                    backend_api::ObjectWriteSource_t source_callback, void * source_context,
                                                    backend_api::ObjectWriteDone_t done_callback, void * done_context)
 {
-    if (_context->api().upload_start == nullptr)
+    if (!_context->api().supports_write())
     {
         return common::ResponseCode::InvalidParameterError;
     }

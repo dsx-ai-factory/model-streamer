@@ -204,7 +204,11 @@ ResponseCode_t obj_manager_stop(ObjectManagerHandle_t manager);
 /** Destroys an idle manager; BusyError leaves it intact while clients are borrowed or being created. */
 ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
 
-// --- Uploads ---
+// --- Features ---
+// The entry points below come in groups, one for each feature. A plugin supports a feature when it has
+// every entry point of the group; a plugin that lacks any of them is loaded without the feature.
+
+// --- Feature: write (obj_manager_get_write_client, obj_upload_start) ---
 
 // Copies the next bytes of the object, in order, into destination and returns how many it copied.
 // It may block until it has length bytes. Fewer than length ends an object whose size was not given, and
@@ -217,7 +221,7 @@ constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
 using ObjectWriteDone_t = void (*)(void* done_context, ResponseCode_t result);
 
 /**
- * Optional. Like obj_manager_get_client, for a client that uploads. A manager never hands such a client
+ * Like obj_manager_get_client, for a client that uploads. A manager never hands such a client
  * to obj_manager_get_client. Released with obj_release_client, and only after the done_callback of an
  * upload it has started.
  */
@@ -229,7 +233,7 @@ ResponseCode_t obj_manager_get_write_client(
 );
 
 /**
- * Optional. Starts the upload of one object and returns. A client runs one upload at a time: BusyError
+ * Starts the upload of one object and returns. A client runs one upload at a time: BusyError
  * until the done_callback of the upload before.
  * - client_handle - a client from obj_manager_get_write_client
  * - path - full URI of the object

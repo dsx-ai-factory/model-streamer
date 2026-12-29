@@ -16,6 +16,7 @@
 #include <optional>
 #include <thread>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/exception/exception.h"
@@ -794,28 +795,38 @@ TEST_F(UploadTest, StoppedManagerStartsNoUpload)
     EXPECT_EQ(s3->dlsym<size_t(*)()>("runai_mock_s3_uploads")(), 0u);
 }
 
-// A plugin without the upload entry points still loads and reads; only a write client is refused.
-TEST_F(UploadTest, PluginWithoutUploadEntryPoints)
+// A plugin that lacks any entry point of the write feature still loads and reads; only a write client is refused.
+TEST_F(UploadTest, PluginWithoutTheWriteFeature)
 {
-    PluginRegistry::instance().set_loader([](const ObjectPluginType & type)
+    for (const auto & [has_write_client, has_upload_start] : {std::pair{false, false}, std::pair{true, false}, std::pair{false, true}})
     {
-        auto library = std::make_shared<PluginLibrary>(type);
-        library->api.manager_get_write_client = nullptr;
-        library->api.upload_start = nullptr;
-        return library;
-    });
+        PluginRegistry::instance().reset();
+        PluginRegistry::instance().set_loader([=](const ObjectPluginType & type)
+        {
+            auto library = std::make_shared<PluginLibrary>(type);
+            if (!has_write_client)
+            {
+                library->api.manager_get_write_client = nullptr;
+            }
+            if (!has_upload_start)
+            {
+                library->api.upload_start = nullptr;
+            }
+            return library;
+        });
 
-    auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
-    EXPECT_FALSE(context->api().uploads());
-    EXPECT_NO_THROW(S3ClientWrapper(context, params));
-    try
-    {
-        S3ClientWrapper writer(context, params, true);
-        FAIL() << "expected a write client to be refused";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.error(), Code::InvalidParameterError);
+        auto context = BackendContext::make(ObjectPluginType::ObjStorageS3);
+        EXPECT_FALSE(context->api().supports_write());
+        EXPECT_NO_THROW(S3ClientWrapper(context, params));
+        try
+        {
+            S3ClientWrapper writer(context, params, true);
+            FAIL() << "expected a write client to be refused";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.error(), Code::InvalidParameterError);
+        }
     }
 }
 

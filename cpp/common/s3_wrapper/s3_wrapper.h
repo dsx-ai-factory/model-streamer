@@ -84,11 +84,11 @@ struct PluginApi
    common::backend_api::ObjectShutdownPolicy_t (*get_backend_shutdown_policy)() = nullptr;
    common::backend_api::ResponseCode_t (*get_backend_config)(common::backend_api::ObjectBackendHandle_t, const char*, char*, unsigned int*) = nullptr;
 
-   // Optional: null in a plugin that does not upload.
+   // The write feature. A pointer is null when the plugin lacks the entry point.
    common::ResponseCode (*manager_get_write_client)(common::backend_api::ObjectManagerHandle_t, common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
    common::ResponseCode (*upload_start)(common::backend_api::ObjectClientHandle_t, const char*, size_t, common::backend_api::ObjectWriteSource_t, void*, common::backend_api::ObjectWriteDone_t, void*) = nullptr;
 
-   bool uploads() const { return manager_get_write_client != nullptr && upload_start != nullptr; }
+   bool supports_write() const { return manager_get_write_client != nullptr && upload_start != nullptr; }
 };
 
 // One loaded object storage plugin library and its resolved entry points. Immutable after construction.
@@ -223,7 +223,7 @@ struct S3ClientWrapper
       };
 
       // Builds a client from the streamer's backend context.
-      // write: a client that uploads; throws InvalidParameterError when the plugin does not upload.
+      // write: a client that uploads; throws InvalidParameterError when the plugin does not support writing.
       S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params, bool write = false);
 
       // Builds a client from a context of its own, made for the plugin that params.uri selects.
