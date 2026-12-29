@@ -284,6 +284,10 @@ TEST(Creation, Invalid_Parameter_Is_Logged)
     utils::temp::Env to_stderr("RUNAI_STREAMER_LOG_TO_STDERR", "1");
     utils::temp::Env level("RUNAI_STREAMER_LOG_LEVEL", "ERROR");
 
+    // Both take precedence over RUNAI_STREAMER_CONCURRENCY, which is then never read.
+    utils::temp::UnsetEnv fs_queue_depth("RUNAI_STREAMER_FS_QUEUE_DEPTH");
+    utils::temp::UnsetEnv obj_concurrency("RUNAI_STREAMER_OBJ_CONCURRENCY");
+
     for (const auto & [name, value] : std::vector<std::pair<std::string, std::string>>{
              { "RUNAI_STREAMER_CONCURRENCY", "abc" },
              { "RUNAI_STREAMER_CONCURRENCY", "-1" },
