@@ -112,6 +112,9 @@ struct S3Client : S3ClientBase
  private:
     std::atomic<bool> _stop;
     const bool _write;
+
+    // Shared with the completion of an upload, which can run after this object's last use by its caller.
+    const std::shared_ptr<std::atomic<bool>> _uploading = std::make_shared<std::atomic<bool>>(false);
     const bool _application_retries_enabled;   // RUNAI_STREAMER_S3_TIMEOUT > 0, cached at client creation
     const bool _zero_copy;                     // RUNAI_STREAMER_S3_ZERO_COPY, default on, cached at client creation
     ClientConfiguration _client_config;

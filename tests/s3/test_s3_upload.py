@@ -16,6 +16,7 @@ import boto3
 from botocore.exceptions import ClientError
 
 SUCCESS = 0
+BUSY = 9
 FAILED = ctypes.c_size_t(-1).value
 MIB = 1024 * 1024
 
@@ -48,9 +49,13 @@ def plugin_path():
 class Upload:
     """One object handed to the plugin by a source callback, and the result the plugin reports."""
 
-    def __init__(self, data, fail_at=None):
+    def __init__(self, data, fail_at=None, hold=False):
         self.data = data
         self.offset = 0
+        # the source gives no bytes until this is set
+        self.release = threading.Event()
+        if not hold:
+            self.release.set()
         # the source fails at the first call that starts at or past this offset
         self.fail_at = fail_at
         self.result = None
@@ -59,6 +64,7 @@ class Upload:
         self.done = DONE(self._done)
 
     def _read(self, _context, destination, length):
+        self.release.wait()
         if self.fail_at is not None and self.offset >= self.fail_at:
             return FAILED
         count = min(length, len(self.data) - self.offset)
@@ -175,6 +181,27 @@ class TestS3Upload(unittest.TestCase):
         upload = self.upload(data, len(data))
         self.assertEqual(upload.result, SUCCESS)
         self.assertEqual(self.stored(), data)
+
+    def test_second_upload_on_a_busy_client_is_refused(self):
+        data = os.urandom(20 * MIB)
+        first = Upload(data, hold=True)
+        self.assertEqual(
+            self.plugin.obj_upload_start(self.client, self.path, len(data), first.source, None, first.done, None),
+            SUCCESS)
+
+        second = Upload(data)
+        self.assertEqual(
+            self.plugin.obj_upload_start(self.client, self.path, len(data), second.source, None, second.done, None),
+            BUSY)
+
+        first.release.set()
+        self.assertTrue(first.ended.wait(120), "the upload did not end")
+        self.assertEqual(first.result, SUCCESS)
+        self.assertEqual(self.stored(), data)
+        self.assertFalse(second.ended.is_set(), "a refused upload has no done callback")
+        self.assertEqual(second.offset, 0)
+
+        self.assertEqual(self.upload(data, len(data)).result, SUCCESS)
 
     def test_denied_access_is_reported_by_the_done_callback(self):
         params = (ConfigParam * 3)(

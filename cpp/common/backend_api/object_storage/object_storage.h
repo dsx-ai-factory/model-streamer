@@ -196,6 +196,8 @@ ResponseCode_t obj_wait_for_completions(
 /**
  * Stops this manager and its clients, waking completion waiters and refusing new borrows.
  * Cancellation is best effort; completions may still arrive for reads already in flight.
+ * An upload that is running is not ended: its caller ends it by returning OBJECT_WRITE_FAILED from
+ * source_callback. obj_upload_start returns FinishedError after the stop.
  */
 ResponseCode_t obj_manager_stop(ObjectManagerHandle_t manager);
 
@@ -215,7 +217,8 @@ using ObjectWriteDone_t = void (*)(void* done_context, ResponseCode_t result);
 
 /**
  * Optional. Like obj_manager_get_client, for a client that uploads. A manager never hands such a client
- * to obj_manager_get_client. Released with obj_release_client.
+ * to obj_manager_get_client. Released with obj_release_client, and only after the done_callback of an
+ * upload it has started.
  */
 ResponseCode_t obj_manager_get_write_client(
     ObjectManagerHandle_t manager,
@@ -225,7 +228,8 @@ ResponseCode_t obj_manager_get_write_client(
 );
 
 /**
- * Optional. Starts the upload of one object and returns; a client runs one upload at a time.
+ * Optional. Starts the upload of one object and returns. A client runs one upload at a time: BusyError
+ * until the done_callback of the upload before.
  * - client_handle - a client from obj_manager_get_write_client
  * - path - full URI of the object
  * - total_size - size of the object in bytes, or 0 when it is not known

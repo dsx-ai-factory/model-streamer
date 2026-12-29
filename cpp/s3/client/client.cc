@@ -522,8 +522,14 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
     }
     request.SetBody(Aws::MakeShared<SourceStream>("RunaiUpload", source_callback, source_context, total_size));
 
+    if (_uploading->exchange(true))
+    {
+        LOG(ERROR) << "Cannot upload " << path << ": the client has an upload that has not ended";
+        return common::ResponseCode::BusyError;
+    }
+
     _client->PutObjectAsync(request,
-        [done_callback, done_context, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
+        [done_callback, done_context, uploading = _uploading, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
                                                                  const Aws::S3Crt::Model::PutObjectRequest &,
                                                                  const Aws::S3Crt::Model::PutObjectOutcome & outcome,
                                                                  const std::shared_ptr<const Aws::Client::AsyncCallerContext> &)
@@ -536,6 +542,8 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
                            << " (http_status=" << static_cast<int>(err.GetResponseCode()) << ")";
                 result = common::ResponseCode::FileAccessError;
             }
+            // Before the callback: its receiver may start the client's next upload from it.
+            uploading->store(false);
             done_callback(done_context, result);
         });
 
