@@ -186,12 +186,21 @@ Positive integer, at most 1024. A larger value is capped, with a warning.
 
 ### RUNAI_STREAMER_FS_DIRECT_ASYNC
 
-Whether `io_uring_direct` hands direct reads to the kernel's io-wq workers (`IOSQE_ASYNC`) on mounts
-backed by a block device (local NVMe, RAID, EBS and other block volumes). This speeds up loads into
-newly allocated host memory.
+Whether the `io_uring` strategies hand reads to the kernel's io-wq workers (`IOSQE_ASYNC`) instead of
+issuing them inline on the streamer's one I/O thread per mount. When on:
 
-Set to `0` to issue every direct read inline, as before. Buffered reads and `libaio_direct` are not
-affected.
+- **Block devices** (local NVMe, RAID, EBS and other block volumes): direct reads go to io-wq. This
+  speeds up loads into newly allocated host memory.
+- **NFS**: direct reads go to io-wq too. An inline direct read on NFS pins its destination and builds
+  one request per page before any RPC goes out, so a deep window is read one request at a time. Each
+  file opened for direct reads is also read through several descriptors (see
+  `RUNAI_STREAMER_FS_DIRECT_FDS`), so the io-wq workers do not all contend on one.
+
+Buffered reads (`io_uring_buffered`, or a file that cannot be read directly) always go to io-wq,
+whatever this is set to, and each file is read through one descriptor.
+
+Set to `0` to issue every direct read inline and read each NFS file through one descriptor, as before.
+`libaio_direct` is not affected.
 
 #### Values accepted
 
@@ -200,6 +209,29 @@ Boolean: `1` or `0`
 #### Default value
 
 `1`
+
+### RUNAI_STREAMER_FS_DIRECT_FDS
+
+How many descriptors each file on NFS is opened with for direct reads, used in turn, under the
+`io_uring` strategies while `RUNAI_STREAMER_FS_DIRECT_ASYNC` is on. The Linux NFS client keeps one lock
+context per open file, so io-wq workers reading through one descriptor contend on it: a 141 GB load
+over NFSv4.2/RDMA reached 16.9 GB/s through one descriptor and 20.9 GB/s through eight, at less than
+a fifth of the CPU. Direct reads only: a buffered file is read through one descriptor.
+
+The descriptors are opened per batch, the part of a file one reader is given in one load, so a file
+split into several batches holds this many for each, in every reader that reads it. Lower it if the
+process is short of descriptors. The extra descriptors are optional: they are limited to a
+quarter of the soft `RLIMIT_NOFILE`, shared by the readers of a mount, and a file that cannot have
+them is read through fewer, with a warning once per load.
+
+#### Values accepted
+
+Integer from 1 to 64. `0` and values above 64 are clamped, with a warning. A negative value is
+rejected with an error.
+
+#### Default value
+
+8
 
 ### RUNAI_STREAMER_FS_WORKERS_PER_MOUNT
 
@@ -524,6 +556,29 @@ On by default. Turning it off yields each tensor as soon as its read finishes.
 #### Default value
 
 `1` (ordered)
+
+### RUNAI_STREAMER_LOG_LEVEL
+
+The minimum level of the streamer's logs. The native engine and the Python package read it
+separately:
+
+| Value | Native engine | Python package (`runai_model_streamer` logger) |
+|---|---|---|
+| Names accepted | `SPAM`, `DEBUG`, `INFO`, `WARNING`, `ERROR`, exactly as written | Level names Python's `logging` knows, such as `DEBUG` or `CRITICAL`; the standard names in any case. `SPAM` is used as `DEBUG` |
+| Unset or empty | `WARNING` | `INFO` |
+| `NOTSET` | `WARNING`, silently | No level of its own: the parent logger's level applies, usually the root's `WARNING` |
+| Any other value | `WARNING`, silently | `INFO`, with an error naming the value |
+
+To see either on stderr, set `RUNAI_STREAMER_LOG_TO_STDERR=1`.
+
+#### Values accepted
+
+Native engine: `SPAM`, `DEBUG`, `INFO`, `WARNING`, `ERROR`, exactly as written. Python package: any
+level name its `logging` knows, plus `SPAM`.
+
+#### Default value
+
+`WARNING` for the native engine, `INFO` for the Python package
 
 ### AWS_ENDPOINT_URL
 

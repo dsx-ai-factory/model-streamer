@@ -1,6 +1,7 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -10,117 +11,102 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
+#include <type_traits>
 
+#include "common/exception/exception.h"
 #include "common/backend_api/object_storage/object_storage.h"
 #include "utils/logging/logging.h"
+#include "utils/scope_guard/scope_guard.h"
 
 namespace runai::llm::streamer::common
 {
 
+template <typename T, const char *ClientType> struct ClientMgr;
+
 class IClient
 {
 public:
-    /**
-     * @brief Virtual destructor.
-     * Essential for any base class that will be managed via a pointer.
-     */
     virtual ~IClient() = default;
 
-    /**
-     * @brief Verifies that the client's credentials have not changed.
-     * @param config The current configuration to check against.
-     * @return True if credentials match, false otherwise.
-     */
+    backend_api::ObjectManagerHandle_t manager() const { return _manager; }
+
     virtual bool verify_credentials(const common::backend_api::ObjectClientConfig_t& config) const = 0;
+
+ private:
+    template <typename T, const char *ClientType> friend struct ClientMgr;
+    backend_api::ObjectManagerHandle_t _manager = nullptr;
 };
 
-// Singleton clients manager for reusing clients of the current object storage bucket
+// Owns the clients borrowed by one streamer.
 
 template <typename T, const char *ClientType>
 struct ClientMgr
 {
-    // This check is performed at compile-time
     static_assert(std::is_base_of<IClient, T>::value, 
                   "Template parameter T must be a class derived from IClient.");
 
-    ~ClientMgr();
+    ClientMgr() = default;
+    ~ClientMgr() = default;
+    ClientMgr(const ClientMgr &) = delete;
 
     ClientMgr<T, ClientType> & operator=(const ClientMgr<T, ClientType> &) = delete;
 
-    static T* pop(const common::backend_api::ObjectClientConfig_t & config);
-    static void push(T* client);
+    T* pop(const common::backend_api::ObjectClientConfig_t & config);
+    void push(T* client);
 
-    static void clear();
+    static ResponseCode destroy(ClientMgr* manager);
 
-    // stop all clients
-    static void stop();
+    void clear();
 
-    // for testing:
-    static unsigned size();
-    static unsigned unused();
+    void stop();
+
+    unsigned size();
+    unsigned unused();
 
  private:
-    ClientMgr();
-
-    static ClientMgr<T, ClientType> & get();
-
     mutable std::mutex _mutex;
+    bool _stopped = false;
+    unsigned _creating_clients = 0;
 
-    // reuse clients of the same bucket
     std::set<T*> _unused_clients;
     std::map<T*, std::unique_ptr<T>> _clients;
 };
 
 template <typename T, const char* ClientType>
-ClientMgr<T, ClientType>::ClientMgr()
-{}
-
-template <typename T, const char* ClientType>
-ClientMgr<T, ClientType>::~ClientMgr()
-{}
-
-template <typename T, const char* ClientType>
-ClientMgr<T, ClientType> & ClientMgr<T, ClientType>::get()
-{
-    static ClientMgr<T, ClientType> __clients_mgr;
-    return __clients_mgr;
-}
-
-template <typename T, const char* ClientType>
 unsigned ClientMgr<T, ClientType>::size()
 {
-    auto & mgr = get();
-
-    const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
-    return mgr._clients.size();
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    return _clients.size();
 }
 
 template <typename T, const char* ClientType>
 unsigned ClientMgr<T, ClientType>::unused()
 {
-    auto & mgr = get();
-
-    const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
-    return mgr._unused_clients.size();
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    return _unused_clients.size();
 }
 
 template <typename T, const char* ClientType>
 T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t & config)
 {
-    auto & mgr = get();
-
+    std::optional<utils::ScopeGuard> creation_finished;
     {
-        const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
+        const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-        auto & unused = mgr._unused_clients;
+        if (_stopped)
+        {
+            throw Exception(ResponseCode::FinishedError);
+        }
+
+        auto & unused = _unused_clients;
         while (!unused.empty())
         {
             auto ptr = *unused.begin();
             unused.erase(unused.begin());
 
-            // Reuse client only if credentials have not changed
             bool verified = false;
             try
             {
@@ -139,19 +125,27 @@ T* ClientMgr<T, ClientType>::pop(const common::backend_api::ObjectClientConfig_t
                 return ptr;
             }
 
-            // release the stale client
-            mgr._clients.erase(ptr);
+            _clients.erase(ptr);
         }
+        creation_finished.emplace([this]()
+        {
+            const auto guard = std::unique_lock<std::mutex>(_mutex);
+            --_creating_clients;
+        });
+        ++_creating_clients;
     }
-
-    // create new client if there are no unused clients for this bucket
 
     LOG(DEBUG) << "Creating client for endpoint " << config.endpoint_url;
     auto client = std::make_unique<T>(config);
 
-    const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    if (_stopped)
+    {
+        throw Exception(ResponseCode::FinishedError);
+    }
     auto ptr = client.get();
-    mgr._clients[ptr] = std::move(client);
+    ptr->_manager = this;
+    _clients[ptr] = std::move(client);
     return ptr;
 }
 
@@ -159,41 +153,59 @@ template <typename T, const char* ClientType>
 void ClientMgr<T, ClientType>::push(T* client)
 {
     LOG(DEBUG) << "Releasing " << ClientType << " client";
-    auto & mgr = get();
-    const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
-    mgr._unused_clients.insert(client);
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    ASSERT(client != nullptr && client->manager() == this);
+    _unused_clients.insert(client);
+}
+
+template <typename T, const char* ClientType>
+ResponseCode ClientMgr<T, ClientType>::destroy(ClientMgr* manager)
+{
+    if (manager == nullptr)
+    {
+        return ResponseCode::Success;
+    }
+    {
+        const auto guard = std::unique_lock<std::mutex>(manager->_mutex);
+        if (manager->_creating_clients != 0 || manager->_clients.size() != manager->_unused_clients.size())
+        {
+            LOG(ERROR) << "Cannot destroy " << ClientType << " manager with borrowed clients or clients being created";
+            return ResponseCode::BusyError;
+        }
+        manager->_stopped = true;
+    }
+    delete manager;
+    return ResponseCode::Success;
 }
 
 template <typename T, const char* ClientType>
 void ClientMgr<T, ClientType>::clear()
 {
     LOG(DEBUG) << "Releasing all " << ClientType << " clients";
-    auto & mgr = get();
 
-    const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-    // verify that all clients are unused
-    unsigned count = mgr._unused_clients.size();
+    unsigned count = _unused_clients.size();
 
-    if (count != mgr._clients.size())
+    if (count != _clients.size())
     {
-        LOG(ERROR) << "There are used " << ClientType << " clients - number of clients is " << mgr._clients.size() << " while number of unused clients is " << count;
+        LOG(ERROR) << "There are used " << ClientType << " clients - number of clients is " << _clients.size() << " while number of unused clients is " << count;
         return;
     }
 
-    mgr._clients.clear();
-    mgr._unused_clients.clear();
+    _clients.clear();
+    _unused_clients.clear();
 }
 
 template <typename T, const char* ClientType>
 void ClientMgr<T, ClientType>::stop()
 {
     LOG(DEBUG) << "Stopping all " << ClientType << " clients";
-    auto & mgr = get();
 
-    const auto guard = std::unique_lock<std::mutex>(mgr._mutex);
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-    for (auto & pair : mgr._clients)
+    _stopped = true;
+    for (auto & pair : _clients)
     {
         pair.second->stop();
     }

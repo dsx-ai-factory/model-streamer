@@ -24,19 +24,33 @@ namespace runai::llm::streamer::impl::gcs
 inline constexpr char GCSClientName[] = "GCS";
 using GCSClientMgr = common::ClientMgr<GCSClient, GCSClientName>;
 
-// In-flight window advertised via obj_get_backend_config("max_inflight_bytes"). Populated
-// when a client is created (GCSClient computes it from its async threadpool size and
-// default_storage_chunk_size). Uniform across clients in a process; SIZE_MAX = unset/unbounded.
-static std::atomic<size_t> g_max_inflight_bytes{static_cast<size_t>(-1)};
+struct BackendState
+{
+    std::atomic<size_t> max_inflight_bytes{static_cast<size_t>(-1)};
+};
 
 common::backend_api::ResponseCode_t obj_open_backend(common::backend_api::ObjectBackendHandle_t* out_backend_handle)
 {
-    // google-cloud-cpp SDK does not require any global initiaization.
-    return common::ResponseCode::Success;
+    if (out_backend_handle == nullptr)
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+    *out_backend_handle = nullptr;
+
+    try
+    {
+        *out_backend_handle = new BackendState;
+        return common::ResponseCode::Success;
+    }
+    catch (const std::exception &)
+    {
+        return common::ResponseCode::UnknownError;
+    }
 }
 
 common::backend_api::ResponseCode_t obj_close_backend(common::backend_api::ObjectBackendHandle_t backend_handle)
 {
+    delete static_cast<BackendState *>(backend_handle);
     return common::ResponseCode::Success;
 }
 
@@ -45,14 +59,14 @@ common::backend_api::ObjectShutdownPolicy_t obj_get_backend_shutdown_policy()
     return common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT;
 }
 
-common::backend_api::ResponseCode_t obj_get_backend_config(common::backend_api::ObjectBackendHandle_t /* backend_handle */,
+common::backend_api::ResponseCode_t obj_get_backend_config(common::backend_api::ObjectBackendHandle_t backend_handle,
                                                            const char* key,
                                                            char* out_value_buffer,
                                                            unsigned int* in_out_buffer_len)
 {
     try
     {
-        if (!key || !out_value_buffer || !in_out_buffer_len)
+        if (!backend_handle || !key || !out_value_buffer || !in_out_buffer_len)
         {
             LOG(ERROR) << "obj_get_backend_config called with null argument(s)";
             return common::ResponseCode::UnknownError;
@@ -61,7 +75,7 @@ common::backend_api::ResponseCode_t obj_get_backend_config(common::backend_api::
         if (std::strcmp(key, "max_inflight_bytes") == 0)
         {
             char tmp[32];
-            const int n = std::snprintf(tmp, sizeof(tmp), "%zu", g_max_inflight_bytes.load());
+            const int n = std::snprintf(tmp, sizeof(tmp), "%zu", static_cast<BackendState *>(backend_handle)->max_inflight_bytes.load());
             if (n < 0 || n >= static_cast<int>(sizeof(tmp)))
             {
                 LOG(ERROR) << "Failed to format max_inflight_bytes value";
@@ -90,15 +104,40 @@ common::backend_api::ResponseCode_t obj_get_backend_config(common::backend_api::
     return common::ResponseCode::UnknownError;
 }
 
-common::backend_api::ResponseCode_t obj_create_client(common::backend_api::ObjectBackendHandle_t backend_handle,
+common::backend_api::ResponseCode_t obj_create_manager(common::backend_api::ObjectManagerHandle_t* out_manager)
+{
+    if (out_manager == nullptr)
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+    *out_manager = nullptr;
+    try
+    {
+        *out_manager = new GCSClientMgr;
+        return common::ResponseCode::Success;
+    }
+    catch (const std::exception &)
+    {
+        return common::ResponseCode::UnknownError;
+    }
+}
+
+common::backend_api::ResponseCode_t obj_manager_get_client(common::backend_api::ObjectManagerHandle_t manager,
+                                                       common::backend_api::ObjectBackendHandle_t backend_handle,
                                                        const common::backend_api::ObjectClientConfig_t* client_initial_config,
                                                        common::backend_api::ObjectClientHandle_t* out_client_handle)
 {
     common::ResponseCode ret = common::ResponseCode::Success;
     try
     {
-        *out_client_handle = GCSClientMgr::pop(*client_initial_config);
-        g_max_inflight_bytes.store(static_cast<GCSClient *>(*out_client_handle)->max_inflight_bytes());
+        if (!manager || !backend_handle || !client_initial_config || !out_client_handle)
+        {
+            return common::ResponseCode::InvalidParameterError;
+        }
+        *out_client_handle = nullptr;
+        auto client = static_cast<GCSClientMgr *>(manager)->pop(*client_initial_config);
+        *out_client_handle = client;
+        static_cast<BackendState *>(backend_handle)->max_inflight_bytes.store(client->max_inflight_bytes());
     }
     catch(const common::Exception & e)
     {
@@ -115,14 +154,15 @@ common::backend_api::ResponseCode_t obj_create_client(common::backend_api::Objec
     return ret;
 }
 
-common::backend_api::ResponseCode_t obj_remove_client(common::backend_api::ObjectClientHandle_t client_handle)
+common::backend_api::ResponseCode_t obj_release_client(common::backend_api::ObjectClientHandle_t client_handle)
 {
     common::ResponseCode ret = common::ResponseCode::Success;
     try
     {
         if (client_handle)
         {
-           GCSClientMgr::push(static_cast<GCSClient *>(client_handle));
+            auto client = static_cast<GCSClient *>(client_handle);
+            static_cast<GCSClientMgr *>(client->manager())->push(client);
         }
     }
     catch(const std::exception & e)
@@ -133,12 +173,12 @@ common::backend_api::ResponseCode_t obj_remove_client(common::backend_api::Objec
     return ret;
 }
 
-common::backend_api::ResponseCode_t obj_remove_all_clients()
+common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::ObjectManagerHandle_t manager)
 {
     common::ResponseCode ret = common::ResponseCode::Success;
     try
     {
-        GCSClientMgr::clear();
+        ret = GCSClientMgr::destroy(static_cast<GCSClientMgr *>(manager));
     }
     catch(const std::exception & e)
     {
@@ -148,12 +188,16 @@ common::backend_api::ResponseCode_t obj_remove_all_clients()
     return ret;
 }
 
-common::backend_api::ResponseCode_t obj_cancel_all_reads()
+common::backend_api::ResponseCode_t obj_manager_stop(common::backend_api::ObjectManagerHandle_t manager)
 {
     common::ResponseCode ret = common::ResponseCode::Success;
     try
     {
-        GCSClientMgr::stop();
+        if (!manager)
+        {
+            return common::ResponseCode::InvalidParameterError;
+        }
+        static_cast<GCSClientMgr *>(manager)->stop();
     }
     catch(const std::exception & e)
     {
