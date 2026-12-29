@@ -91,7 +91,7 @@ struct Streamer
  
     // Opens path for writing; total_size of 0 means the size is not known. Does not contact the store.
     // WriteDisabled unless writing is enabled, InvalidParameterError for a path that is not an object
-    // storage URI or whose plugin does not upload, WriteLimitReached at the limit of open handles.
+    // storage URI or whose plugin does not support writing, WriteLimitReached at the limit of open handles.
     common::ResponseCode write_open(const std::string & path, size_t total_size, WriteHandle * out_handle);
 
     // Hands over ranges to write, each to the handle it names. One response is issued per range, when its
