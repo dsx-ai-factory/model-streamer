@@ -18,14 +18,13 @@
 
 #include <cstring>
 #include <algorithm>
-#include <stdexcept>
-#include <streambuf>
 #include <string>
 #include <utility>
 #include <optional>
 
 #include "common/backend_api/object_storage/object_storage.h"
 #include "s3/client/client.h"
+#include "s3/source_stream/source_stream.h"
 
 #include "common/exception/exception.h"
 
@@ -426,76 +425,6 @@ common::backend_api::ResponseCode_t S3Client::async_read(const char* path,
 
     return _stop ? common::ResponseCode::FinishedError : common::ResponseCode::Success;
 }
-
-namespace
-{
-
-// The body of an upload: forward only, each read asks the source callback for the bytes.
-class SourceBuf : public std::streambuf
-{
- public:
-    SourceBuf(common::backend_api::ObjectWriteSource_t source_callback, void * source_context, size_t total_size) :
-        _source_callback(source_callback),
-        _source_context(source_context),
-        _left(total_size == 0 ? static_cast<size_t>(-1) : total_size)
-    {}
-
- protected:
-    std::streamsize xsgetn(char * destination, std::streamsize count) override
-    {
-        const auto wanted = std::min(static_cast<size_t>(count), _left);
-        if (wanted == 0)
-        {
-            return 0;
-        }
-
-        const auto copied = _source_callback(_source_context, destination, wanted);
-        if (copied == common::backend_api::OBJECT_WRITE_FAILED || copied > wanted)
-        {
-            // The istream catches it and reports a failed read; a short read would end the object instead.
-            throw std::runtime_error("upload source failed");
-        }
-        if (copied < wanted)
-        {
-            _left = 0;
-        }
-        else if (_left != static_cast<size_t>(-1))
-        {
-            _left -= copied;
-        }
-        return static_cast<std::streamsize>(copied);
-    }
-
-    int_type underflow() override
-    {
-        if (xsgetn(&_one, 1) != 1)
-        {
-            return traits_type::eof();
-        }
-        setg(&_one, &_one, &_one + 1);
-        return traits_type::to_int_type(_one);
-    }
-
- private:
-    const common::backend_api::ObjectWriteSource_t _source_callback;
-    void * const _source_context;
-    size_t _left;
-    char _one = 0;
-};
-
-struct SourceStream : Aws::IOStream
-{
-    SourceStream(common::backend_api::ObjectWriteSource_t source_callback, void * source_context, size_t total_size) :
-        Aws::IOStream(nullptr),
-        buffer(source_callback, source_context, total_size)
-    {
-        rdbuf(&buffer);
-    }
-
-    SourceBuf buffer;
-};
-
-} // namespace
 
 common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
                                             common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
