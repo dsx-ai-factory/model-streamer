@@ -12,6 +12,7 @@
 #include <climits>
 #include <functional>
 #include <stdexcept>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -267,7 +268,7 @@ TEST(Getenv, Parse_Errors_Name_The_Variable)
         return std::string();
     };
 
-    for (const std::string value : { "abc", "12abc", "", "99999999999999999999999" })
+    for (const std::string value : { "abc", "12abc", "" })
     {
         temp::Env env(name, value);
         const auto expected = name + "=" + value + " is not";
@@ -283,6 +284,35 @@ TEST(Getenv, Parse_Errors_Name_The_Variable)
         unsigned long ul = 0;
         EXPECT_NE(message([&] { try_getenv<unsigned long>(name, ul); }).find(expected), std::string::npos) << value;
     }
+}
+
+// A number too large for its type is reported as out of range, not as "not an integer".
+TEST(Getenv, Too_Large_Is_Out_Of_Range)
+{
+    const std::string name = "RUNAI_STREAMER_TEST_" + random::string();
+    const std::string value = "99999999999999999999999";
+    temp::Env env(name, value);
+
+    const auto message = [&](const auto & read)
+    {
+        try
+        {
+            read();
+        }
+        catch (const std::invalid_argument & e)
+        {
+            return std::string(e.what());
+        }
+        ADD_FAILURE() << "no invalid_argument";
+        return std::string();
+    };
+
+    EXPECT_EQ(message([&] { getenv<int>(name); }),
+              name + "=" + value + " is out of range (at most " + std::to_string(std::numeric_limits<int>::max()) + ")");
+    EXPECT_EQ(message([&] { getenv<unsigned long>(name, 1UL); }),
+              name + "=" + value + " is out of range (at most " +
+                  std::to_string(std::numeric_limits<unsigned long>::max()) + ")");
+    EXPECT_EQ(message([&] { getenv<bool>(name, true); }), name + "=" + value + " is not a boolean (1 or 0)");
 }
 
 // Booleans are 1 or 0, as the documentation says; anything else is rejected with a message that says so.

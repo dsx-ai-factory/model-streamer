@@ -287,6 +287,11 @@ TEST(Creation, Invalid_Parameter_Is_Logged)
     for (const auto & [name, value] : std::vector<std::pair<std::string, std::string>>{
              { "RUNAI_STREAMER_CONCURRENCY", "abc" },
              { "RUNAI_STREAMER_CONCURRENCY", "-1" },
+             { "RUNAI_STREAMER_CONCURRENCY", "0" },
+             { "RUNAI_STREAMER_OBJ_CONCURRENCY", "0" },
+             { "RUNAI_STREAMER_CHUNK_BYTESIZE", "0" },
+             { "RUNAI_STREAMER_FS_CHUNK_BYTESIZE", "0" },
+             { "RUNAI_STREAMER_CONCURRENCY", "99999999999999999999" },
              { "RUNAI_STREAMER_FS_REGISTER_BUFFERS", "true" } })
     {
         utils::temp::Env env(name, value);
