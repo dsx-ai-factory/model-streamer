@@ -23,10 +23,11 @@ namespace runai::llm::streamer::impl::s3
 // (in MiB) overrides it directly.
 size_t inflight_window_bytes(size_t chunk_bytesize, double target_gbps);
 
-// Defaults of a client that uploads; RUNAI_STREAMER_S3_WRITE_PART_SIZE (bytes) and
-// RUNAI_STREAMER_S3_WRITE_TARGET_GBPS override them.
+// Defaults of a client that uploads; RUNAI_STREAMER_S3_WRITE_PART_SIZE (bytes),
+// RUNAI_STREAMER_S3_WRITE_TARGET_GBPS and RUNAI_STREAMER_S3_WRITE_MAX_RETRIES override them.
 constexpr unsigned long default_write_part_bytesize = 16UL * 1024 * 1024;
 constexpr unsigned long default_write_target_gbps = 50;
+constexpr unsigned long default_write_max_retries = 10;
 
 struct ClientConfiguration
 {

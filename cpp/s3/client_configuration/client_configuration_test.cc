@@ -99,4 +99,41 @@ TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Part_Size_And_Target)
     EXPECT_NE(read.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
 }
 
+TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Retry_Limit)
+{
+    using Strategy = Aws::S3Crt::S3CrtClientConfiguration::CrtRetryStrategyConfig::CrtRetryStrategyType;
+
+    utils::temp::UnsetEnv write_retries(std::string("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES"));
+    utils::temp::UnsetEnv read_retries(std::string("RUNAI_STREAMER_S3_MAX_RETRIES"));
+
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::EXPONENTIAL_BACKOFF);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.config.maxRetries, default_write_max_retries);
+
+        const ClientConfiguration read;
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::NOT_SET);
+    }
+
+    utils::temp::Env read_limit(std::string("RUNAI_STREAMER_S3_MAX_RETRIES"), 3UL);
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.config.maxRetries, default_write_max_retries) << "the read variable does not reach a write client";
+
+        const ClientConfiguration read;
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::EXPONENTIAL_BACKOFF);
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.config.maxRetries, 3u);
+    }
+
+    utils::temp::Env write_limit(std::string("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES"), 25UL);
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::EXPONENTIAL_BACKOFF);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.config.maxRetries, 25u);
+
+        const ClientConfiguration read;
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.config.maxRetries, 3u) << "the write variable does not reach a read client";
+    }
+}
+
 }

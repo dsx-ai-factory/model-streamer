@@ -51,10 +51,11 @@ ClientConfiguration::ClientConfiguration(bool write)
         config.partSize = part_size;
     }
 
+    using RetryStrategyType = Aws::S3Crt::S3CrtClientConfiguration::CrtRetryStrategyConfig::CrtRetryStrategyType;
+
     unsigned long max_retries = 0;
-    if (utils::try_getenv("RUNAI_STREAMER_S3_MAX_RETRIES", max_retries))
+    if (!write && utils::try_getenv("RUNAI_STREAMER_S3_MAX_RETRIES", max_retries))
     {
-        using RetryStrategyType = Aws::S3Crt::S3CrtClientConfiguration::CrtRetryStrategyConfig::CrtRetryStrategyType;
         config.crtRetryStrategyConfig.crtRetryStrategyType = RetryStrategyType::EXPONENTIAL_BACKOFF;
         config.crtRetryStrategyConfig.config.maxRetries = static_cast<size_t>(max_retries);
         if (max_retries == 0)
@@ -86,6 +87,12 @@ ClientConfiguration::ClientConfiguration(bool write)
 
         // The body of an upload is a forward-only stream, which the SDK cannot measure by seeking.
         config.contentLengthConfiguration = Aws::S3Crt::ClientConfiguration::CONTENT_LENGTH_CONFIGURATION::SKIP_CONTENT_LENGTH;
+
+        // Nothing above the client retries an upload: when the client gives up on a part, the whole object fails.
+        const auto write_max_retries = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES", default_write_max_retries);
+        config.crtRetryStrategyConfig.crtRetryStrategyType = RetryStrategyType::EXPONENTIAL_BACKOFF;
+        config.crtRetryStrategyConfig.config.maxRetries = static_cast<size_t>(write_max_retries);
+        LOG(DEBUG) << "S3 write maximum retries per part is set to " << write_max_retries;
     }
 
     LOG(DEBUG) << "S3 " << (write ? "write " : "") << "target throughput is " << config.throughputTargetGbps << " Gbps per client,"
