@@ -594,9 +594,9 @@ common::ResponseCode Streamer::write_open(const std::string & path, size_t total
 
     // Loads the plugin, which is local, and sets up the teardown of its clients. The store is not contacted.
     handle_s3(0, path);
-    if (!_backend_slot->get_or_create(uri)->api().uploads())
+    if (!_backend_slot->get_or_create(uri)->api().supports_write())
     {
-        LOG(ERROR) << "Cannot open " << path << " for writing: its object storage plugin does not upload";
+        LOG(ERROR) << "Cannot open " << path << " for writing: its object storage plugin does not support writing";
         return common::ResponseCode::InvalidParameterError;
     }
 
