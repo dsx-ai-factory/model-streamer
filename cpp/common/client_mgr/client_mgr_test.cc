@@ -62,6 +62,7 @@ struct Helper : IClient
     }
 
     explicit Helper(const common::backend_api::ObjectClientConfig_t & config, bool write = false) :
+        IClient(write),
         write(write),
         endpoint_url(to_optional(config.endpoint_url)),
         initial_params(copy_params(config)),

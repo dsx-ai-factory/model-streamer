@@ -118,7 +118,8 @@ bool parse_use_virtual_addressing(const char * value)
     throw common::Exception(common::ResponseCode::InvalidParameterError);
 }
 
-S3ClientBase::S3ClientBase(const common::backend_api::ObjectClientConfig_t & config) :
+S3ClientBase::S3ClientBase(const common::backend_api::ObjectClientConfig_t & config, bool write) :
+    common::IClient(write),
     _endpoint(convert(config.endpoint_url)),
     _chunk_bytesize(config.default_storage_chunk_size)
 {
@@ -205,9 +206,8 @@ bool S3ClientBase::verify_credentials(const common::backend_api::ObjectClientCon
 }
 
 S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config, bool write) :
-    S3ClientBase(config),
+    S3ClientBase(config, write),
     _stop(false),
-    _write(write),
     _application_retries_enabled(utils::getenv<unsigned long>("RUNAI_STREAMER_S3_TIMEOUT", 0UL) > 0),
     _zero_copy(utils::getenv<bool>("RUNAI_STREAMER_S3_ZERO_COPY", true)),
     _client_config(write),
@@ -501,7 +501,7 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
                                             common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
                                             common::backend_api::ObjectWriteDone_t done_callback, void* done_context)
 {
-    if (!_write || path == nullptr || source_callback == nullptr || done_callback == nullptr)
+    if (!write_client() || path == nullptr || source_callback == nullptr || done_callback == nullptr)
     {
         return common::ResponseCode::InvalidParameterError;
     }

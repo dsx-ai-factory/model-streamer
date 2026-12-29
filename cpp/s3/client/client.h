@@ -48,7 +48,7 @@ bool parse_use_virtual_addressing(const char * value);
 
 struct S3ClientBase : common::IClient
 {
-    S3ClientBase(const common::backend_api::ObjectClientConfig_t & config);
+    explicit S3ClientBase(const common::backend_api::ObjectClientConfig_t & config, bool write = false);
 
      // verify that clien's credentials have not change
     bool verify_credentials(const common::backend_api::ObjectClientConfig_t & config) const;
@@ -111,7 +111,6 @@ struct S3Client : S3ClientBase
 
  private:
     std::atomic<bool> _stop;
-    const bool _write;
 
     // Shared with the completion of an upload, which can run after this object's last use by its caller.
     const std::shared_ptr<std::atomic<bool>> _uploading = std::make_shared<std::atomic<bool>>(false);
