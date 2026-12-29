@@ -678,9 +678,9 @@ for (int i = 0; i < 3; ++i)
 
 Several objects can be open at once, up to `RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY` (default 8), and one
 `runai_file_streamer_write_request` can carry ranges for several of them. The identity needs
-`s3:PutObject` and `s3:AbortMultipartUpload` on the destination. An upload that is cut off by a crash can
-leave parts behind in the bucket; a lifecycle rule that aborts incomplete multipart uploads removes them.
+`s3:PutObject` and `s3:AbortMultipartUpload` on the destination. An upload that is cut off by a crash, or
+that fails while the store cannot be reached, can leave parts behind in the bucket; a lifecycle rule that aborts incomplete multipart uploads removes them.
 
 The settings are described in [Environment Variables](env-vars.md): `RUNAI_STREAMER_WRITE_ENABLED`,
-`RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY`, `RUNAI_STREAMER_S3_WRITE_TARGET_GBPS` and
-`RUNAI_STREAMER_S3_WRITE_PART_SIZE`.
+`RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY`, `RUNAI_STREAMER_S3_WRITE_TARGET_GBPS`,
+`RUNAI_STREAMER_S3_WRITE_PART_SIZE` and `RUNAI_STREAMER_S3_WRITE_MAX_RETRIES`.
