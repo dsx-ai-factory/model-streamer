@@ -204,7 +204,7 @@ class FileStreamer:
         self._credentialed_streamer = None
         return self
 
-    def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
         # Overall throughput is logged by SafetensorsStreamer (the user-facing session), not here: one session
         # spans multiple FileStreamer requests (already so under a memory limit, and more so with the ring
         # buffer's concurrent submissions), so it is not a property of any single request. __exit__ only does

@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Ishan
 # SPDX-FileCopyrightText: Copyright (c) 2026 Polisetty V R K Jyothendra Varma
 # SPDX-FileCopyrightText: Copyright (c) 2026 Muqi Li
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
@@ -470,7 +471,7 @@ class DistributedStreamer:
         self.distributed_streamer.__enter__()
         return self
 
-    def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
         try:
             self.distributed_streamer.__exit__(exc_type, exc_value, traceback)
         finally:
@@ -960,7 +961,7 @@ class _distributedStreamer:
     def __enter__(self) -> _distributedStreamer:
         return self
 
-    def __exit__(self, exc_type: any, exc_value: any, traceback: any) -> None:
+    def __exit__(self, exc_type: Any, exc_value: Any, traceback: Any) -> None:
         if self.distribution_group:
             # A failed stream poisons the group: a timed-out collective closes gloo pairs, so the
             # next stream must not inherit it from the cache. The barrier's own failure counts -
