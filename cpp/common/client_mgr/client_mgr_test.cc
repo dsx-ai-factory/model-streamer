@@ -535,7 +535,7 @@ TEST_F(ClientMgrTest, StaleWriteClientIsReplaced)
     std::vector<backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
     auto writer = manager.pop_write(config);
-    const auto id = writer->id;
+    const auto created = writer->counter;
     manager.push(writer);
 
     common::s3::S3ClientWrapper::Params other(create_uri(), common::s3::Credentials("other", "other", nullptr, nullptr, nullptr),
@@ -544,7 +544,7 @@ TEST_F(ClientMgrTest, StaleWriteClientIsReplaced)
     const auto other_config = other.to_config(other_params);
 
     auto replaced = manager.pop_write(other_config);
-    EXPECT_NE(replaced->id, id);
+    EXPECT_NE(replaced->counter, created);
     EXPECT_TRUE(replaced->write);
     EXPECT_EQ(manager.size(), 1u);
     manager.push(replaced);
