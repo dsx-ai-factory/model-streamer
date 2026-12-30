@@ -102,6 +102,8 @@ extern "C" int runai_mock_s3_write_clients();
 extern "C" size_t runai_mock_s3_uploads();
 //   bytes the mock asks the source callback for in one call (default 1 MiB)
 extern "C" void runai_mock_s3_set_upload_part_size(size_t bytes);
+//   how long an upload that starts from now waits before it asks its source for each part (default 0)
+extern "C" void runai_mock_s3_set_upload_part_delay_ms(unsigned milliseconds);
 //   size of the object stored under path, or SIZE_MAX when there is none
 extern "C" size_t runai_mock_s3_object_size(const char* path);
 //   copies up to capacity bytes of the stored object; returns the bytes copied

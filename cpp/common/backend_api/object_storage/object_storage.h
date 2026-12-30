@@ -33,8 +33,6 @@ typedef enum {
     OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN,
 } ObjectShutdownPolicy_t;
 
-// TimedOut is the streamer's own answer when a wait for a response expires: a plugin never reports it as
-// the result of a request or of an upload.
 using ResponseCode_t = common::ResponseCode;
 
 // Multiplier applied to a backend's raw in-flight capacity when advertising
@@ -75,7 +73,8 @@ struct ObjectRange_t
 struct ObjectCompletionEvent_t
 {
     ObjectRequestId_t request_id;     // ID provided by caller in obj_request_read
-    ResponseCode response_code;       // Response code from the backend
+    ResponseCode response_code;       // Response code from the backend. Never TimedOut: that is the streamer's
+                                      // own answer when a wait for a response expires.
     size_t bytes_transferred;         // Actual bytes read into the caller's destination_buffer
 };
 

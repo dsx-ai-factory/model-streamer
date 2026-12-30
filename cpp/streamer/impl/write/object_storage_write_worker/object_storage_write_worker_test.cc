@@ -541,16 +541,16 @@ TEST_F(WriteWorkerTest, StoppedPoolEndsAnUploadThatWaitsForBytes)
     EXPECT_FALSE(store->stored(path).has_value());
 }
 
-// The upload is slow, so the pool stops while its range is being copied.
+// The upload would take two minutes, so the pool stops while its range is being copied.
 TEST_F(WriteWorkerTest, StoppedPoolAnswersTheRangesNotYetCopied)
 {
     store->part_size = 1;
     store->read_delay = std::chrono::milliseconds(2);
     const auto path = new_path();
-    const auto data = utils::random::buffer(2000);
+    const auto data = utils::random::buffer(60000);
 
     pools->assign(1);
-    write(1, path, 0, 10, data, {{0, 2000}});
+    write(1, path, 0, 10, data, {{0, data.size()}});
 
     // a workload still in the queue of a pool that stops is dropped, so wait for the worker to have taken it
     store->wait_for_a_read();
