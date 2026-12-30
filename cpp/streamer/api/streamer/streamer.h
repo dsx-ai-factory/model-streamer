@@ -157,8 +157,7 @@ int runai_file_streamer_request(
 //  submission_done   : set to 1 iff this was the submission's last response (it is now complete).
 //  timeout_ms        : max time to wait for a response; 0 blocks indefinitely.
 // ret is the truthful per-range code (Success or a specific error), TimedOut on timeout, or
-// FinishedError on teardown. A timeout carries no submission: *out_submission_id is 0. With a submission,
-// any code is the final answer of that range or close, TimedOut included.
+// FinishedError on teardown.
 int runai_file_streamer_response(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

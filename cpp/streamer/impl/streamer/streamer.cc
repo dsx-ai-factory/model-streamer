@@ -304,11 +304,7 @@ common::Response Streamer::response(unsigned timeout_ms, bool & submission_done)
     // out); FinishedError comes only from teardown. Completion is per-submission, tracked below.
     auto r = _responder->pop(timeout_ms);
 
-    // A timeout and the end of the streamer are answers of the queue itself, and carry no submission. A
-    // response of a worker is accounted whatever its code.
-    const bool from_queue = r.submission_id == 0 &&
-        (r.ret == common::ResponseCode::FinishedError || r.ret == common::ResponseCode::TimedOut);
-    if (!from_queue)
+    if (r.ret != common::ResponseCode::FinishedError && r.ret != common::ResponseCode::TimedOut)
     {
         // The response to a close ends its write: the handle leaves the table and its pool becomes idle.
         if (const auto handle = _write_sessions.on_response(r); handle.has_value())

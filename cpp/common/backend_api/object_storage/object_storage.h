@@ -33,6 +33,8 @@ typedef enum {
     OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN,
 } ObjectShutdownPolicy_t;
 
+// TimedOut is the streamer's own answer when a wait for a response expires: a plugin never reports it as
+// the result of a request or of an upload.
 using ResponseCode_t = common::ResponseCode;
 
 // Multiplier applied to a backend's raw in-flight capacity when advertising
