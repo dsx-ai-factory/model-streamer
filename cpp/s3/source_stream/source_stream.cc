@@ -38,11 +38,14 @@ std::streamsize SourceBuf::xsgetn(char * destination, std::streamsize count)
     const auto copied = _source_callback(_source_context, destination, wanted);
     if (copied == common::backend_api::OBJECT_WRITE_FAILED || copied > wanted)
     {
+        _failed = true;
+
         // The istream catches it and reports a failed read; a short read would end the object instead.
         throw std::runtime_error("upload source failed");
     }
     if (copied < wanted)
     {
+        _failed = _left != static_cast<size_t>(-1);
         _left = 0;
     }
     else if (_left != static_cast<size_t>(-1))

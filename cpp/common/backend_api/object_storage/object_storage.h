@@ -149,7 +149,10 @@ ResponseCode_t obj_manager_get_client(
     ObjectClientHandle_t* out_client_handle
 );
 
-/** Returns a borrowed client to its owning manager for reuse. */
+/**
+ * Returns a borrowed client to its owning manager for reuse. BusyError for a client whose upload has not
+ * ended: the client stays borrowed, and is released after the done_callback of that upload.
+ */
 ResponseCode_t obj_release_client(ObjectClientHandle_t client_handle);
 
 /**
@@ -218,6 +221,9 @@ using ObjectWriteSource_t = size_t (*)(void* source_context, char* destination, 
 constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
 
 // Called once when the upload ended, on a thread of the plugin: Success when the object is stored.
+// RetryableFileAccessError when sending the same object again may succeed, as after a failure of the network
+// or of the store. FileAccessError when it would fail again: the store refused the request, or the source
+// of the upload failed or gave fewer bytes than total_size.
 using ObjectWriteDone_t = void (*)(void* done_context, ResponseCode_t result);
 
 /**
@@ -237,7 +243,9 @@ ResponseCode_t obj_manager_get_write_client(
  * until the done_callback of the upload before.
  * - client_handle - a client from obj_manager_get_write_client
  * - path - full URI of the object
- * - total_size - size of the object in bytes, or 0 when it is not known
+ * - total_size - size of the object in bytes, or 0 when it is not known. An object of unknown size is
+ *   uploaded in parts of a fixed size, and fails late when it needs more parts than the store allows
+ *   (S3: 10,000 parts of RUNAI_STREAMER_S3_WRITE_PART_SIZE).
  * - source_callback - called for the bytes of the object, never after done_callback
  * - done_callback - called once if this returns success, possibly before it returns; not called otherwise
  * The object is visible only after done_callback reports success.

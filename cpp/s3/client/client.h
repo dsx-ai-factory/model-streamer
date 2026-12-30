@@ -107,6 +107,9 @@ struct S3Client : S3ClientBase
     // True when this client sends virtual-hosted requests, false for path-style requests
     bool use_virtual_addressing() const { return _client_config.config.useVirtualAddressing; }
 
+    // True from upload_start until the done callback of that upload is called.
+    bool uploading() const { return _uploading->load(); }
+
     using S3ClientBase::verify_credentials;
 
  private:

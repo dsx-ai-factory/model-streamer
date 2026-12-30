@@ -54,9 +54,18 @@ ClientConfiguration::ClientConfiguration(bool write)
 
         // Nothing above the client retries an upload: when the client gives up on a part, the whole object fails.
         const auto max_retries = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES", default_write_max_retries);
-        config.crtRetryStrategyConfig.crtRetryStrategyType = RetryStrategyType::EXPONENTIAL_BACKOFF;
-        config.crtRetryStrategyConfig.config.maxRetries = static_cast<size_t>(max_retries);
-        LOG(DEBUG) << "S3 write maximum retries per part is set to " << max_retries;
+        if (max_retries == 0)
+        {
+            // A strategy of its own: the CRT takes a limit of 0 for its default limit.
+            config.crtRetryStrategyConfig.crtRetryStrategyType = RetryStrategyType::NO_RETRY;
+            LOG(DEBUG) << "S3 write retries are turned off";
+        }
+        else
+        {
+            config.crtRetryStrategyConfig.crtRetryStrategyType = RetryStrategyType::EXPONENTIAL_BACKOFF;
+            config.crtRetryStrategyConfig.config.maxRetries = static_cast<size_t>(max_retries);
+            LOG(DEBUG) << "S3 write maximum retries per part is set to " << max_retries;
+        }
 
         if (utils::getenv<bool>("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM", true))
         {

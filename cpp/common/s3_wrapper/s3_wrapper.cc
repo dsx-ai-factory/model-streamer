@@ -481,7 +481,11 @@ S3ClientWrapper::~S3ClientWrapper()
     try
     {
         ASSERT(_context != nullptr) << "Backend context is missing";
-        _context->api().release_client(_s3_client);
+        const auto ret = static_cast<common::ResponseCode>(_context->api().release_client(_s3_client));
+        if (ret != common::ResponseCode::Success)
+        {
+            LOG(ERROR) << "The object storage plugin kept a client that was released: " << ret;
+        }
     }
     catch(...)
     {

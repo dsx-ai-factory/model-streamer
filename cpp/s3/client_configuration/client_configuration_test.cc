@@ -169,6 +169,13 @@ TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Retry_Limit)
         const ClientConfiguration read;
         EXPECT_EQ(read.config.crtRetryStrategyConfig.config.maxRetries, 3u) << "the write variable does not reach a read client";
     }
+
+    // The CRT takes a limit of 0 for its default limit, so no retries is a strategy of its own.
+    utils::temp::Env no_retries(std::string("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES"), 0UL);
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::NO_RETRY);
+    }
 }
 
 }

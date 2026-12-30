@@ -790,6 +790,39 @@ TEST_F(UploadTest, SecondUploadOnABusyClientIsRefused)
     EXPECT_EQ(third.wait(), Code::Success);
 }
 
+// A client that was taken back while it uploads would be handed, busy, to the next borrower.
+TEST_F(UploadTest, ClientIsNotReleasedWhileItsUploadRuns)
+{
+    namespace api = common::backend_api;
+    api::ObjectBackendHandle_t backend = nullptr;
+    api::ObjectManagerHandle_t manager = nullptr;
+    api::ObjectClientHandle_t client = nullptr;
+    api::ObjectClientConfig_t config{};
+    config.default_storage_chunk_size = 1024;
+    config.concurrent_readers = 1;
+
+    ASSERT_EQ(s3->dlsym<api::ResponseCode_t(*)(api::ObjectBackendHandle_t *)>("obj_open_backend")(&backend), Code::Success);
+    ASSERT_EQ(s3->dlsym<api::ResponseCode_t(*)(api::ObjectManagerHandle_t *)>("obj_create_manager")(&manager), Code::Success);
+    ASSERT_EQ(s3->dlsym<api::ResponseCode_t(*)(api::ObjectManagerHandle_t, api::ObjectBackendHandle_t, const api::ObjectClientConfig_t *,
+                                               api::ObjectClientHandle_t *)>("obj_manager_get_write_client")(manager, backend, &config, &client),
+              Code::Success);
+    const auto upload_start = s3->dlsym<api::ResponseCode_t(*)(api::ObjectClientHandle_t, const char *, size_t, api::ObjectWriteSource_t, void *,
+                                                               api::ObjectWriteDone_t, void *)>("obj_upload_start");
+    const auto release = s3->dlsym<api::ResponseCode_t(*)(api::ObjectClientHandle_t)>("obj_release_client");
+
+    Source source(4096);
+    source.held = true;
+    ASSERT_EQ(upload_start(client, path.c_str(), source.data.size(), Source::read, &source, Source::ended, &source), Code::Success);
+    EXPECT_EQ(release(client), Code::BusyError);
+
+    source.release();
+    EXPECT_EQ(source.wait(), Code::Success);
+    EXPECT_EQ(release(client), Code::Success);
+
+    EXPECT_EQ(s3->dlsym<api::ResponseCode_t(*)(api::ObjectManagerHandle_t)>("obj_destroy_manager")(manager), Code::Success);
+    EXPECT_EQ(s3->dlsym<api::ResponseCode_t(*)(api::ObjectBackendHandle_t)>("obj_close_backend")(backend), Code::Success);
+}
+
 // The plugin frees the client before the done callback, so the callback may start the client's next upload.
 TEST_F(UploadTest, DoneCallbackStartsTheNextUpload)
 {

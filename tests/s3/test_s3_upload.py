@@ -9,6 +9,7 @@ The plugin is called directly, with ctypes: the streamer's write calls are built
 import ctypes
 import os
 import threading
+import time
 import unittest
 import uuid
 from unittest import mock
@@ -17,7 +18,9 @@ import boto3
 from botocore.exceptions import ClientError
 
 SUCCESS = 0
+FILE_ACCESS_ERROR = 2
 BUSY = 9
+RETRYABLE_FILE_ACCESS_ERROR = 19
 FAILED = ctypes.c_size_t(-1).value
 MIB = 1024 * 1024
 
@@ -190,7 +193,7 @@ class TestS3Upload(unittest.TestCase):
     def test_failing_source_stores_nothing(self):
         data = os.urandom(40 * MIB)
         upload = self.upload(data, len(data), fail_at=32 * MIB)
-        self.assertNotEqual(upload.result, SUCCESS)
+        self.assertEqual(upload.result, FILE_ACCESS_ERROR, "a failure of the source is not one to send again")
         self.assert_not_stored()
         uploads = self.s3.list_multipart_uploads(Bucket=self.bucket).get("Uploads", [])
         self.assertEqual([u for u in uploads if u["Key"] == self.key], [])
@@ -198,7 +201,7 @@ class TestS3Upload(unittest.TestCase):
     def test_source_shorter_than_the_given_size_stores_nothing(self):
         data = os.urandom(20 * MIB)
         upload = self.upload(data, len(data) + 5 * MIB)
-        self.assertNotEqual(upload.result, SUCCESS)
+        self.assertEqual(upload.result, FILE_ACCESS_ERROR)
         self.assertEqual(upload.offset, len(data))
         self.assert_not_stored()
         uploads = self.s3.list_multipart_uploads(Bucket=self.bucket).get("Uploads", [])
@@ -297,8 +300,42 @@ class TestS3Upload(unittest.TestCase):
             SUCCESS)
 
         data = os.urandom(1000)
-        self.assertNotEqual(self.upload(data, len(data)).result, SUCCESS)
+        self.assertEqual(self.upload(data, len(data)).result, FILE_ACCESS_ERROR, "a refusal of the store is not one to send again")
         self.assert_not_stored()
+
+    def test_store_that_cannot_be_reached_is_reported_as_retryable(self):
+        params = (ConfigParam * 3)(
+            ConfigParam(b"access_key_id", os.environ["AWS_ACCESS_KEY_ID"].encode()),
+            ConfigParam(b"secret_access_key", os.environ["AWS_SECRET_ACCESS_KEY"].encode()),
+            ConfigParam(b"region", b"us-east-1"),
+        )
+        # nothing listens on this port
+        config = ClientConfig(b"http://127.0.0.1:9", 8 * MIB, params, 3, 1)
+        self.assertEqual(self.plugin.obj_release_client(self.client), SUCCESS)
+
+        # A client of its own, made with no retries: the plugin reads the variable when it makes a client.
+        with mock.patch.dict(os.environ, {"RUNAI_STREAMER_S3_WRITE_MAX_RETRIES": "0"}):
+            self.assertEqual(
+                self.plugin.obj_manager_get_write_client(
+                    self.manager, self.backend, ctypes.byref(config), ctypes.byref(self.client)),
+                SUCCESS)
+
+        data = os.urandom(1000)
+        started = time.monotonic()
+        self.assertEqual(self.upload(data, len(data)).result, RETRYABLE_FILE_ACCESS_ERROR)
+        self.assertLess(time.monotonic() - started, 3, "with no retries the upload fails at its first attempt")
+
+    def test_client_that_uploads_is_not_released(self):
+        data = os.urandom(20 * MIB)
+        held = Upload(data, hold=True)
+        self.assertEqual(self.start(held, len(data)), SUCCESS)
+        try:
+            self.assertEqual(self.plugin.obj_release_client(self.client), BUSY)
+        finally:
+            held.release.set()
+        self.assertTrue(held.ended.wait(120), "the upload did not end")
+        self.assertEqual(held.result, SUCCESS)
+        self.assertEqual(self.stored(), data)
 
 
 if __name__ == "__main__":

@@ -486,10 +486,20 @@ common::backend_api::ResponseCode_t obj_upload_start(
     join_upload_threads(ended);
 
     const auto guard = std::unique_lock<std::mutex>(__mutex);
+    try
+    {
+        __mock_upload_threads[client_handle] = std::thread(run_upload, client_handle, std::string(path), total_size,
+                                                           source_callback, source_context, done_callback, done_context,
+                                                           __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
+    }
+    catch (const std::exception &)
+    {
+        // No upload runs, so no done callback will free the client.
+        __mock_upload_threads.erase(client_handle);
+        __mock_uploading.erase(client_handle);
+        return common::ResponseCode::UnknownError;
+    }
     ++__mock_uploads;
-    __mock_upload_threads[client_handle] = std::thread(run_upload, client_handle, std::string(path), total_size,
-                                                       source_callback, source_context, done_callback, done_context,
-                                                       __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
     return common::ResponseCode::Success;
 }
 
@@ -546,6 +556,10 @@ common::backend_api::ResponseCode_t obj_release_client(common::backend_api::Obje
     {
         ASSERT(client_handle) << "No client";
         ASSERT(__mock_client_requests.find(client_handle) != __mock_client_requests.end()) << "Client " << client_handle << " not found";
+        if (__mock_uploading.count(client_handle) != 0)
+        {
+            return common::ResponseCode::BusyError;
+        }
         for (auto request : __mock_client_requests.at(client_handle))
         {
             __mock_failing_requests.erase({client_handle, request});

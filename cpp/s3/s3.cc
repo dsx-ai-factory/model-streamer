@@ -261,6 +261,11 @@ common::backend_api::ResponseCode_t obj_release_client(common::backend_api::Obje
         if (client_handle)
         {
             auto client = static_cast<S3Client *>(client_handle);
+            if (client->uploading())
+            {
+                LOG(ERROR) << "Cannot release an S3 client whose upload has not ended";
+                return common::ResponseCode::BusyError;
+            }
             static_cast<S3ClientMgr *>(client->manager())->push(client);
         }
     }

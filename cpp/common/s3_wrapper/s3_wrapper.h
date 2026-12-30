@@ -106,8 +106,8 @@ struct PluginLibrary
    friend struct PluginRegistry;
    bool _exit_cleanup_registered = false;
 
-   // Every entry point but the upload ones is required: a missing one fails the load, before any client is
-   // created or any read is submitted (a full-API conformance check on the plugin).
+   // Every entry point outside a feature is required: a missing one fails the load, before any client is
+   // created or any read is submitted (a conformance check on the plugin).
    void resolve_api();
 };
 

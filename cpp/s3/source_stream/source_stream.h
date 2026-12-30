@@ -7,6 +7,7 @@
 
 #include <aws/core/utils/memory/stl/AWSStreamFwd.h>
 
+#include <atomic>
 #include <iostream>
 #include <streambuf>
 
@@ -22,6 +23,9 @@ class SourceBuf : public std::streambuf
     // total_size of 0 means the size is not known.
     SourceBuf(common::backend_api::ObjectWriteSource_t source_callback, void * source_context, size_t total_size);
 
+    // True once the source failed, or gave fewer bytes than the size of its object.
+    bool failed() const { return _failed; }
+
  protected:
     std::streamsize xsgetn(char * destination, std::streamsize count) override;
     int_type underflow() override;
@@ -31,6 +35,9 @@ class SourceBuf : public std::streambuf
     void * const _source_context;
     size_t _left;
     char _one = 0;
+
+    // Set on the thread that reads the body, read by the completion of the upload.
+    std::atomic<bool> _failed{false};
 };
 
 struct SourceStream : Aws::IOStream

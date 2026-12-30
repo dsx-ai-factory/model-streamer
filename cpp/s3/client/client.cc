@@ -449,14 +449,15 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
     {
         request.SetContentLength(static_cast<long long>(total_size));
     }
-    request.SetBody(Aws::MakeShared<SourceStream>("RunaiUpload", source_callback, source_context, total_size));
+    const auto body = Aws::MakeShared<SourceStream>("RunaiUpload", source_callback, source_context, total_size);
+    request.SetBody(body);
     if (_client_config.write_checksum != Aws::S3Crt::Model::ChecksumAlgorithm::NOT_SET)
     {
         request.SetChecksumAlgorithm(_client_config.write_checksum);
     }
 
     const auto handler =
-        [done_callback, done_context, uploading = _uploading, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
+        [done_callback, done_context, body, uploading = _uploading, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
                                                                  const Aws::S3Crt::Model::PutObjectRequest &,
                                                                  const Aws::S3Crt::Model::PutObjectOutcome & outcome,
                                                                  const std::shared_ptr<const Aws::Client::AsyncCallerContext> &)
@@ -465,9 +466,17 @@ common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
             if (!outcome.IsSuccess())
             {
                 const auto & err = outcome.GetError();
+                const int http_status = static_cast<int>(err.GetResponseCode());
+                const int error_type = static_cast<int>(err.GetErrorType());
+
+                // An upload that its own source failed fails again when it is sent again, whatever the client reports.
+                const bool source_failed = body->buffer.failed();
+                const bool retryable = !source_failed && application_retryable_error(err.ShouldRetry(), http_status, error_type);
                 LOG(ERROR) << "Failed to upload " << name << " " << err.GetExceptionName() << ": " << err.GetMessage()
-                           << " (http_status=" << static_cast<int>(err.GetResponseCode()) << ")";
-                result = common::ResponseCode::FileAccessError;
+                           << " (http_status=" << http_status << ", error_type=" << error_type
+                           << ", source_failed=" << (source_failed ? "true" : "false")
+                           << ", retryable=" << (retryable ? "true" : "false") << ")";
+                result = retryable ? common::ResponseCode::RetryableFileAccessError : common::ResponseCode::FileAccessError;
             }
             // Before the callback: its receiver may start the client's next upload from it.
             uploading->store(false);

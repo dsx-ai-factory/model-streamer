@@ -676,6 +676,73 @@ Positive integer, in Gbps
 
 The AWS CRT default of 10, per client
 
+### RUNAI_STREAMER_OBJ_WRITE_CHECKSUM
+
+Whether an upload carries a checksum that the store compares with the bytes it received. With it, the
+store refuses a part that was damaged on the way, the write fails and nothing is published. Without it,
+such a part is stored as it arrived and the write reports success.
+
+For S3 the checksum is CRC32C, sent after the bytes of each part as a trailer. Set this to `0` for a store
+that refuses an upload in that form. TLS already protects the bytes between the client and the store, so
+the checksum matters most for an endpoint without TLS.
+
+#### Values accepted
+
+`0` or `1`
+
+#### Default value
+
+`1`
+
+### RUNAI_STREAMER_S3_WRITE_TARGET_GBPS
+
+The AWS CRT throughput target of each S3 client that writes. Separate from
+`RUNAI_STREAMER_S3_TARGET_GBPS`, which applies to the clients that read.
+
+#### Values accepted
+
+Positive integer, in Gbps
+
+#### Default value
+
+`50`, per client
+
+### RUNAI_STREAMER_S3_WRITE_PART_SIZE
+
+The size of the parts an object is uploaded in. S3 allows at most 10,000 parts per object. When the size
+of the object is given with the upload the part size is raised as needed; when it is not, an object larger
+than 10,000 parts (about 156 GiB with the default) fails and nothing is published, so raise this for such
+objects.
+
+#### Values accepted
+
+Positive integer, in bytes; at least 5 MiB
+
+#### Default value
+
+`16777216` (16 MiB)
+
+### RUNAI_STREAMER_S3_WRITE_MAX_RETRIES
+
+How many times the AWS CRT retries one part of an upload, with exponential backoff, before the upload
+fails. Separate from `RUNAI_STREAMER_S3_MAX_RETRIES`, which applies to the clients that read.
+
+Nothing above the client retries an upload: when a part fails after its retries the whole object fails,
+nothing is published, and the caller has to write the object again from its first byte. With the default an
+upload continues after a network interruption of about ten seconds; raise the value for longer ones. A
+larger value also delays the error when the store is gone for good.
+
+`0` turns the retries off: a part that fails once fails the upload. This differs from
+`RUNAI_STREAMER_S3_MAX_RETRIES`, where `0` keeps the default limit of the AWS CRT.
+
+#### Values accepted
+
+Non-negative integer
+
+#### Default value
+
+`10`
+
 ### RUNAI_STREAMER_S3_MAX_CONNECTIONS
 
 Usage depends on object storage type
