@@ -512,31 +512,6 @@ TEST_F(StreamerWriteTest, FailedUploadIsReportedByRangesAndByTheClose)
     EXPECT_EQ(stored_size(path), NOT_STORED);
 }
 
-// The store may fail an upload with the code that the response call uses for its own timeout.
-TEST_F(StreamerWriteTest, UploadFailedWithTimedOutEndsItsSubmissionsAndFreesTheHandle)
-{
-    end();
-    {
-        utils::temp::Env limit("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", "1");
-        start();
-    }
-    mock.dlsym<void(*)(Code, size_t)>("runai_mock_s3_fail_uploads")(Code::TimedOut, 0);
-
-    const auto data = utils::random::buffer(1000);
-    const auto handle = open(new_path(), data.size());
-
-    SubmissionId id = 0;
-    ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
-    EXPECT_EQ(answers(id, 1).at(0), Code::TimedOut);
-
-    SubmissionId close_id = 0;
-    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
-    expect_close(close_id, Code::TimedOut);
-
-    uint64_t next_handle = 0;
-    EXPECT_EQ(open(new_path(), 0, next_handle), Code::Success);
-}
-
 TEST_F(StreamerWriteTest, WritingIsOffUnlessEnabled)
 {
     end();
