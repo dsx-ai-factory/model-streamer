@@ -667,14 +667,11 @@ common::ResponseCode Streamer::async_write_request(
         return common::ResponseCode::InvalidParameterError;
     }
 
-    // The last check that can refuse the call: it records the bytes as handed over.
-    if (const auto ret = _write_sessions.accept(request); ret != common::ResponseCode::Success)
-    {
-        return ret;
-    }
-
     const SubmissionId submission_id = _submissions.generate();
 
+    // Built before the call is checked, to keep the check and the queueing short: a handle that is not
+    // open throws here, and a call that the check refuses drops its workloads.
+    //
     // One workload for each handle of the call, with its ranges as tasks in the order given. A batch holds
     // ranges that continue each other, so a range that does not opens a new batch; the worker refuses it.
     // No chunk boundary applies to a write, so the chunk size is the largest one.
@@ -714,6 +711,14 @@ common::ResponseCode Streamer::async_write_request(
         }
         add_batch();
         workloads.push_back(std::move(workload));
+    }
+
+    const auto guard = std::unique_lock<std::mutex>(_write_order);
+
+    // The last check that can refuse the call: it records the bytes as handed over.
+    if (const auto ret = _write_sessions.accept(request); ret != common::ResponseCode::Success)
+    {
+        return ret;
     }
 
     const auto expected_responses = static_cast<unsigned>(total_ranges);
@@ -777,6 +782,8 @@ common::ResponseCode Streamer::write_close(WriteHandle handle, bool commit, Subm
         LOG(ERROR) << "Write handle " << handle << " is not open";
         return e.error();
     }
+
+    const auto guard = std::unique_lock<std::mutex>(_write_order);
 
     const SubmissionId close_id = _submissions.generate();
     size_t accepted = 0;

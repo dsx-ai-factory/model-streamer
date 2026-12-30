@@ -261,6 +261,10 @@ struct Streamer
     // clients after the manager is stopped and before it is destroyed.
     WriteBackendPools _write_pools;
     WriteSessions _write_sessions;
+
+    // Held from the check of a write or close call until its workloads are queued, so that the workloads of
+    // a handle reach its worker in the order in which their calls passed the check.
+    std::mutex _write_order;
     std::unique_ptr<S3Stop> _s3_stop;
     std::unique_ptr<utils::FdLimitSetter> _fd_limit;
     std::shared_ptr<common::Responder> _responder;

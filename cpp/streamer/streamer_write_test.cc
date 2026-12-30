@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -769,6 +770,64 @@ TEST_F(StreamerWriteTest, ClosedHandleTakesNothingMore)
 }
 
 // A worker and its client serve one object after another.
+// A write call and the close of its handle from two threads. Whichever is taken first, the ranges of a
+// call that was accepted are part of the object, and the next object can be opened.
+TEST_F(StreamerWriteTest, WriteAndCloseOfOneHandleAtTheSameTime)
+{
+    end();
+    {
+        utils::temp::Env limit("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", "1");
+        start();
+    }
+
+    // The mock keeps a part of memory for each object of unknown size.
+    mock.dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(512);
+
+    const auto data = utils::random::buffer(2000);
+    for (unsigned round = 0; round < 2000; ++round)
+    {
+        const auto path = new_path();
+        uint64_t handle = 0;
+        ASSERT_EQ(open(path, 0, handle), Code::Success) << "round " << round;
+        ASSERT_EQ(write(handle, data, {{0, 1000}}), Code::Success);
+
+        std::atomic<bool> go{false};
+        Code written = Code::UnknownError;
+        Code closed = Code::UnknownError;
+        SubmissionId close_id = 0;
+        std::thread writer([&]()
+        {
+            while (!go) {}
+            written = write(handle, data, {{1000, 400}, {1400, 600}});
+        });
+        std::thread closer([&]()
+        {
+            while (!go) {}
+            closed = close(handle, true, &close_id);
+        });
+        go = true;
+        writer.join();
+        closer.join();
+
+        ASSERT_EQ(closed, Code::Success) << "round " << round;
+        const bool accepted = written == Code::Success;
+        if (!accepted)
+        {
+            EXPECT_EQ(written, Code::InvalidParameterError) << "round " << round;
+        }
+
+        const unsigned responses = accepted ? 4 : 2;
+        for (unsigned i = 0; i < responses; ++i)
+        {
+            EXPECT_EQ(next().code, Code::Success) << "round " << round << (accepted ? ", write accepted" : ", write refused");
+        }
+
+        const auto object = stored(path);
+        const std::vector<uint8_t> expected(data.begin(), data.begin() + (accepted ? 2000 : 1000));
+        EXPECT_EQ(object, expected) << "round " << round;
+    }
+}
+
 TEST_F(StreamerWriteTest, ClientsAreReusedByLaterObjects)
 {
     auto write_clients = mock.dlsym<int(*)()>("runai_mock_s3_write_clients");
