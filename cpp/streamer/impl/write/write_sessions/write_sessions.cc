@@ -28,10 +28,13 @@ common::ResponseCode WriteSessions::open(const std::string & path, size_t total_
         return common::ResponseCode::WriteLimitReached;
     }
 
-    const auto handle = _next_handle++;
-    auto & session = _sessions[handle];
+    // Built before it is inserted: an open that fails must leave no entry, which would take a place for good.
+    WriteSession session;
     session.path = path;
     session.total = total_size;
+
+    const auto handle = _next_handle++;
+    _sessions.emplace(handle, std::move(session));
     *out_handle = handle;
     return common::ResponseCode::Success;
 }

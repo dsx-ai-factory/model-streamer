@@ -7,10 +7,44 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <new>
 #include <string>
 #include <vector>
 
 #include "common/exception/exception.h"
+
+namespace
+{
+
+// Counts down the allocations of a thread, and fails the one that reaches zero. 0 fails none.
+thread_local unsigned fail_allocation_in = 0;
+
+} // namespace
+
+// Replaces the allocation of the whole test, to fail one allocation of an open.
+void * operator new(size_t size)
+{
+    if (fail_allocation_in != 0 && --fail_allocation_in == 0)
+    {
+        throw std::bad_alloc();
+    }
+    if (void * const memory = std::malloc(size == 0 ? 1 : size))
+    {
+        return memory;
+    }
+    throw std::bad_alloc();
+}
+
+void operator delete(void * memory) noexcept
+{
+    std::free(memory);
+}
+
+void operator delete(void * memory, size_t) noexcept
+{
+    std::free(memory);
+}
 
 namespace runai::llm::streamer::impl
 {
@@ -76,6 +110,41 @@ TEST(WriteSessions, LimitCountsUntilTheCloseResponse)
     EXPECT_EQ(sessions.on_response(common::Response(9, 0, 0, Code::FileAccessError)), handle);
     EXPECT_EQ(sessions.size(), 0u);
     EXPECT_EQ(sessions.open("s3://bucket/b", 0, &refused), Code::Success);
+}
+
+// The caller of an open that failed has no handle to close, so the open must not keep a place.
+TEST(WriteSessions, FailedOpenTakesNoPlace)
+{
+    // longer than the buffer inside a string, so that copying it allocates
+    const std::string path = "s3://bucket/a-path-that-does-not-fit-in-the-string-itself";
+
+    unsigned failed = 0;
+    for (unsigned nth = 1; nth <= 4; ++nth)
+    {
+        WriteSessions sessions(1);
+        WriteHandle handle = 0;
+
+        fail_allocation_in = nth;
+        try
+        {
+            sessions.open(path, 0, &handle);
+        }
+        catch (const std::bad_alloc &)
+        {
+            ++failed;
+            EXPECT_EQ(sessions.size(), 0u) << "allocation " << nth;
+            EXPECT_EQ(handle, 0u) << "allocation " << nth;
+        }
+        fail_allocation_in = 0;
+
+        if (sessions.size() == 0)
+        {
+            EXPECT_EQ(sessions.open(path, 0, &handle), Code::Success) << "allocation " << nth;
+        }
+    }
+
+    // the copy of the path and the entry of the table
+    EXPECT_GE(failed, 2u);
 }
 
 TEST(WriteSessions, RemovedDestinationFreesItsPlace)
