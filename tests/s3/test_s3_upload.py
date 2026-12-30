@@ -70,6 +70,11 @@ class Upload:
         # the plugin may call these after a test gave up on the upload
         Upload.alive.append(self)
 
+    def abort(self):
+        """Makes the source fail from its next call, so that the upload can end."""
+        self.fail_at = 0
+        self.release.set()
+
     def _read(self, _context, destination, length):
         if not self.release.wait(120):
             return FAILED
@@ -123,6 +128,7 @@ class TestS3Upload(unittest.TestCase):
     def setUp(self):
         self.key = f"upload/{uuid.uuid4().hex}"
         self.path = f"s3://{self.bucket}/{self.key}".encode()
+        self.started = []
         self.client = ctypes.c_void_p()
         self.assertEqual(
             self.plugin.obj_manager_get_write_client(
@@ -130,13 +136,25 @@ class TestS3Upload(unittest.TestCase):
             SUCCESS)
 
     def tearDown(self):
+        # A client may be released only after the done callback of its upload. A test that failed may
+        # have left an upload running: it is made to end, and if it does not, its client is not released.
+        for upload in self.started:
+            if not upload.ended.is_set():
+                upload.abort()
+        if not all(upload.ended.wait(120) for upload in self.started):
+            self.fail("an upload did not end, so its client is not released")
         self.assertEqual(self.plugin.obj_release_client(self.client), SUCCESS)
+
+    def start(self, upload, total_size):
+        """Starts an upload on the client of the test and returns the plugin's answer."""
+        ret = self.plugin.obj_upload_start(self.client, self.path, total_size, upload.source, None, upload.done, None)
+        if ret == SUCCESS:
+            self.started.append(upload)
+        return ret
 
     def upload(self, data, total_size, fail_at=None):
         upload = Upload(data, fail_at)
-        self.assertEqual(
-            self.plugin.obj_upload_start(self.client, self.path, total_size, upload.source, None, upload.done, None),
-            SUCCESS)
+        self.assertEqual(self.start(upload, total_size), SUCCESS)
         self.assertTrue(upload.ended.wait(120), "the upload did not end")
         return upload
 
@@ -204,15 +222,11 @@ class TestS3Upload(unittest.TestCase):
     def test_second_upload_on_a_busy_client_is_refused(self):
         data = os.urandom(20 * MIB)
         first = Upload(data, hold=True)
-        self.assertEqual(
-            self.plugin.obj_upload_start(self.client, self.path, len(data), first.source, None, first.done, None),
-            SUCCESS)
+        self.assertEqual(self.start(first, len(data)), SUCCESS)
 
         second = Upload(data)
         try:
-            self.assertEqual(
-                self.plugin.obj_upload_start(self.client, self.path, len(data), second.source, None, second.done, None),
-                BUSY)
+            self.assertEqual(self.start(second, len(data)), BUSY)
         finally:
             first.release.set()
         self.assertTrue(first.ended.wait(120), "the upload did not end")
@@ -230,13 +244,10 @@ class TestS3Upload(unittest.TestCase):
         started = []
 
         def start_second():
-            started.append(self.plugin.obj_upload_start(
-                self.client, self.path, len(second_data), second.source, None, second.done, None))
+            started.append(self.start(second, len(second_data)))
 
         first = Upload(first_data, then=start_second)
-        self.assertEqual(
-            self.plugin.obj_upload_start(self.client, self.path, len(first_data), first.source, None, first.done, None),
-            SUCCESS)
+        self.assertEqual(self.start(first, len(first_data)), SUCCESS)
         self.assertTrue(first.ended.wait(120), "the first upload did not end")
         self.assertEqual(first.result, SUCCESS)
         self.assertEqual(started, [SUCCESS])
