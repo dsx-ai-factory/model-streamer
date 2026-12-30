@@ -225,7 +225,8 @@ constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
 // a failure the object is not stored, unless the store completed the upload and its answer was lost.
 // RetryableFileAccessError when sending the same object again may succeed, as after a failure of the network
 // or of the store. FileAccessError when it would fail again: the store refused the request, or the source
-// of the upload failed or gave fewer bytes than total_size.
+// of the upload failed or gave fewer bytes than total_size. Never TimedOut: that is the streamer's own
+// answer when a wait for a response expires.
 using ObjectWriteDone_t = void (*)(void* done_context, ResponseCode_t result);
 
 /**
