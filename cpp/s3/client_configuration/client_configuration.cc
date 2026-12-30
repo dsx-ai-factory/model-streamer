@@ -70,7 +70,7 @@ ClientConfiguration::ClientConfiguration()
     unsigned long max_connections = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_MAX_CONNECTIONS", 0);
     if (max_connections)
     {
-        config.maxConnections = max_connections;
+        config.maxActiveConnectionsOverride = static_cast<uint32_t>(max_connections);
     }
 
     unsigned long target_gbps = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_TARGET_GBPS", 0);

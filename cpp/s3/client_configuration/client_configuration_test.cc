@@ -29,12 +29,14 @@ class ClientConfigurationTest : public ::testing::Test
         _imds = std::make_unique<utils::temp::Env>(std::string("AWS_EC2_METADATA_DISABLED"), std::string("true"));
         _target = std::make_unique<utils::temp::UnsetEnv>(std::string("RUNAI_STREAMER_S3_TARGET_GBPS"));
         _part = std::make_unique<utils::temp::UnsetEnv>(std::string("RUNAI_STREAMER_S3_CLIENT_PART_SIZE"));
+        _connections = std::make_unique<utils::temp::UnsetEnv>(std::string("RUNAI_STREAMER_S3_MAX_CONNECTIONS"));
         _init = std::make_unique<S3Init>();
     }
 
     void TearDown() override
     {
         _init.reset();
+        _connections.reset();
         _part.reset();
         _target.reset();
         _imds.reset();
@@ -43,6 +45,7 @@ class ClientConfigurationTest : public ::testing::Test
     std::unique_ptr<utils::temp::Env> _imds;
     std::unique_ptr<utils::temp::UnsetEnv> _target;
     std::unique_ptr<utils::temp::UnsetEnv> _part;
+    std::unique_ptr<utils::temp::UnsetEnv> _connections;
     std::unique_ptr<S3Init> _init;
 };
 
@@ -68,6 +71,15 @@ TEST_F(ClientConfigurationTest, The_Target_Is_Per_Client)
 
     utils::temp::Env target(std::string("RUNAI_STREAMER_S3_TARGET_GBPS"), 25UL);
     EXPECT_DOUBLE_EQ(ClientConfiguration().config.throughputTargetGbps, 25.0);
+}
+
+// The CRT client ignores ClientConfiguration::maxConnections; only maxActiveConnectionsOverride caps its pool.
+TEST_F(ClientConfigurationTest, The_Connection_Cap_Is_Unset_Unless_Configured)
+{
+    EXPECT_EQ(ClientConfiguration().config.maxActiveConnectionsOverride, 0u);
+
+    utils::temp::Env connections(std::string("RUNAI_STREAMER_S3_MAX_CONNECTIONS"), 4UL);
+    EXPECT_EQ(ClientConfiguration().config.maxActiveConnectionsOverride, 4u);
 }
 
 }; // namespace runai::llm::streamer::impl::s3
