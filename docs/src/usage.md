@@ -124,7 +124,7 @@ with SafetensorsStreamer() as streamer:
 Only the byte range covering `[start_row, end_row)` is read from storage and counted toward the largest-tensor sizing floor. Unmentioned tensors in the stream are read in full. `None` (the default) leaves every tensor unsliced; an empty mapping raises `ValueError`.
 
 - Bounds must satisfy `0 <= start_row <= end_row <= shape[0]` with integer endpoints; 0-D tensors cannot be sliced.
-- An empty range `[i, i)` yields a zero-row tensor with shape `(0, *shape[1:])` and the tensor's dtype.
+- An empty range `[i, i)` yields a zero-row tensor with shape `(0, *shape[1:])` and the tensor's dtype (for packed `F4` tensors, which pack two logical values per element along the last axis, the yielded PyTorch tensor uses the packed last dimension — e.g., an `F4` tensor with logical safetensors shape `(4, 8)` yields `(0, 4)`).
 - For 1-D packed `F4` tensors (two values per byte), both endpoints must be multiples of 2.
 - Every key in `tensor_slices` must match a single tensor in the stream (an unknown key, a key excluded by `tensor_names` / `exclude_tensor_names`, or a sliced name appearing in more than one file raises `ValueError`).
 
