@@ -11,12 +11,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstdlib>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -26,42 +24,8 @@
 #include "common/backend_api/object_storage/object_storage.h"
 #include "common/device/device.h"
 #include "streamer/impl/request/request.h"
+#include "utils/fail_allocation/fail_allocation.h"
 #include "utils/random/random.h"
-
-namespace
-{
-
-// Set on a thread to make its next allocation fail.
-thread_local bool fail_next_allocation = false;
-std::atomic<unsigned> failed_allocations{0};
-
-} // namespace
-
-// Replaces the allocation of the whole test, to fail one allocation of a worker.
-void * operator new(size_t size)
-{
-    if (fail_next_allocation)
-    {
-        fail_next_allocation = false;
-        ++failed_allocations;
-        throw std::bad_alloc();
-    }
-    if (void * const memory = std::malloc(size == 0 ? 1 : size))
-    {
-        return memory;
-    }
-    throw std::bad_alloc();
-}
-
-void operator delete(void * memory) noexcept
-{
-    std::free(memory);
-}
-
-void operator delete(void * memory, size_t) noexcept
-{
-    std::free(memory);
-}
 
 namespace runai::llm::streamer::impl
 {
@@ -250,9 +214,10 @@ struct StoreWorker : ObjectStorageWriteWorker
 
     void execute(WriteWorkload && workload, std::atomic<bool> & stopped) override
     {
-        fail_next_allocation = _store->fail_allocation_of_workload > 0 && --_store->fail_allocation_of_workload == 0;
+        const bool fail = _store->fail_allocation_of_workload > 0 && --_store->fail_allocation_of_workload == 0;
+        utils::fail_allocation(fail ? 1 : 0);
         ObjectStorageWriteWorker::execute(std::move(workload), stopped);
-        fail_next_allocation = false;
+        utils::fail_allocation(0);
     }
 
  protected:
@@ -476,7 +441,7 @@ TEST_F(WriteWorkerTest, WorkloadThatFailsBeforeItsUploadFailsTheCommit)
 {
     const auto path = new_path();
     const auto data = utils::random::buffer(1000);
-    const unsigned failed = failed_allocations;
+    const unsigned failed = utils::failed_allocations();
 
     pools->assign(1);
     store->fail_allocation_of_workload = 1;
@@ -485,7 +450,7 @@ TEST_F(WriteWorkerTest, WorkloadThatFailsBeforeItsUploadFailsTheCommit)
     {
         EXPECT_EQ(code, Code::UnknownError) << "range " << key.second;
     }
-    EXPECT_EQ(failed_allocations, failed + 1);
+    EXPECT_EQ(utils::failed_allocations(), failed + 1);
 
     // an object of unknown size is what its upload received, which is nothing
     close(1, path, 0, true, 11, data.size());
@@ -502,7 +467,7 @@ TEST_F(WriteWorkerTest, WorkloadThatFailsDuringItsUploadFailsTheObject)
     store->part_size = 100;
     const auto path = new_path();
     const auto data = utils::random::buffer(1500);
-    const unsigned failed = failed_allocations;
+    const unsigned failed = utils::failed_allocations();
 
     pools->assign(1);
     write(1, path, 0, 10, data, {{0, 500}});
@@ -520,7 +485,7 @@ TEST_F(WriteWorkerTest, WorkloadThatFailsDuringItsUploadFailsTheObject)
     {
         EXPECT_EQ(code, Code::UnknownError) << "range " << key.second;
     }
-    EXPECT_EQ(failed_allocations, failed + 1);
+    EXPECT_EQ(utils::failed_allocations(), failed + 1);
 
     close(1, path, 0, true, 12, data.size());
     const auto response = next();

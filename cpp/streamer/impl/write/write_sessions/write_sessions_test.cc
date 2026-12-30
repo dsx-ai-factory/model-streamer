@@ -7,44 +7,12 @@
 
 #include <gtest/gtest.h>
 
-#include <cstdlib>
 #include <new>
 #include <string>
 #include <vector>
 
 #include "common/exception/exception.h"
-
-namespace
-{
-
-// Counts down the allocations of a thread, and fails the one that reaches zero. 0 fails none.
-thread_local unsigned fail_allocation_in = 0;
-
-} // namespace
-
-// Replaces the allocation of the whole test, to fail one allocation of an open.
-void * operator new(size_t size)
-{
-    if (fail_allocation_in != 0 && --fail_allocation_in == 0)
-    {
-        throw std::bad_alloc();
-    }
-    if (void * const memory = std::malloc(size == 0 ? 1 : size))
-    {
-        return memory;
-    }
-    throw std::bad_alloc();
-}
-
-void operator delete(void * memory) noexcept
-{
-    std::free(memory);
-}
-
-void operator delete(void * memory, size_t) noexcept
-{
-    std::free(memory);
-}
+#include "utils/fail_allocation/fail_allocation.h"
 
 namespace runai::llm::streamer::impl
 {
@@ -124,7 +92,7 @@ TEST(WriteSessions, FailedOpenTakesNoPlace)
         WriteSessions sessions(1);
         WriteHandle handle = 0;
 
-        fail_allocation_in = nth;
+        utils::fail_allocation(nth);
         try
         {
             sessions.open(path, 0, &handle);
@@ -135,7 +103,7 @@ TEST(WriteSessions, FailedOpenTakesNoPlace)
             EXPECT_EQ(sessions.size(), 0u) << "allocation " << nth;
             EXPECT_EQ(handle, 0u) << "allocation " << nth;
         }
-        fail_allocation_in = 0;
+        utils::fail_allocation(0);
 
         if (sessions.size() == 0)
         {

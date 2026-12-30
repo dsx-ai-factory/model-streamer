@@ -69,6 +69,7 @@ runai_cc_test(
             "//common/exception",
             "//common/response_code",
             "//common/s3_wrapper",
+            "//utils/fail_allocation",
             "//utils/random",
             "//utils/temp/env",
             "//utils/dylib",

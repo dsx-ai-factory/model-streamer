@@ -23,6 +23,7 @@
 #include "common/submission/submission_id.h"
 
 #include "utils/dylib/dylib.h"
+#include "utils/fail_allocation/fail_allocation.h"
 #include "utils/random/random.h"
 #include "utils/temp/env/env.h"
 
@@ -746,6 +747,55 @@ TEST_F(StreamerWriteTest, ObjectOfOneByte)
     ASSERT_EQ(close(handle, true, &close_id), Code::Success);
     expect_close(close_id, Code::Success);
     EXPECT_EQ(stored(path), data);
+}
+
+// Memory runs out inside write_close. Whichever allocation it is, the call fails, the handle stays open,
+// and a second close goes through.
+TEST_F(StreamerWriteTest, CloseThatFailsInsideTheStreamerCanBeRepeated)
+{
+    end();
+    {
+        utils::temp::Env limit("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", "1");
+        start();
+    }
+
+    unsigned failed = 0;
+    for (unsigned nth = 1; nth <= 12; ++nth)
+    {
+        const auto path = new_path();
+        const auto data = utils::random::buffer(1000);
+
+        // with a limit of one object, a place that a failed close kept shows here
+        uint64_t handle = 0;
+        ASSERT_EQ(open(path, data.size(), handle), Code::Success) << "allocation " << nth;
+        SubmissionId id = 0;
+        ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
+        EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+
+        SubmissionId close_id = 0;
+        utils::fail_allocation(nth);
+        const auto ret = close(handle, true, &close_id);
+        utils::fail_allocation(0);
+
+        if (ret != Code::Success)
+        {
+            ++failed;
+            EXPECT_EQ(ret, Code::UnknownError) << "allocation " << nth;
+
+            // a submission that the failed call returned is answered, and does not end the handle
+            if (close_id != 0)
+            {
+                expect_close(close_id, Code::UnknownError);
+            }
+            ASSERT_EQ(close(handle, true, &close_id), Code::Success) << "allocation " << nth;
+        }
+
+        expect_close(close_id, Code::Success);
+        EXPECT_EQ(stored(path), data) << "allocation " << nth;
+    }
+
+    // the two copies of the path and the entry of the submission, at least
+    EXPECT_GE(failed, 3u);
 }
 
 TEST_F(StreamerWriteTest, IncompleteCommitCanBeDiscarded)
