@@ -129,8 +129,9 @@ void PluginLibrary::resolve_api()
     // Resolve every plugin entry point once, here, instead of per call. dlsym takes the process-wide
     // dynamic-linker lock, so resolving on the hot read/response path would serialize all workers on it.
     //
-    // Every entry point is required, so a missing one fails the load - fail fast, before any client is
-    // created or any read is submitted (this makes resolve_api a full-API conformance check on the plugin).
+    // Every entry point outside a feature is required, so a missing one fails the load - fail fast, before
+    // any client is created or any read is submitted (this makes resolve_api a conformance check on the
+    // plugin).
     // dlsym throws a bare std::exception for a missing symbol, which the client-build catch (in
     // ObjectStorageWorker) would only see as a generic UnknownError; wrap it as a typed ObjPluginLoadError so
     // the failure is attributed to the plugin (an incomplete / ABI-mismatched library).
@@ -161,6 +162,23 @@ void PluginLibrary::resolve_api()
     require(api.free_file_list,              "obj_free_file_list");
     require(api.get_backend_shutdown_policy, "obj_get_backend_shutdown_policy");
     require(api.get_backend_config,          "obj_get_backend_config");
+
+    // An entry point of a feature: a plugin that lacks it loads without the feature, see PluginApi.
+    auto optional = [this](auto & fn, const char * name)
+    {
+        using Fn = typename std::remove_reference<decltype(fn)>::type;
+        try
+        {
+            fn = dylib_ptr->dlsym<Fn>(name);
+        }
+        catch (...)
+        {
+            fn = nullptr;
+        }
+    };
+
+    optional(api.manager_get_write_client, "obj_manager_get_write_client");
+    optional(api.upload_start,             "obj_upload_start");
 }
 
 PluginRegistry::PluginRegistry() :
@@ -445,12 +463,12 @@ void S3ClientWrapper::stop()
     }
 }
 
-S3ClientWrapper::S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params) :
+S3ClientWrapper::S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params, bool write) :
     _context(std::move(context)),
     _s3_client(nullptr)
 {
     ASSERT(_context != nullptr) << "Backend context is missing";
-    _s3_client = create_client(params);
+    _s3_client = create_client(params, write);
     LOG(SPAM) << "Created client for uri " << *params.uri;
 }
 
@@ -463,7 +481,11 @@ S3ClientWrapper::~S3ClientWrapper()
     try
     {
         ASSERT(_context != nullptr) << "Backend context is missing";
-        _context->api().release_client(_s3_client);
+        const auto ret = static_cast<common::ResponseCode>(_context->api().release_client(_s3_client));
+        if (ret != common::ResponseCode::Success)
+        {
+            LOG(ERROR) << "The object storage plugin kept a client that was released: " << ret;
+        }
     }
     catch(...)
     {
@@ -472,8 +494,14 @@ S3ClientWrapper::~S3ClientWrapper()
 }
 
 
-void * S3ClientWrapper::create_client(const Params & params)
+void * S3ClientWrapper::create_client(const Params & params, bool write)
 {
+    if (write && !_context->api().supports_write())
+    {
+        LOG(ERROR) << "The " << _context->type().name() << " plugin does not support writing";
+        throw Exception(ResponseCode::InvalidParameterError);
+    }
+
     auto start = std::chrono::steady_clock::now();
 
     common::backend_api::ObjectClientHandle_t client;
@@ -481,7 +509,8 @@ void * S3ClientWrapper::create_client(const Params & params)
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
 
-    auto ret = _context->api().manager_get_client(_context->manager_handle(), _context->backend_handle(), &config, &client);
+    const auto get_client = write ? _context->api().manager_get_write_client : _context->api().manager_get_client;
+    auto ret = get_client(_context->manager_handle(), _context->backend_handle(), &config, &client);
     if (ret != ResponseCode::Success)
     {
         LOG(ERROR) << "Failed to create S3 client for uri " << *params.uri << " and endpoint " << config.endpoint_url;
@@ -515,6 +544,17 @@ common::ResponseCode S3ClientWrapper::async_read_response(std::vector<backend_ap
         event_buffer.resize(out_num_events_retrieved);
     }
     return ret;
+}
+
+common::ResponseCode S3ClientWrapper::upload_start(const char * path, size_t total_size,
+                                                   backend_api::ObjectWriteSource_t source_callback, void * source_context,
+                                                   backend_api::ObjectWriteDone_t done_callback, void * done_context)
+{
+    if (!_context->api().supports_write())
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+    return _context->api().upload_start(_s3_client, path, total_size, source_callback, source_context, done_callback, done_context);
 }
 
 common::ResponseCode S3ClientWrapper::list_files(

@@ -108,4 +108,55 @@ TEST_F(BackendManagerTest, DestroyRejectsBorrowedClient)
     managers[0] = nullptr;
 }
 
+TEST_F(BackendManagerTest, WriteClientsAreNotHandedToReaders)
+{
+    Handle writer = nullptr;
+    ASSERT_EQ(s3::obj_manager_get_write_client(managers[0], backends[0], &config, &writer), Code::Success);
+    ASSERT_NE(writer, nullptr);
+    ASSERT_EQ(obj_release_client(writer), Code::Success);
+
+    ASSERT_EQ(s3::obj_manager_get_client(managers[0], backends[0], &config, &clients[0]), Code::Success);
+    EXPECT_NE(clients[0], writer);
+
+    Handle again = nullptr;
+    ASSERT_EQ(s3::obj_manager_get_write_client(managers[0], backends[0], &config, &again), Code::Success);
+    EXPECT_EQ(again, writer);
+    ASSERT_EQ(obj_release_client(again), Code::Success);
+}
+
+TEST_F(BackendManagerTest, WriteClientLeavesTheReadWindowAlone)
+{
+    {
+        utils::temp::Env capacity("RUNAI_STREAMER_S3_MAX_INFLIGHT_MIB", 32);
+        ASSERT_EQ(s3::obj_manager_get_client(managers[0], backends[0], &config, &clients[0]), Code::Success);
+    }
+    Handle writer = nullptr;
+    {
+        utils::temp::Env capacity("RUNAI_STREAMER_S3_MAX_INFLIGHT_MIB", 64);
+        ASSERT_EQ(s3::obj_manager_get_write_client(managers[0], backends[0], &config, &writer), Code::Success);
+    }
+    EXPECT_EQ(window(0), 32u * 1024 * 1024);
+    ASSERT_EQ(obj_release_client(writer), Code::Success);
+}
+
+TEST_F(BackendManagerTest, UploadNeedsAWriteClient)
+{
+    const auto source = [](void *, char *, size_t) -> size_t { return 0; };
+    const auto done = [](void *, Code) {};
+
+    ASSERT_EQ(s3::obj_manager_get_client(managers[0], backends[0], &config, &clients[0]), Code::Success);
+    EXPECT_EQ(obj_upload_start(clients[0], "s3://bucket/object", 0, source, nullptr, done, nullptr), Code::InvalidParameterError);
+    EXPECT_EQ(obj_upload_start(nullptr, "s3://bucket/object", 0, source, nullptr, done, nullptr), Code::InvalidParameterError);
+
+    Handle writer = nullptr;
+    ASSERT_EQ(s3::obj_manager_get_write_client(managers[0], backends[0], &config, &writer), Code::Success);
+    EXPECT_EQ(obj_upload_start(writer, nullptr, 0, source, nullptr, done, nullptr), Code::InvalidParameterError);
+    EXPECT_EQ(obj_upload_start(writer, "s3://bucket/object", 0, nullptr, nullptr, done, nullptr), Code::InvalidParameterError);
+    EXPECT_EQ(obj_upload_start(writer, "s3://bucket/object", 0, source, nullptr, nullptr, nullptr), Code::InvalidParameterError);
+
+    ASSERT_EQ(obj_manager_stop(managers[0]), Code::Success);
+    EXPECT_EQ(obj_upload_start(writer, "s3://bucket/object", 0, source, nullptr, done, nullptr), Code::FinishedError);
+    ASSERT_EQ(obj_release_client(writer), Code::Success);
+}
+
 }

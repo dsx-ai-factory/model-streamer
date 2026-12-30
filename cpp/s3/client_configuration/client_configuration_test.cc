@@ -70,4 +70,112 @@ TEST_F(ClientConfigurationTest, The_Target_Is_Per_Client)
     EXPECT_DOUBLE_EQ(ClientConfiguration().config.throughputTargetGbps, 25.0);
 }
 
-}; // namespace runai::llm::streamer::impl::s3
+// A client that uploads has a part size and a target of its own: the read variables for them do not reach
+// it, and the write variables do not reach a read client.
+TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Part_Size_And_Target)
+{
+    using Skip = Aws::S3Crt::ClientConfiguration::CONTENT_LENGTH_CONFIGURATION;
+
+    utils::temp::UnsetEnv write_part(std::string("RUNAI_STREAMER_S3_WRITE_PART_SIZE"));
+    utils::temp::UnsetEnv write_target(std::string("RUNAI_STREAMER_S3_WRITE_TARGET_GBPS"));
+    utils::temp::Env read_part(std::string("RUNAI_STREAMER_S3_CLIENT_PART_SIZE"), 32UL * 1024 * 1024);
+    utils::temp::Env read_target(std::string("RUNAI_STREAMER_S3_TARGET_GBPS"), 7UL);
+
+    const ClientConfiguration write(true);
+    EXPECT_EQ(write.config.partSize, default_write_part_bytesize);
+    EXPECT_EQ(write.config.throughputTargetGbps, static_cast<double>(default_write_target_gbps));
+    EXPECT_EQ(write.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
+
+    utils::temp::Env part(std::string("RUNAI_STREAMER_S3_WRITE_PART_SIZE"), 64UL * 1024 * 1024);
+    utils::temp::Env target(std::string("RUNAI_STREAMER_S3_WRITE_TARGET_GBPS"), 100UL);
+
+    const ClientConfiguration overridden(true);
+    EXPECT_EQ(overridden.config.partSize, 64u * 1024 * 1024);
+    EXPECT_EQ(overridden.config.throughputTargetGbps, 100.0);
+
+    const ClientConfiguration read;
+    EXPECT_EQ(read.config.partSize, 32u * 1024 * 1024);
+    EXPECT_EQ(read.config.throughputTargetGbps, 7.0);
+    EXPECT_NE(read.config.contentLengthConfiguration, Skip::SKIP_CONTENT_LENGTH);
+}
+
+// The settings of the connection are not about reading or writing, so one variable serves both clients.
+TEST_F(ClientConfigurationTest, Connection_Settings_Reach_Read_And_Write_Clients)
+{
+    utils::temp::Env connections(std::string("RUNAI_STREAMER_S3_MAX_CONNECTIONS"), 7UL);
+    utils::temp::Env timeout(std::string("RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS"), 2500UL);
+    utils::temp::Env low_speed(std::string("RUNAI_STREAMER_S3_LOW_SPEED_LIMIT"), 4096UL);
+
+    for (const bool write : { false, true })
+    {
+        const ClientConfiguration client(write);
+        EXPECT_EQ(client.config.maxConnections, 7u) << (write ? "write" : "read");
+        EXPECT_EQ(client.config.requestTimeoutMs, 2500) << (write ? "write" : "read");
+        EXPECT_EQ(client.config.lowSpeedLimit, 4096u) << (write ? "write" : "read");
+    }
+}
+
+TEST_F(ClientConfigurationTest, A_Write_Client_Sends_A_Checksum_Unless_It_Is_Turned_Off)
+{
+    using Algorithm = Aws::S3Crt::Model::ChecksumAlgorithm;
+
+    {
+        utils::temp::UnsetEnv unset(std::string("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM"));
+        EXPECT_EQ(ClientConfiguration(true).write_checksum, Algorithm::CRC32C);
+        EXPECT_EQ(ClientConfiguration().write_checksum, Algorithm::NOT_SET) << "a read client has no upload";
+    }
+    {
+        utils::temp::Env off(std::string("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM"), 0UL);
+        EXPECT_EQ(ClientConfiguration(true).write_checksum, Algorithm::NOT_SET);
+    }
+    {
+        utils::temp::Env on(std::string("RUNAI_STREAMER_OBJ_WRITE_CHECKSUM"), 1UL);
+        EXPECT_EQ(ClientConfiguration(true).write_checksum, Algorithm::CRC32C);
+    }
+}
+
+TEST_F(ClientConfigurationTest, A_Write_Client_Has_Its_Own_Retry_Limit)
+{
+    using Strategy = Aws::S3Crt::S3CrtClientConfiguration::CrtRetryStrategyConfig::CrtRetryStrategyType;
+
+    utils::temp::UnsetEnv write_retries(std::string("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES"));
+    utils::temp::UnsetEnv read_retries(std::string("RUNAI_STREAMER_S3_MAX_RETRIES"));
+
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::EXPONENTIAL_BACKOFF);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.config.maxRetries, default_write_max_retries);
+
+        const ClientConfiguration read;
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::NOT_SET);
+    }
+
+    utils::temp::Env read_limit(std::string("RUNAI_STREAMER_S3_MAX_RETRIES"), 3UL);
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.config.maxRetries, default_write_max_retries) << "the read variable does not reach a write client";
+
+        const ClientConfiguration read;
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::EXPONENTIAL_BACKOFF);
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.config.maxRetries, 3u);
+    }
+
+    utils::temp::Env write_limit(std::string("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES"), 25UL);
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::EXPONENTIAL_BACKOFF);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.config.maxRetries, 25u);
+
+        const ClientConfiguration read;
+        EXPECT_EQ(read.config.crtRetryStrategyConfig.config.maxRetries, 3u) << "the write variable does not reach a read client";
+    }
+
+    // The CRT takes a limit of 0 for its default limit, so no retries is a strategy of its own.
+    utils::temp::Env no_retries(std::string("RUNAI_STREAMER_S3_WRITE_MAX_RETRIES"), 0UL);
+    {
+        const ClientConfiguration write(true);
+        EXPECT_EQ(write.config.crtRetryStrategyConfig.crtRetryStrategyType, Strategy::NO_RETRY);
+    }
+}
+
+}

@@ -28,6 +28,12 @@
         runai_mock_s3_set_open_backend_response;
         runai_mock_s3_hold_completions;
         runai_mock_s3_waiting_for_completions;
+        runai_mock_s3_write_clients;
+        runai_mock_s3_uploads;
+        runai_mock_s3_set_upload_part_size;
+        runai_mock_s3_object_size;
+        runai_mock_s3_read_object;
+        runai_mock_s3_fail_uploads;
         runai_mock_s3_set_files;
         runai_mock_s3_set_list_files_response;
         runai_mock_s3_last_list_files_is_recursive;
@@ -37,6 +43,8 @@
         obj_close_backend;
         obj_create_manager;
         obj_manager_get_client;
+        obj_manager_get_write_client;
+        obj_upload_start;
         obj_release_client;
         obj_request_read;
         obj_wait_for_completions;
