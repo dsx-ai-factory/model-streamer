@@ -116,6 +116,120 @@ class WorkflowPinsTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("floats", problems[0])
 
+    def test_runner_matrix_field_is_scoped_to_its_job(self):
+        problems = self.check(
+            "jobs:\n"
+            "  build:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os: [ubuntu-24.04]\n"
+            "    runs-on: ${{ matrix.os }}\n"
+            "  fixtures:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os: [ubuntu-latest]\n"
+            "    runs-on: ubuntu-24.04\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_floating_runner_in_own_job_matrix_still_fails(self):
+        problems = self.check(
+            "jobs:\n"
+            "  fixtures:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os: [ubuntu-latest]\n"
+            "    runs-on: ubuntu-24.04\n"
+            "  build:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os: [macos-latest]\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("macos-latest", problems[0])
+
+    def test_block_scalar_contents_are_not_workflow_keys(self):
+        problems = self.check(
+            "jobs:\n"
+            "  test:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "      - run: |\n"
+            "          cat > fixture.yml <<'EOF'\n"
+            "          uses: actions/checkout@v5\n"
+            "          runs-on: ubuntu-latest\n"
+            "          EOF\n"
+            f"      - uses: actions/checkout@{SHA} # v7.0.1\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_floating_reference_after_block_scalar_still_fails(self):
+        problems = self.check(
+            "jobs:\n"
+            "  test:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "      - run: >-\n"
+            "          echo fixture\n"
+            "      - uses: actions/checkout@v5\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not pinned to a full commit SHA", problems[0])
+
+    def test_flow_matrix_checks_only_runner_fields(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n"
+            "      matrix: {os: [ubuntu-24.04], fixture: [ubuntu-latest]}\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_flow_matrix_floating_runner_still_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n"
+            "      matrix: {fixture: [ubuntu-24.04], os: [macos-latest]}\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("macos-latest", problems[0])
+
+    def test_flow_style_uses_floating_reference_fails(self):
+        problems = self.check(
+            "steps:\n    - { uses: actions/checkout@v5 }\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not pinned to a full commit SHA", problems[0])
+
+    def test_flow_style_uses_sha_pin_passes(self):
+        problems = self.check(
+            f"steps:\n    - {{ uses: actions/checkout@{SHA} }} # v7.0.1\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_runner_label_comment_is_not_the_label(self):
+        problems = self.check(
+            "jobs:\n"
+            "  scalar:\n"
+            "    runs-on: ubuntu-24.04 # avoid ubuntu-latest\n"
+            "  sequence:\n"
+            "    runs-on:\n"
+            "      - ubuntu-24.04 # avoid ubuntu-latest\n"
+            "  matrix:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os: [ubuntu-24.04] # avoid ubuntu-latest\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_floating_runner_with_comment_still_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    runs-on: ubuntu-latest # pin soon\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("floats", problems[0])
+
     def test_quoted_sha_pin_with_version_comment_passes(self):
         problems = self.check(
             f'steps:\n    - uses: "actions/checkout@{SHA}" # v7.0.1\n'

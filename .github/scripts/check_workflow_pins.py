@@ -19,6 +19,10 @@ import sys
 from pathlib import Path
 
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)(?:\s+#\s*(.*?))?\s*$")
+FLOW_USES = re.compile(
+    r"^\s*-\s*\{[^}]*?\buses:\s*([^,}\s]+)[^}]*\}"
+    r"\s*(?:#\s*(.*?))?\s*$"
+)
 VERSION = re.compile(r"^v[0-9][^\s]*$")
 RUNS_ON = re.compile(r"^(\s*)runs-on:\s*(.*?)\s*$")
 MATRIX = re.compile(r"^(\s*)matrix:\s*(.*?)\s*$")
@@ -27,14 +31,44 @@ DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 LATEST_LABEL = re.compile(r"\b(?:ubuntu|windows|macos)-latest\b")
 MATRIX_FIELD = re.compile(r"\bmatrix\.([A-Za-z0-9_-]+)")
 MAPPING_KEY = re.compile(r"^\s*-?\s*([A-Za-z0-9_-]+):\s*(.*?)\s*$")
+BLOCK_SCALAR = re.compile(
+    r"^\s*(?:-\s*)?(?:[^:\s][^:]*:\s*)?[|>](?:[+-][0-9]?|[0-9][+-]?)?\s*(?:#.*)?$"
+)
+JOBS = re.compile(r"^jobs:\s*(?:#.*)?$")
 
 
 def check_runner_label(where, value, problems):
+    # A trailing YAML comment is not part of the label: a pin annotated
+    # "# avoid ubuntu-latest" still names an explicit version.
+    value = re.sub(r"(?:^|\s)#.*$", "", value)
     if LATEST_LABEL.search(value):
         problems.append(
             f"{where}: runner label {value!r} floats; "
             "name an explicit OS version"
         )
+
+
+def block_scalar_content(lines):
+    # Lines inside a literal or folded block scalar (run: |, run: >) are
+    # string content, not workflow keys, however they are indented.
+    content = set()
+    parent_indent = None
+    content_indent = None
+    for index, line in enumerate(lines):
+        if parent_indent is not None:
+            if not line.strip():
+                content.add(index)
+                continue
+            indent = len(line) - len(line.lstrip())
+            if content_indent is None and indent > parent_indent:
+                content_indent = indent
+            if content_indent is not None and indent >= content_indent:
+                content.add(index)
+                continue
+            parent_indent = content_indent = None
+        if BLOCK_SCALAR.match(line):
+            parent_indent = len(line) - len(line.lstrip())
+    return content
 
 
 def runner_matrix_fields(lines):
@@ -57,9 +91,108 @@ def runner_matrix_fields(lines):
     return fields
 
 
+def runner_fields_by_line(lines, content):
+    # Runner fields belong to one job: a matrix field another job reads
+    # for its runner does not make this job's same-named field a runner.
+    visible = [line for index, line in enumerate(lines) if index not in content]
+    segments = [visible]
+    owner = [None] * len(lines)
+    jobs_at = next(
+        (index for index, line in enumerate(lines) if JOBS.match(line)), None
+    )
+    if jobs_at is not None:
+        child_indent = None
+        starts = []
+        jobs_end = len(lines)
+        for index in range(jobs_at + 1, len(lines)):
+            line = lines[index]
+            if index in content or not line.strip():
+                continue
+            if line.lstrip().startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip())
+            if indent == 0:
+                jobs_end = index
+                break
+            if child_indent is None:
+                child_indent = indent
+            if indent == child_indent and MAPPING_KEY.match(line):
+                starts.append(index)
+        if starts:
+            segments = []
+            for position, start in enumerate(starts):
+                end = (
+                    starts[position + 1]
+                    if position + 1 < len(starts)
+                    else jobs_end
+                )
+                segments.append(
+                    [
+                        lines[index]
+                        for index in range(start, end)
+                        if index not in content
+                    ]
+                )
+                for index in range(start, end):
+                    owner[index] = position
+    if segments == [visible]:
+        owner = [0] * len(lines)
+    fields = [runner_matrix_fields(segment) for segment in segments]
+    return [
+        fields[owner[index]] if owner[index] is not None else set()
+        for index in range(len(lines))
+    ]
+
+
+def flow_mapping_fields(value):
+    # Split a flow mapping such as {os: [ubuntu-24.04], fixture: [x]} into
+    # its top-level fields, so each field can be judged on its own values.
+    value = value.strip()
+    if value.startswith("{") and value.endswith("}"):
+        value = value[1:-1]
+    fields = []
+    depth = 0
+    quote = None
+    start = 0
+    for index, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            fields.append(value[start:index])
+            start = index + 1
+    fields.append(value[start:])
+    pairs = []
+    for field in fields:
+        key, separator, rest = field.partition(":")
+        if separator:
+            pairs.append((key.strip().strip("'\""), rest.strip()))
+    return pairs
+
+
+def check_flow_matrix(where, value, runner_fields, problems):
+    # Only the fields runs-on reads can select the runner; a fixture field
+    # in the same flow mapping may hold labels that look like runners.
+    for key, field_value in flow_mapping_fields(value):
+        if key in runner_fields:
+            check_runner_label(where, field_value, problems)
+        elif key in ("include", "exclude"):
+            for entry in re.findall(r"\{[^{}]*\}", field_value):
+                for entry_key, entry_value in flow_mapping_fields(entry):
+                    if entry_key in runner_fields:
+                        check_runner_label(where, entry_value, problems)
+
+
 def check_file(path, pins, problems):
     lines = path.read_text().splitlines()
-    runner_fields = runner_matrix_fields(lines)
+    content = block_scalar_content(lines)
+    fields_by_line = runner_fields_by_line(lines, content)
     # Indent of an open runs-on block sequence; labels nested under it can
     # feed a job's runner indirectly.
     block_indent = None
@@ -69,6 +202,9 @@ def check_file(path, pins, problems):
     field_indent = None
     current_field = None
     for number, line in enumerate(lines, start=1):
+        if number - 1 in content:
+            continue
+        runner_fields = fields_by_line[number - 1]
         where = f"{path}:{number}"
         indent = len(line) - len(line.lstrip())
         if block_indent is not None and line.strip() and indent <= block_indent:
@@ -85,11 +221,7 @@ def check_file(path, pins, problems):
         elif matrix:
             value = matrix.group(2)
             if value:
-                # Flow mapping: check it only when it defines a field that
-                # runs-on reads.
-                keys = re.findall(r"([A-Za-z0-9_-]+)\s*:", value)
-                if runner_fields.intersection(keys):
-                    check_runner_label(where, value, problems)
+                check_flow_matrix(where, value, runner_fields, problems)
             else:
                 matrix_indent = len(matrix.group(1))
                 field_indent = current_field = None
@@ -109,7 +241,7 @@ def check_file(path, pins, problems):
                 check_runner_label(where, line.strip(), problems)
         elif block_indent is not None:
             check_runner_label(where, line.strip(), problems)
-        match = USES.match(line)
+        match = USES.match(line) or FLOW_USES.match(line)
         if not match:
             continue
         reference, comment = match.groups()
