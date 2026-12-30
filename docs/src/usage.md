@@ -651,6 +651,8 @@ An object is written in three steps, and none of the calls waits for the store:
 Nothing is visible in the bucket before a commit, and an older object under the same key is untouched.
 Success in the response to a commit means the object exists. An error means it was not published, unless
 the store published it and its answer was lost; a caller that must know asks the store.
+`RetryableFileAccessError` means the network or the store failed, so writing the object again may succeed.
+`FileAccessError` means the store refused the object, for example for missing permissions.
 
 `runai_file_streamer_end` stops every upload that has not ended. An object with no commit is not
 published. After a commit that was not answered the object may or may not exist, so wait for the response

@@ -338,6 +338,8 @@ int runai_file_streamer_write_request(
 // every range response of the object:
 //   commit  : Success means the object exists. An error means the object was not published, unless the
 //             store published it and its answer was lost: a caller that must know asks the store.
+//             RetryableFileAccessError means the network or the store failed, so writing the object again
+//             may succeed; FileAccessError means the store refused the object.
 //   discard : Success means the upload has stopped. Ranges not yet copied are answered WriteDiscarded.
 //
 // A commit can be sent as soon as all bytes are handed over; the range responses need not have arrived.
