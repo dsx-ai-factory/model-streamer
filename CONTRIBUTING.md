@@ -114,8 +114,10 @@ Rules for contributors:
 - When you create a file, put your own copyright holder (you or your employer) in the header, in the same
   `SPDX-FileCopyrightText: Copyright (c) <year> <holder>` form, with the year you created the file. Do not add an
   NVIDIA notice to a file NVIDIA did not write.
-- When you change an existing file, add your own notice below the existing ones, with the year of your first change.
-  Every change counts, except fixing a trivial typo.
+- When you make a substantial change to an existing file, add your own notice below the existing ones, with the year of
+  your first substantial change. New functionality, rewritten logic, and a set of tests that covers a whole subject are
+  substantial. Small edits do not need a notice: for example typo, comment or formatting fixes, renames, removing
+  unused code or imports, adding a few test cases, and fixes of a few lines. If you are not sure, you may add one.
 - Notices stack in the order they were added, one line each, above the `SPDX-License-Identifier` line. Do not use
   a general line such as "the contributors": name the actual holder.
 

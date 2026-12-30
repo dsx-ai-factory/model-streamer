@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -226,14 +227,19 @@ int runai_file_streamer_fs_readers_per_mount(
     unsigned *    out_readers
 );
 
-// List files at the given object storage prefix.
+// List files at the given object storage prefix or local directory.
 //
 // streamer is a handle from runai_file_streamer_start; listing reuses its object-storage clients, backend handle and
 // credentials (set once via runai_file_streamer_set_credentials) rather than creating throwaway ones.
 //
+// A prefix that is not an object storage URI is a local directory. Only regular files are reported. A path that
+// does not exist, is not a directory, or contains a directory that cannot be read (recursive listing) returns
+// FileAccessError, and no callback is invoked.
+//
 // For each matching entry the callback is invoked as:
 //   callback(path, file_size, user_data)
-// where path is the full object URI and file_size is the size in bytes.
+// where path is the full object URI or local path and file_size is the size in bytes. Entries come in no
+// particular order.
 // user_data is passed through to every callback invocation unchanged.
 //
 // Example (C99; printf needs <stdio.h>):

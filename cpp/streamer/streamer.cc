@@ -7,7 +7,10 @@
 
 #include <unistd.h>
 
+#include <condition_variable>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,16 +18,87 @@
 #include "common/exception/exception.h"
 #include "common/response_code/response_code.h"
 #include "common/s3_credentials/s3_credentials.h"
+#include "common/s3_wrapper/s3_wrapper.h"
 #include "streamer/impl/config/config/config.h"
 #include "streamer/impl/streamer/streamer.h"
 #include "posix_io/alignment/alignment.h"
 
-// The C API is defined at file scope, where streamer.h declares it. The helper below is the only part
-// that is ours to name, so it keeps the namespace.
 namespace runai::llm::streamer
 {
 namespace
 {
+
+void cleanup_streamers();
+
+struct LiveStreamers
+{
+    LiveStreamers()
+    {
+        common::s3::PluginRegistry::instance().set_process_exit_cleanup(cleanup_streamers);
+    }
+
+    std::mutex mutex;
+    std::condition_variable closed;
+    std::map<impl::Streamer *, std::unique_ptr<impl::Streamer>> streamers;
+    size_t closing = 0;
+    bool exiting = false;
+    bool exit_cleanup_finished = false;
+};
+
+LiveStreamers & live_streamers()
+{
+    // Late exit handlers may end a handle after the registered streamers have been cleaned up.
+    static auto * registry = new LiveStreamers;
+    return *registry;
+}
+
+void cleanup_streamers()
+{
+    auto & registry = live_streamers();
+    decltype(registry.streamers) remaining;
+    {
+        const auto guard = std::unique_lock<std::mutex>(registry.mutex);
+        registry.exiting = true;
+        remaining.swap(registry.streamers);
+    }
+    // Destruction joins workers, which must run without the registry lock held.
+    remaining.clear();
+    auto guard = std::unique_lock<std::mutex>(registry.mutex);
+    registry.closed.wait(guard, [&registry]() { return registry.closing == 0; });
+    registry.exit_cleanup_finished = true;
+    registry.closed.notify_all();
+}
+
+void close_streamer(impl::Streamer * streamer)
+{
+    if (streamer == nullptr)
+    {
+        return;
+    }
+    auto & registry = live_streamers();
+    std::unique_ptr<impl::Streamer> owned;
+    {
+        auto guard = std::unique_lock<std::mutex>(registry.mutex);
+        const auto entry = registry.streamers.find(streamer);
+        if (entry == registry.streamers.end())
+        {
+            registry.closed.wait(guard, [&registry]()
+            {
+                return !registry.exiting || registry.exit_cleanup_finished;
+            });
+            return;
+        }
+        owned = std::move(entry->second);
+        registry.streamers.erase(entry);
+        ++registry.closing;
+    }
+    owned.reset();
+    {
+        const auto guard = std::unique_lock<std::mutex>(registry.mutex);
+        --registry.closing;
+        registry.closed.notify_all();
+    }
+}
 
 // Marshal the C request arrays and submit, forwarding out_submission_id. Credentials are NOT passed here:
 // they are streamer-scoped, set once via runai_file_streamer_set_credentials.
@@ -114,8 +188,6 @@ using namespace runai::llm::streamer;
 // once - each response carries the id of the submission it belongs to
 // NOT THREAD SAFE - caller must not send requests and responses in parallel
 
-// Creates a streamer object; see streamer.h for the configuration environment variables.
-
 int runai_file_streamer_start(void ** streamer)
 {
     // verify configuration
@@ -131,7 +203,16 @@ int runai_file_streamer_start(void ** streamer)
 
     try
     {
-        *streamer = new impl::Streamer(*config);
+        auto & registry = live_streamers();
+        auto owned = std::make_unique<impl::Streamer>(*config);
+        const auto guard = std::unique_lock<std::mutex>(registry.mutex);
+        if (registry.exiting)
+        {
+            return static_cast<int>(common::ResponseCode::FinishedError);
+        }
+        auto handle = owned.get();
+        registry.streamers.emplace(handle, std::move(owned));
+        *streamer = handle;
     }
     catch(...)
     {
@@ -140,17 +221,11 @@ int runai_file_streamer_start(void ** streamer)
     return static_cast<int>(common::ResponseCode::Success);
 }
 
-// destroys streamer object
-
 void runai_file_streamer_end(void * streamer)
 {
     try
     {
-        auto s = static_cast<impl::Streamer *>(streamer);
-        if (s != nullptr)
-        {
-            delete s;
-        }
+        close_streamer(static_cast<impl::Streamer *>(streamer));
     }
     catch(...)
     {

@@ -10,6 +10,11 @@
 #include <gtest/gtest.h>
 
 #include <optional>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <future>
+#include <thread>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -62,6 +67,7 @@ struct Helper : IClient
         counter(++global_counter),
         id(utils::random::number<size_t>())
     {
+        if (create_hook) create_hook();
     }
 
     bool verify_credentials(const common::backend_api::ObjectClientConfig_t& other) const {
@@ -85,10 +91,14 @@ struct Helper : IClient
         return true;
     }
 
+    bool stopped = false;
+    void stop() { stopped = true; }
+
     const OptionalString endpoint_url;
     const std::vector<Param> initial_params;
     static size_t global_counter;
     static bool throw_on_verify;
+    static std::function<void()> create_hook;
     const size_t counter;
 
     const size_t id;
@@ -100,6 +110,7 @@ using ClientMgrHelper = ClientMgr<Helper, HelperName>;
 
 size_t Helper::global_counter = 0;
 bool Helper::throw_on_verify = false;
+std::function<void()> Helper::create_hook;
 
 struct ClientMgrTest : ::testing::Test
 {
@@ -116,10 +127,10 @@ struct ClientMgrTest : ::testing::Test
 
     void TearDown() override
     {
-        ClientMgrHelper::clear();
+        manager.clear();
 
-        EXPECT_EQ(ClientMgrHelper::size(), 0);
-        EXPECT_EQ(ClientMgrHelper::unused(), 0);
+        EXPECT_EQ(manager.size(), 0);
+        EXPECT_EQ(manager.unused(), 0);
     }
 
     static std::shared_ptr<common::s3::StorageUri> create_uri()
@@ -127,6 +138,7 @@ struct ClientMgrTest : ::testing::Test
         return std::make_shared<common::s3::StorageUri>("s3://" + utils::random::string() + "/" + utils::random::string());
     }
 
+    ClientMgrHelper manager;
     std::shared_ptr<common::s3::StorageUri> uri;
     common::s3::Credentials credentials;
     common::s3::S3ClientWrapper::Params params;
@@ -134,26 +146,26 @@ struct ClientMgrTest : ::testing::Test
 
 TEST_F(ClientMgrTest, Creation_Sanity)
 {
-    EXPECT_EQ(ClientMgrHelper::size(), 0);
-    EXPECT_EQ(ClientMgrHelper::unused(), 0);
+    EXPECT_EQ(manager.size(), 0);
+    EXPECT_EQ(manager.unused(), 0);
 }
 
 TEST_F(ClientMgrTest, Create_Client)
 {
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
-    Helper * helper = ClientMgrHelper::pop(config);
+    Helper * helper = manager.pop(config);
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 0);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 0);
 
     // used clients are not cleared
-    ClientMgrHelper::clear();
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
+    manager.clear();
+    EXPECT_EQ(manager.size(), 1);
 
-    ClientMgrHelper::push(helper);
-    ClientMgrHelper::clear();
-    EXPECT_EQ(ClientMgrHelper::size(), 0);
+    manager.push(helper);
+    manager.clear();
+    EXPECT_EQ(manager.size(), 0);
 }
 
 // A configuration that cannot be compared must not take an idle client out of the pool.
@@ -162,35 +174,35 @@ TEST_F(ClientMgrTest, Idle_Client_Survives_Failed_Verification)
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
 
-    Helper * helper = ClientMgrHelper::pop(config);
-    ClientMgrHelper::push(helper);
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+    Helper * helper = manager.pop(config);
+    manager.push(helper);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 1);
 
     Helper::throw_on_verify = true;
-    EXPECT_THROW(ClientMgrHelper::pop(config), std::runtime_error);
+    EXPECT_THROW(manager.pop(config), std::runtime_error);
     Helper::throw_on_verify = false;
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 1);
 
     // the same client is still reusable
-    EXPECT_EQ(ClientMgrHelper::pop(config), helper);
-    ClientMgrHelper::push(helper);
+    EXPECT_EQ(manager.pop(config), helper);
+    manager.push(helper);
 }
 
 TEST_F(ClientMgrTest, Reuse_Client)
 {
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
-    Helper * helper = ClientMgrHelper::pop(config);
+    Helper * helper = manager.pop(config);
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 0);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 0);
 
-    ClientMgrHelper::push(helper);
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+    manager.push(helper);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 1);
 
     const auto expected = helper->counter;
 
@@ -201,17 +213,17 @@ TEST_F(ClientMgrTest, Reuse_Client)
         params.uri->path = path;
         std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
         const auto config = params.to_config(initial_params);
-        Helper * helper = ClientMgrHelper::pop(config);
+        Helper * helper = manager.pop(config);
 
         EXPECT_TRUE(helper->verify_credentials(config));
         EXPECT_EQ(helper->counter, expected);
 
-        EXPECT_EQ(ClientMgrHelper::size(), 1);
-        EXPECT_EQ(ClientMgrHelper::unused(), 0);
+        EXPECT_EQ(manager.size(), 1);
+        EXPECT_EQ(manager.unused(), 0);
 
-        ClientMgrHelper::push(helper);
-        EXPECT_EQ(ClientMgrHelper::size(), 1);
-        EXPECT_EQ(ClientMgrHelper::unused(), 1);
+        manager.push(helper);
+        EXPECT_EQ(manager.size(), 1);
+        EXPECT_EQ(manager.unused(), 1);
     }
 }
 
@@ -219,14 +231,14 @@ TEST_F(ClientMgrTest, Credentials_Changed)
 {
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
-    Helper * helper = ClientMgrHelper::pop(config);
+    Helper * helper = manager.pop(config);
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 0);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 0);
 
-    ClientMgrHelper::push(helper);
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+    manager.push(helper);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 1);
 
     auto expected = helper->counter;
 
@@ -247,7 +259,7 @@ TEST_F(ClientMgrTest, Credentials_Changed)
         const auto new_config = new_params.to_config(initial_params);
         bool changed = !helper->verify_credentials(new_config);
         // assign, do not shadow: a changed config destroys the previous client, so the outer pointer must follow
-        helper = ClientMgrHelper::pop(new_config);
+        helper = manager.pop(new_config);
 
         EXPECT_TRUE(helper->verify_credentials(new_config));
 
@@ -255,12 +267,12 @@ TEST_F(ClientMgrTest, Credentials_Changed)
 
         expected = helper->counter;
 
-        EXPECT_EQ(ClientMgrHelper::size(), 1);
-        EXPECT_EQ(ClientMgrHelper::unused(), 0);
+        EXPECT_EQ(manager.size(), 1);
+        EXPECT_EQ(manager.unused(), 0);
 
-        ClientMgrHelper::push(helper);
-        EXPECT_EQ(ClientMgrHelper::size(), 1);
-        EXPECT_EQ(ClientMgrHelper::unused(), 1);
+        manager.push(helper);
+        EXPECT_EQ(manager.size(), 1);
+        EXPECT_EQ(manager.unused(), 1);
     }
 }
 
@@ -272,19 +284,19 @@ TEST_F(ClientMgrTest, Change_Bucket)
     {
         std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
         const auto config = params.to_config(initial_params);
-        Helper * helper = ClientMgrHelper::pop(config);
+        Helper * helper = manager.pop(config);
 
-        EXPECT_EQ(ClientMgrHelper::size(), i + 1);
-        EXPECT_EQ(ClientMgrHelper::unused(), 0);
+        EXPECT_EQ(manager.size(), i + 1);
+        EXPECT_EQ(manager.unused(), 0);
 
         used.insert(helper);
     }
 
     for (auto helper : used)
     {
-        ClientMgrHelper::push(helper);
+        manager.push(helper);
     }
-    EXPECT_EQ(ClientMgrHelper::unused(), m);
+    EXPECT_EQ(manager.unused(), m);
 
     unsigned n = utils::random::number(2, 20);
     auto uri_ = create_uri();
@@ -301,16 +313,16 @@ TEST_F(ClientMgrTest, Change_Bucket)
         common::s3::S3ClientWrapper::Params new_params(uri_, credentials, utils::random::number<size_t>(), 8);
         std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
         const auto new_config = new_params.to_config(initial_params);
-        Helper * helper = ClientMgrHelper::pop(new_config);
-        EXPECT_EQ(ClientMgrHelper::unused(), (m > i + 1 ? m - i - 1 : 0));
+        Helper * helper = manager.pop(new_config);
+        EXPECT_EQ(manager.unused(), (m > i + 1 ? m - i - 1 : 0));
 
-        EXPECT_EQ(ClientMgrHelper::size(), (m > i + 1 ? m : i + 1));
+        EXPECT_EQ(manager.size(), (m > i + 1 ? m : i + 1));
         used.insert(helper);
     }
 
     for (auto helper : used)
     {
-        ClientMgrHelper::push(helper);
+        manager.push(helper);
     }
 }
 
@@ -318,32 +330,166 @@ TEST_F(ClientMgrTest, Remove_Client)
 {
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
-    Helper * helper = ClientMgrHelper::pop(config);
+    Helper * helper = manager.pop(config);
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 0);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 0);
 
-    ClientMgrHelper::push(helper);
+    manager.push(helper);
 }
 
 TEST_F(ClientMgrTest, Remove_Client_Is_Reentrant)
 {
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
-    Helper * helper = ClientMgrHelper::pop(config);
+    Helper * helper = manager.pop(config);
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 0);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 0);
 
-    ClientMgrHelper::push(helper);
+    manager.push(helper);
 
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 1);
 
     // push is reentrant
-    EXPECT_NO_THROW(ClientMgrHelper::push(helper));
-    EXPECT_EQ(ClientMgrHelper::size(), 1);
-    EXPECT_EQ(ClientMgrHelper::unused(), 1);
+    EXPECT_NO_THROW(manager.push(helper));
+    EXPECT_EQ(manager.size(), 1);
+    EXPECT_EQ(manager.unused(), 1);
+}
+
+TEST_F(ClientMgrTest, ManagersHaveSeparatePoolsAndStopScopes)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    ClientMgrHelper second;
+    auto first_client = manager.pop(config);
+    auto second_client = second.pop(config);
+    EXPECT_NE(first_client, second_client);
+    EXPECT_EQ(first_client->manager(), &manager);
+    EXPECT_EQ(second_client->manager(), &second);
+
+    manager.stop();
+    EXPECT_TRUE(first_client->stopped);
+    EXPECT_FALSE(second_client->stopped);
+    EXPECT_THROW(manager.pop(config), Exception);
+    manager.push(first_client);
+    manager.clear();
+    EXPECT_EQ(manager.size(), 0u);
+    EXPECT_EQ(second.size(), 1u);
+
+    second.push(second_client);
+    EXPECT_EQ(second.pop(config), second_client);
+    second.push(second_client);
+}
+
+TEST_F(ClientMgrTest, IdleClientsStayInTheirOwnManager)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto first_client = manager.pop(config);
+    manager.push(first_client);
+    {
+        ClientMgrHelper second;
+        auto second_client = second.pop(config);
+        EXPECT_NE(first_client, second_client);
+        second.push(second_client);
+        second.stop();
+    }
+    EXPECT_EQ(manager.size(), 1u);
+    EXPECT_EQ(manager.unused(), 1u);
+    EXPECT_EQ(manager.pop(config), first_client);
+    EXPECT_FALSE(first_client->stopped);
+    manager.push(first_client);
+}
+
+TEST_F(ClientMgrTest, StopDuringClientCreationRejectsTheClient)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    std::promise<void> started;
+    std::promise<void> finish;
+    auto release = finish.get_future();
+    Helper::create_hook = [&]() { started.set_value(); release.wait(); };
+    std::atomic<ResponseCode> result{ResponseCode::UnknownError};
+    std::thread worker([&]()
+    {
+        try
+        {
+            manager.pop(config);
+            result = ResponseCode::Success;
+        }
+        catch (const Exception & e)
+        {
+            result = e.error();
+        }
+    });
+    EXPECT_EQ(started.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    manager.stop();
+    finish.set_value();
+    worker.join();
+    Helper::create_hook = nullptr;
+    EXPECT_EQ(result.load(), ResponseCode::FinishedError);
+    EXPECT_EQ(manager.size(), 0u);
+}
+
+TEST_F(ClientMgrTest, DestroyKeepsBorrowedAndIdleClientsAlive)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto guarded = new ClientMgrHelper;
+    auto borrowed = guarded->pop(config);
+    auto idle = guarded->pop(config);
+    guarded->push(idle);
+
+    ASSERT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::BusyError);
+    EXPECT_EQ(guarded->size(), 2u);
+    EXPECT_EQ(guarded->unused(), 1u);
+    EXPECT_EQ(borrowed->manager(), guarded);
+    EXPECT_FALSE(borrowed->stopped);
+    EXPECT_EQ(guarded->pop(config), idle);
+    guarded->push(idle);
+    guarded->push(borrowed);
+    EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
+}
+
+TEST_F(ClientMgrTest, DestroyDuringClientCreationIsRejected)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto guarded = new ClientMgrHelper;
+    std::promise<void> started;
+    std::promise<void> finish;
+    auto release = finish.get_future();
+    Helper::create_hook = [&]() { started.set_value(); release.wait(); };
+    auto result = std::async(std::launch::async, [&]() { return guarded->pop(config); });
+    const auto status = started.get_future().wait_for(std::chrono::seconds(10));
+    EXPECT_EQ(status, std::future_status::ready);
+    if (status == std::future_status::ready)
+    {
+        EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::BusyError);
+    }
+    finish.set_value();
+    Helper * client = nullptr;
+    EXPECT_NO_THROW(client = result.get());
+    Helper::create_hook = nullptr;
+    EXPECT_NE(client, nullptr);
+    if (client != nullptr)
+    {
+        guarded->push(client);
+    }
+    EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
+}
+
+TEST_F(ClientMgrTest, FailedCreationDoesNotPreventDestruction)
+{
+    std::vector<backend_api::ObjectConfigParam_t> initial_params;
+    const auto config = params.to_config(initial_params);
+    auto guarded = new ClientMgrHelper;
+    Helper::create_hook = []() { throw std::runtime_error("client construction failed"); };
+    EXPECT_THROW(guarded->pop(config), std::runtime_error);
+    Helper::create_hook = nullptr;
+    EXPECT_EQ(ClientMgrHelper::destroy(guarded), ResponseCode::Success);
 }
 
 }; //namespace runai::llm::streamer::common

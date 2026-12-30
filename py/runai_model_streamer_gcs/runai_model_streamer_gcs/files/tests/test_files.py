@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Dustin Luong
+# SPDX-FileCopyrightText: Copyright (c) 2026 Ankit Gala
 # SPDX-License-Identifier: Apache-2.0
 
 import os
 import shutil
+import concurrent.futures
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch, MagicMock
 import runai_model_streamer_gcs.files.files as files
@@ -214,6 +217,171 @@ class TestListFilesBucketHandle(unittest.TestCase):
             ("bucket", "models/llama/", ["models/llama/config.json"]))
         mock_gcs.bucket.assert_called_once_with("bucket")
         mock_gcs.get_bucket.assert_not_called()
+
+
+
+class TestPullFilesConcurrency(unittest.TestCase):
+    def setUp(self):
+        self.dst = tempfile.mkdtemp()
+        self.lock = threading.Lock()
+        self.in_flight = 0
+        self.peak = 0
+        self.downloaded = []
+        # Set once two downloads overlap; each download waits for it (bounded),
+        # so the overlap doesn't depend on how long a fake download takes.
+        self.overlapped = threading.Event()
+
+    def tearDown(self):
+        shutil.rmtree(self.dst, ignore_errors=True)
+
+    def _fake_bucket(self, mock_create_client, fail_key=None, hold=None):
+        mock_gcs = MagicMock()
+        mock_create_client.return_value = mock_gcs
+
+        def make_blob(key):
+            def download_to_filename(destination_file):
+                if key == fail_key:
+                    raise RuntimeError(f"download failed: {key}")
+                with self.lock:
+                    self.in_flight += 1
+                    self.peak = max(self.peak, self.in_flight)
+                    if self.in_flight >= 2:
+                        self.overlapped.set()
+                try:
+                    self.overlapped.wait(timeout=0.5)
+                    if hold is not None and not hold.wait(timeout=10):
+                        raise AssertionError("held download was never released")
+                    with open(destination_file, "wb") as f:
+                        f.write(key.encode())
+                    with self.lock:
+                        self.downloaded.append(key)
+                finally:
+                    with self.lock:
+                        self.in_flight -= 1
+            blob = MagicMock()
+            blob.download_to_filename.side_effect = download_to_filename
+            return blob
+        mock_gcs.bucket.return_value.blob.side_effect = make_blob
+        return mock_gcs
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_downloads_concurrently_within_bound(self, mock_list_files, mock_create_client):
+        keys = [f"models/llama/model-{i:05d}.safetensors" for i in range(20)]
+        keys += ["models/llama/config.json", "models/llama/tok/tokenizer.json"]
+        mock_list_files.return_value = ("bucket", "models/llama/", keys)
+        self._fake_bucket(mock_create_client)
+
+        files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertGreater(self.peak, 1)
+        self.assertLessEqual(self.peak, files._MAX_CONCURRENT_DOWNLOADS)
+        self.assertEqual(sorted(self.downloaded), sorted(keys))
+        written = sorted(
+            os.path.relpath(os.path.join(root, name), self.dst)
+            for root, _, names in os.walk(self.dst) for name in names)
+        self.assertEqual(written, sorted(k[len("models/llama/"):] for k in keys))
+        for key in keys:
+            with open(os.path.join(self.dst, key[len("models/llama/"):]), "rb") as f:
+                self.assertEqual(f.read(), key.encode())
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_single_file_uses_one_worker(self, mock_list_files, mock_create_client):
+        mock_list_files.return_value = ("bucket", "models/llama/", ["models/llama/config.json"])
+        self._fake_bucket(mock_create_client)
+
+        files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertEqual(self.peak, 1)
+        self.assertEqual(self.downloaded, ["models/llama/config.json"])
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_failed_download_raises_and_cancels_queued(self, mock_list_files, mock_create_client):
+        keys = [f"models/llama/model-{i:05d}.safetensors" for i in range(20)]
+        mock_list_files.return_value = ("bucket", "models/llama/", keys)
+        # Running downloads are held until pull_files has cancelled every
+        # future, so the queued ones can't start before they are cancelled.
+        hold = threading.Event()
+        self._fake_bucket(mock_create_client, fail_key=keys[3], hold=hold)
+        cancelled = []
+        original_cancel = concurrent.futures.Future.cancel
+
+        def cancel(future):
+            result = original_cancel(future)
+            cancelled.append(future)
+            if len(cancelled) == len(keys):
+                hold.set()
+            return result
+
+        with patch.object(concurrent.futures.Future, "cancel", autospec=True, side_effect=cancel):
+            with self.assertRaisesRegex(RuntimeError, "model-00003"):
+                files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertTrue(hold.is_set())
+        self.assertNotIn(keys[3], self.downloaded)
+        self.assertLessEqual(len(self.downloaded), files._MAX_CONCURRENT_DOWNLOADS)
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_interrupt_cancels_queued(self, mock_list_files, mock_create_client):
+        keys = [f"models/llama/model-{i:05d}.safetensors" for i in range(20)]
+        mock_list_files.return_value = ("bucket", "models/llama/", keys)
+        hold = threading.Event()
+        self._fake_bucket(mock_create_client, hold=hold)
+        cancelled = []
+        original_cancel = concurrent.futures.Future.cancel
+
+        def cancel(future):
+            result = original_cancel(future)
+            cancelled.append(future)
+            if len(cancelled) == len(keys):
+                hold.set()
+            return result
+
+        def interrupted(futures):
+            # Ctrl-C reaches the waiting thread before any download finishes.
+            raise KeyboardInterrupt
+            yield  # pragma: no cover
+
+        with patch.object(concurrent.futures.Future, "cancel", autospec=True, side_effect=cancel), \
+                patch.object(files.concurrent.futures, "as_completed", side_effect=interrupted):
+            with self.assertRaises(KeyboardInterrupt):
+                files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertTrue(hold.is_set())
+        self.assertLessEqual(len(self.downloaded), files._MAX_CONCURRENT_DOWNLOADS)
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_keys_with_same_destination_download_once(self, mock_list_files, mock_create_client):
+        keys = ["models/llama/config.json", "models/llama//config.json",
+                "models/llama/model.safetensors"]
+        mock_list_files.return_value = ("bucket", "models/llama/", keys)
+        self._fake_bucket(mock_create_client)
+
+        files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        self.assertEqual(sorted(self.downloaded),
+                         ["models/llama//config.json", "models/llama/model.safetensors"])
+        with open(os.path.join(self.dst, "config.json"), "rb") as f:
+            self.assertEqual(f.read(), b"models/llama//config.json")
+
+    @patch("runai_model_streamer_gcs.files.files._create_client")
+    @patch("runai_model_streamer_gcs.files.files.list_files")
+    def test_traversal_key_rejected_before_any_download(self, mock_list_files, mock_create_client):
+        keys = ["models/llama/config.json", "models/llama/model.safetensors",
+                "models/llama/" + ("../" * 12) + "tmp/pwned"]
+        mock_list_files.return_value = ("bucket", "models/llama/", keys)
+        mock_gcs = self._fake_bucket(mock_create_client)
+
+        with self.assertRaises(ValueError):
+            files.pull_files("gs://bucket/models/llama/", self.dst)
+
+        mock_gcs.bucket.return_value.blob.assert_not_called()
+        self.assertEqual(self.downloaded, [])
+        self.assertEqual(os.listdir(self.dst), [])
 
 
 if __name__ == "__main__":
