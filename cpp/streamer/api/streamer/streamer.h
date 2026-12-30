@@ -312,7 +312,7 @@ int runai_file_streamer_write_open(
 // will not be published.
 //
 // A range of no bytes is answered like any other, and its source may be null. It adds nothing to the
-// object, so an error on it does not fail the object.
+// object, so an error on it need not fail the object: the response to the commit tells.
 //
 // The call is rejected, changes nothing and owes no response when: a handle is unknown, named twice or
 // already closed, a range with bytes has a null source, or a range ends past the size given at open
