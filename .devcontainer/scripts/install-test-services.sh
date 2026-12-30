@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
 # SPDX-License-Identifier: Apache-2.0
 
 set -euo pipefail
@@ -10,8 +11,16 @@ if (( $# != 1 )); then
 fi
 target_arch=$1
 case "$target_arch" in
-    amd64) weed_sha256=31fb804858885f9e7f18b6d3b1da09e824baac3e6a55b5a62c3c4c77e6ed6d7d ;;
-    arm64) weed_sha256=ba5c9def9ff98f78becdf309a50a9f906922f6383a7c4c772d01ede3cc012e16 ;;
+    amd64)
+        weed_sha256=31fb804858885f9e7f18b6d3b1da09e824baac3e6a55b5a62c3c4c77e6ed6d7d
+        node_arch=x64
+        node_sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+        ;;
+    arm64)
+        weed_sha256=ba5c9def9ff98f78becdf309a50a9f906922f6383a7c4c772d01ede3cc012e16
+        node_arch=arm64
+        node_sha256=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+        ;;
     *)
         echo "Unsupported test-services architecture: $target_arch" >&2
         exit 2
@@ -34,8 +43,14 @@ chmod +x fake-gcs-server/fake-gcs-server
 mv fake-gcs-server/fake-gcs-server /usr/local/bin/fake-gcs-server
 rm -rf fake-gcs-server
 
-# Azurite provides the local Azure storage emulator and requires Node.js.
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-apt-get install -y nodejs
-npm install -g azurite
-rm -rf /var/lib/apt/lists/*
+# Azurite provides the local Azure storage emulator and requires Node.js. The pinned
+# Node.js archive is verified against the checksum for this architecture above, and
+# Azurite is installed from the committed lockfile the Dockerfile copies to /opt/azurite,
+# so neither install resolves a floating version.
+node_version=24.24.0
+curl -fsSL -o node-v${node_version}-linux-${node_arch}.tar.xz https://nodejs.org/dist/v${node_version}/node-v${node_version}-linux-${node_arch}.tar.xz
+echo "${node_sha256}  node-v${node_version}-linux-${node_arch}.tar.xz" | sha256sum -c -
+tar -xJf node-v${node_version}-linux-${node_arch}.tar.xz -C /usr/local --strip-components=1
+rm -f node-v${node_version}-linux-${node_arch}.tar.xz
+npm ci --prefix /opt/azurite --ignore-scripts --no-audit --no-fund
+ln -sf /opt/azurite/node_modules/.bin/azurite /usr/local/bin/azurite

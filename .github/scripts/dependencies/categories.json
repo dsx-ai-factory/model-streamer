@@ -3,12 +3,10 @@
  "apt": {
   "default": ["build"],
   "python3": ["build", "test"],
-  "python3-pip": ["build", "test"],
-  "nodejs": ["test"]
+  "python3-pip": ["build", "test"]
  },
  "apt_commands": {
-  "_comment": "apt commands the Dockerfile does not contain, because a script runs them, matched by a part of the command line. The nodesource setup script installs these only so that nodejs, which the tests need, can be installed.",
-  "apt-transport-https ca-certificates curl gnupg": ["test"]
+  "_comment": "apt commands the Dockerfile does not contain, because a script runs them, matched by a part of the command line. No script runs one now: Node.js is a pinned archive download, listed under download."
  },
  "pip": {
   "default": ["build"],
@@ -23,7 +21,7 @@
   "default": ["build"],
   "seaweedfs": ["test"],
   "fake-gcs-server": ["test"],
-  "nodesource-setup": ["test"]
+  "node": ["test"]
  },
  "ship": {
   "_comment": "Dependencies whose code is linked into a native library we distribute: '<ecosystem>:<name>' -> ids of the components the NOTICE files list (the `# attribution:` comments). An id is the last part of a row's package name in cpp/NOTICE, lower case, `_` as `-` (`boringssl/third_party/fiat` is `fiat`). `collect.py check` fails when a key matches nothing.",
@@ -96,7 +94,7 @@
   "url:buildifier": "Apache-2.0",
   "url:seaweedfs": "Apache-2.0",
   "url:fake-gcs-server": "BSD-2-Clause",
-  "url:nodesource-setup": "MIT",
+  "url:node": "MIT (Node.js; the third-party components bundled in it carry their own licenses, listed in its LICENSE file)",
   "bazel:googleapis-rules-registry": "Apache-2.0",
   "bazel:rules_kotlin": "Apache-2.0",
   "apt:libcrypt-dev": "LGPL-2.1-or-later (the overall license of libxcrypt; many files carry other licenses, see the package's copyright file)",
@@ -112,7 +110,6 @@
   "apt:libxau6": {"license": "MIT-open-group", "url": "https://spdx.org/licenses/MIT-open-group.html"},
   "apt:libxdmcp6": {"license": "MIT-open-group", "url": "https://spdx.org/licenses/MIT-open-group.html"},
   "apt:xauth": {"license": "MIT-open-group", "url": "https://spdx.org/licenses/MIT-open-group.html"},
-  "apt:nodejs": "MIT (Node.js; the third-party components bundled in it carry their own licenses, listed in its copyright file)",
   "apt:python3-distutils": "PSF-2.0 (the Python license; the incorporated software carries its own licenses)",
   "apt:python3-lib2to3": "PSF-2.0 (the Python license; the incorporated software carries its own licenses)"
  },
