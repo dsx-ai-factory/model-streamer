@@ -197,6 +197,19 @@ class TestS3Write(unittest.TestCase):
         self.expect_close(close_id)
         self.assertEqual(self.stored(), data)
 
+    def test_ranges_of_no_bytes_are_answered(self):
+        data = os.urandom(1000)
+        buffer = ctypes.create_string_buffer(data, len(data))
+        handle = self.open(self.path, len(data))
+        ranges = [(0, 0), (0, 600), (600, 0), (600, 400), (1000, 0)]
+        ret, submission = self.write(handle, buffer, ranges)
+        self.assertEqual(ret, SUCCESS)
+        self.expect_ranges(submission, len(ranges))
+        ret, close_id = self.close(handle, True)
+        self.assertEqual(ret, SUCCESS)
+        self.expect_close(close_id)
+        self.assertEqual(self.stored(), data)
+
     def test_commit_long_after_the_ranges(self):
         # The upload waits for the commit with every byte but the last one handed to the store's client.
         # The wait is longer than the client's request timeout, for an object of one part and of several.

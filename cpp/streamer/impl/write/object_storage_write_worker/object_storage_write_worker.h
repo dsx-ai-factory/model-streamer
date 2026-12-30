@@ -54,10 +54,18 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
     void execute(WriteWorkload && workload, std::atomic<bool> & stopped) override;
 
     // Waits for a workload or for progress of the upload, then sends the responses that are due. When the
-    // pool stops, an upload with no commit is aborted and one with a commit runs to its end.
+    // pool stops, the source of the upload fails, with a commit or without one.
     void drain(std::atomic<bool> & stopped) override;
 
     bool idle() const override;
+
+ protected:
+    // Asks the store to upload path. The store reads the bytes through source_callback and reports the end
+    // through done_callback, both with this worker as their context. Virtual for a test that has no plugin.
+    virtual common::ResponseCode upload_start(const std::string & path, size_t total_size);
+
+    static size_t source_callback(void * context, char * destination, size_t length);
+    static void done_callback(void * context, common::ResponseCode result);
 
  private:
     enum class Closing { None, Commit, Discard };
@@ -95,13 +103,18 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
         common::ResponseCode result = common::ResponseCode::Success;
     };
 
-    static size_t source_callback(void * context, char * destination, size_t length);
-    static void done_callback(void * context, common::ResponseCode result);
-
     size_t source(char * destination, size_t length);
     void done(common::ResponseCode result);
 
+    // Starts the write of a handle on its first workload, then queues the ranges or records the close.
+    void take(WriteWorkload & workload);
+
+    // Answers a workload that take could not handle with code, and fails the upload it belongs to.
+    void refuse(WriteWorkload & workload, common::ResponseCode code);
+
     void write(WriteWorkload & workload);
+
+    // A commit fails the upload when it received fewer bytes than were handed over to the streamer.
     void close(const WriteWorkload & workload);
 
     // Asks the plugin to upload, once. A failure fails the upload.

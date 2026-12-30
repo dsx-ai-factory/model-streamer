@@ -30,12 +30,19 @@ class WriteSessions
     // destinations are open.
     common::ResponseCode open(const std::string & path, size_t total_size, WriteHandle * out_handle);
 
+    // Removes a destination that was opened and has received nothing.
+    void remove(WriteHandle handle);
+
     // Checks one write call and, when all of it is valid, records its bytes as handed over.
     common::ResponseCode accept(const std::vector<HandleRanges> & request);
 
     // Records the close of a destination; close_id is the submission that answers it. WriteIncomplete for
-    // a commit when the size is known and fewer bytes were handed over.
-    common::ResponseCode close(WriteHandle handle, bool commit, SubmissionId close_id);
+    // a commit when the size is known and fewer bytes were handed over. out_accepted receives the bytes
+    // handed over.
+    common::ResponseCode close(WriteHandle handle, bool commit, SubmissionId close_id, size_t * out_accepted);
+
+    // Takes back a close that could not be handed to a worker: the destination is open again.
+    void reopen(WriteHandle handle);
 
     // For the response to a close: removes its destination from the table and returns the handle.
     std::optional<WriteHandle> on_response(const common::Response & response);

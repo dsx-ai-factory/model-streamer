@@ -66,7 +66,9 @@ runai_cc_test(
     tags = ["no_tsan"],
     srcs = ["streamer_write_test.cc"],
     deps = [":streamer",
+            "//common/exception",
             "//common/response_code",
+            "//common/s3_wrapper",
             "//utils/random",
             "//utils/temp/env",
             "//utils/dylib",
@@ -75,6 +77,7 @@ runai_cc_test(
     linkstatic=False,
     data = [
         "//s3/s3_mock:libstreamers3.so",
+        "//s3/s3_mock:libstreamergcs.so",
     ],
     linkopts = [
         "-Wl,-rpath,$$ORIGIN/../s3/s3_mock",

@@ -304,7 +304,11 @@ common::Response Streamer::response(unsigned timeout_ms, bool & submission_done)
     // out); FinishedError comes only from teardown. Completion is per-submission, tracked below.
     auto r = _responder->pop(timeout_ms);
 
-    if (r.ret != common::ResponseCode::FinishedError && r.ret != common::ResponseCode::TimedOut)
+    // A timeout and the end of the streamer are answers of the queue itself, and carry no submission. A
+    // response of a worker is accounted whatever its code.
+    const bool from_queue = r.submission_id == 0 &&
+        (r.ret == common::ResponseCode::FinishedError || r.ret == common::ResponseCode::TimedOut);
+    if (!from_queue)
     {
         // The response to a close ends its write: the handle leaves the table and its pool becomes idle.
         if (const auto handle = _write_sessions.on_response(r); handle.has_value())
@@ -587,25 +591,43 @@ common::ResponseCode Streamer::write_open(const std::string & path, size_t total
         return common::ResponseCode::InvalidParameterError;
     }
 
-    if (const auto ret = _backend_slot->bind(common::s3::BackendContext::get_libstreamers_plugin_type(uri)); ret != common::ResponseCode::Success)
+    // The plugin library is asked before the streamer is bound to it, so that a store that cannot be
+    // written leaves the streamer free for another one. Loading the library is local.
+    const auto type = common::s3::BackendContext::get_libstreamers_plugin_type(uri);
+    auto & plugins = common::s3::PluginRegistry::instance();
+    if (!plugins.acquire(type)->api.supports_write())
     {
+        LOG(ERROR) << "Cannot open " << path << " for writing: its object storage plugin does not support writing";
+        plugins.release_if_unused(type);
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    if (const auto ret = _backend_slot->bind(type); ret != common::ResponseCode::Success)
+    {
+        plugins.release_if_unused(type);
         return ret;
     }
 
-    // Loads the plugin, which is local, and sets up the teardown of its clients. The store is not contacted.
+    // Sets up the teardown of the plugin's clients, then reports a plugin that cannot be opened. The store
+    // is not contacted.
     handle_s3(0, path);
-    if (!_backend_slot->get_or_create(uri)->api().supports_write())
-    {
-        LOG(ERROR) << "Cannot open " << path << " for writing: its object storage plugin does not support writing";
-        return common::ResponseCode::InvalidParameterError;
-    }
+    _backend_slot->get_or_create(uri);
 
     if (const auto ret = _write_sessions.open(path, total_size, out_handle); ret != common::ResponseCode::Success)
     {
         return ret;
     }
 
-    _write_pools.assign(*out_handle);
+    try
+    {
+        _write_pools.assign(*out_handle);
+    }
+    catch (...)
+    {
+        _write_sessions.remove(*out_handle);
+        *out_handle = 0;
+        throw;
+    }
     return common::ResponseCode::Success;
 }
 
@@ -652,10 +674,6 @@ common::ResponseCode Streamer::async_write_request(
     }
 
     const SubmissionId submission_id = _submissions.generate();
-    if (out_submission_id != nullptr)
-    {
-        *out_submission_id = submission_id;
-    }
 
     // One workload for each handle of the call, with its ranges as tasks in the order given. A batch holds
     // ranges that continue each other, so a range that does not opens a new batch; the worker refuses it.
@@ -702,9 +720,34 @@ common::ResponseCode Streamer::async_write_request(
     _submissions.add(submission_id, expected_responses, total_bytes);
     _responder->increment(expected_responses);
 
-    for (auto & workload : workloads)
+    // Not before: a submission that is returned is one that will be answered.
+    if (out_submission_id != nullptr)
     {
-        _write_pools.push(std::move(workload));
+        *out_submission_id = submission_id;
+    }
+
+    size_t next = 0;
+    try
+    {
+        for (; next < workloads.size(); ++next)
+        {
+            _write_pools.push(std::move(workloads[next]));
+        }
+    }
+    catch (...)
+    {
+        // The ranges that reached no worker are answered here, so that the submission completes. Their
+        // bytes stay recorded as handed over, which fails a commit of their objects.
+        LOG(ERROR) << "Submission " << submission_id << " failed to reach its write workers";
+        for (; next < workloads.size(); ++next)
+        {
+            for (auto & batch : workloads[next].batches)
+            {
+                try { batch.handle_error(common::ResponseCode::UnknownError, Batch::Operation::Write); }
+                catch (...) {}
+            }
+        }
+        return common::ResponseCode::UnknownError;
     }
 
     return common::ResponseCode::Success;
@@ -736,19 +779,43 @@ common::ResponseCode Streamer::write_close(WriteHandle handle, bool commit, Subm
     }
 
     const SubmissionId close_id = _submissions.generate();
-    if (const auto ret = _write_sessions.close(handle, commit, close_id); ret != common::ResponseCode::Success)
+    size_t accepted = 0;
+    if (const auto ret = _write_sessions.close(handle, commit, close_id, &accepted); ret != common::ResponseCode::Success)
     {
         return ret;
+    }
+
+    bool registered = false;
+    try
+    {
+        _submissions.add(close_id, 1, 0);
+        _responder->increment(1);
+        registered = true;
+
+        _write_pools.push(WriteWorkload(handle, commit ? WriteWorkload::Kind::Commit : WriteWorkload::Kind::Discard, path, total_size, close_id, accepted));
+    }
+    catch (...)
+    {
+        // The worker was not told, so the handle stays open and can be closed again. Reopened before the
+        // submission is answered: the response of a close that is recorded removes its handle.
+        LOG(ERROR) << "The close of write handle " << handle << " failed to reach its worker";
+        _write_sessions.reopen(handle);
+        if (registered)
+        {
+            if (out_submission_id != nullptr)
+            {
+                *out_submission_id = close_id;
+            }
+            try { _responder->push(common::Response(close_id, 0, 0, common::ResponseCode::UnknownError)); }
+            catch (...) {}
+        }
+        return common::ResponseCode::UnknownError;
     }
 
     if (out_submission_id != nullptr)
     {
         *out_submission_id = close_id;
     }
-
-    _submissions.add(close_id, 1, 0);
-    _responder->increment(1);
-    _write_pools.push(WriteWorkload(handle, commit ? WriteWorkload::Kind::Commit : WriteWorkload::Kind::Discard, path, total_size, close_id));
     return common::ResponseCode::Success;
 }
 

@@ -5,13 +5,14 @@
 
 #pragma once
 
-#include <condition_variable>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
 
+#include "utils/semaphore/semaphore.h"
 #include "utils/threadpool/threadpool.h"
 #include "streamer/impl/write/write_request/write_request.h"
 #include "streamer/impl/write/write_workload/write_workload.h"
@@ -20,6 +21,9 @@ namespace runai::llm::streamer::impl
 {
 
 // Wakes a write worker that waits for something to do: a workload in its queue, or progress of its upload.
+//
+// A semaphore and not a condition variable: the thread sanitizer of the toolchain does not follow the timed
+// wait of a condition variable, and reports its mutex as held by the thread that waits.
 class WriteSignal
 {
  public:
@@ -29,9 +33,8 @@ class WriteSignal
     void wait(unsigned timeout_ms);
 
  private:
-    std::mutex _mutex;
-    std::condition_variable _ready;
-    bool _pending = false;
+    utils::Semaphore _ready{0};
+    std::atomic<bool> _pending{false};   // a notification that no wait has taken: it needs no second post
 };
 
 // The streamer's thread pools for writes. A workload goes to the pool of the handle it carries.

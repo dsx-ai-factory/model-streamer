@@ -768,7 +768,9 @@ Nothing above the client retries an upload: when a part fails after its retries 
 and the caller has to write the object again from its first byte. The object is then not published, unless
 the store completed the upload and its answer was lost. With the default an
 upload continues after a network interruption of about ten seconds; raise the value for longer ones. A
-larger value also delays the error when the store is gone for good.
+larger value also delays the error when the store is gone for good, and the return of
+`runai_file_streamer_end` when a commit was not answered (see
+[Writing objects to S3 from memory](usage.md#writing-objects-to-s3-from-memory)).
 
 `0` turns the retries off: a part that fails once fails the upload. This differs from
 `RUNAI_STREAMER_S3_MAX_RETRIES`, where `0` keeps the default limit of the AWS CRT.

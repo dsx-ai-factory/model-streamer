@@ -5,7 +5,6 @@
 
 #include "streamer/impl/write/write_pools/write_backend_pools.h"
 
-#include <chrono>
 #include <utility>
 
 #include "utils/logging/logging.h"
@@ -15,17 +14,15 @@ namespace runai::llm::streamer::impl
 
 void WriteSignal::notify()
 {
+    if (!_pending.exchange(true))
     {
-        const auto guard = std::unique_lock<std::mutex>(_mutex);
-        _pending = true;
+        _ready.post();
     }
-    _ready.notify_one();
 }
 
 void WriteSignal::wait(unsigned timeout_ms)
 {
-    auto guard = std::unique_lock<std::mutex>(_mutex);
-    _ready.wait_for(guard, std::chrono::milliseconds(timeout_ms), [this]() { return _pending; });
+    _ready.wait_for(timeout_ms);
     _pending = false;
 }
 
