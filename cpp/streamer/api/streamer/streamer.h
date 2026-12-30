@@ -351,10 +351,11 @@ int runai_file_streamer_write_request(
 // UnknownError means the streamer failed inside the call and the close did not start: the handle is still
 // open and can be closed again. A submission it returns is answered with UnknownError.
 //
-// runai_file_streamer_end stops every upload that has not ended, and returns when they have ended: at once
-// for an object with no commit, and only when the store has answered or its retries are spent for a commit
-// that was sent. An object with no commit is not published. After a commit that was not answered the object
-// may or may not exist, so wait for its response first.
+// runai_file_streamer_end stops every upload that has not ended, and returns when they have ended. An upload
+// with no commit is aborted, and ends when its store next asks for bytes or answers. One whose commit was
+// sent ends only when the store has answered or its retries are spent. An object with no commit is not
+// published. After a commit that was not answered the object may or may not exist, so wait for its response
+// first.
 int runai_file_streamer_write_close(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

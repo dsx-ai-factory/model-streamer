@@ -182,6 +182,14 @@ struct StreamerWriteTest : ::testing::Test
         mock.dlsym<void(*)(bool)>("runai_mock_s3_hold_uploads")(hold);
     }
 
+    // Uploads that start from now ask for one byte at a time, with a pause before each. Such an upload takes
+    // seconds, and it sees an abort at its next byte.
+    void slow_uploads()
+    {
+        mock.dlsym<void(*)(size_t)>("runai_mock_s3_set_upload_part_size")(1);
+        mock.dlsym<void(*)(unsigned)>("runai_mock_s3_set_upload_part_delay_ms")(2);
+    }
+
     utils::temp::Env enabled{"RUNAI_STREAMER_WRITE_ENABLED", "1"};
     utils::Dylib mock{"libstreamers3.so"};
     void * streamer = nullptr;
@@ -857,8 +865,9 @@ TEST_F(StreamerWriteTest, ClosedHandleTakesNothingMore)
     EXPECT_EQ(write(handle, data, {{0, 100}}), Code::InvalidParameterError);
 }
 
-// A write call and the close of its handle from two threads. Whichever is taken first, the ranges of a
-// call that was accepted are part of the object, and the next object can be opened.
+// The write calls must not run in parallel on one streamer. This checks the guard for a caller that does it:
+// a write call and the close of its handle from two threads are taken in one order, so the ranges of a call
+// that was accepted are part of the object, and the next object can be opened.
 TEST_F(StreamerWriteTest, WriteAndCloseOfOneHandleAtTheSameTime)
 {
     end();
@@ -965,7 +974,7 @@ TEST_F(StreamerWriteTest, ClientsAreReusedByLaterObjects)
 TEST_F(StreamerWriteTest, EndDiscardsOpenObjects)
 {
     const auto open_path = new_path();
-    const auto held_path = new_path();
+    const auto slow_path = new_path();
     const auto data = utils::random::buffer(5000);
 
     const auto first = open(open_path, data.size());
@@ -973,18 +982,17 @@ TEST_F(StreamerWriteTest, EndDiscardsOpenObjects)
     ASSERT_EQ(write(first, data, {{0, 5000}}, &id), Code::Success);
     EXPECT_EQ(answers(id, 1).at(0), Code::Success);
 
-    // ranges still waiting in the queue
-    const auto second = open(held_path, 0);
-    hold_uploads(true);
+    // a range that is still being copied when the streamer ends
+    slow_uploads();
+    const auto second = open(slow_path, 0);
     ASSERT_EQ(write(second, data, {{0, 5000}}, &id), Code::Success);
 
     const auto started = std::chrono::steady_clock::now();
-    hold_uploads(false);
     end();
-    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(10));
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
 
     EXPECT_EQ(stored_size(open_path), NOT_STORED);
-    EXPECT_EQ(stored_size(held_path), NOT_STORED);
+    EXPECT_EQ(stored_size(slow_path), NOT_STORED);
 }
 
 TEST_F(StreamerWriteTest, EndDiscardsACommitNotYetAnswered)
@@ -993,22 +1001,16 @@ TEST_F(StreamerWriteTest, EndDiscardsACommitNotYetAnswered)
     const auto data = utils::random::buffer(5000);
     const auto handle = open(path, data.size());
 
-    hold_uploads(true);
+    // the upload needs seconds, so its commit is not answered when the streamer ends
+    slow_uploads();
     SubmissionId id = 0;
     ASSERT_EQ(write(handle, data, {{0, 5000}}, &id), Code::Success);
     SubmissionId close_id = 0;
     ASSERT_EQ(close(handle, true, &close_id), Code::Success);
-    EXPECT_EQ(next(200).code, Code::TimedOut);
 
-    // The upload goes on only after the end has told it to stop. The wait is long, because nothing here
-    // can see when the stop has reached the worker.
-    std::thread release([this]()
-    {
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        hold_uploads(false);
-    });
+    const auto started = std::chrono::steady_clock::now();
     end();
-    release.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(5));
     EXPECT_EQ(stored_size(path), NOT_STORED);
 }
 

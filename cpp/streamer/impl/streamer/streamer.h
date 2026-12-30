@@ -263,7 +263,9 @@ struct Streamer
     WriteSessions _write_sessions;
 
     // Held from the check of a write or close call until its workloads are queued, so that the workloads of
-    // a handle reach its worker in the order in which their calls passed the check.
+    // a handle reach its worker in the order in which their calls passed the check. The write calls must not
+    // run in parallel on one streamer: this keeps a caller that does it from leaving a worker with the upload
+    // of a handle that is gone, which would fail every later object of that worker.
     std::mutex _write_order;
     std::unique_ptr<S3Stop> _s3_stop;
     std::unique_ptr<utils::FdLimitSetter> _fd_limit;
