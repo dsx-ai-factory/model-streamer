@@ -48,7 +48,8 @@ class ObjectStorageWriteWorker : public utils::Worker<WriteWorkload>
                              std::shared_ptr<const Config> config,
                              std::shared_ptr<WriteSignal> signal);
 
-    // Waits for the end of an upload that is still running, after making its source fail.
+    // Waits for the end of an upload that is still running, after making its source fail. The thread of a
+    // pool leaves only when no upload runs, so this waits only for a worker that is used without a pool.
     ~ObjectStorageWriteWorker() override;
 
     void execute(WriteWorkload && workload, std::atomic<bool> & stopped) override;

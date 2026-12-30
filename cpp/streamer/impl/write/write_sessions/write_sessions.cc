@@ -49,7 +49,6 @@ common::ResponseCode WriteSessions::accept(const std::vector<HandleRanges> & req
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
 
-    size_t ranges = 0;
     std::set<WriteHandle> seen;
     for (const auto & file : request)
     {
@@ -74,12 +73,6 @@ common::ResponseCode WriteSessions::accept(const std::vector<HandleRanges> & req
                 return common::ResponseCode::InvalidParameterError;
             }
         }
-        ranges += file.ranges.size();
-    }
-
-    if (ranges == 0)
-    {
-        return common::ResponseCode::EmptyRequestError;
     }
 
     for (const auto & file : request)

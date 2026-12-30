@@ -34,6 +34,7 @@ struct WriteWorkload
     SubmissionId close_id = 0;   // the submission that answers a close
     size_t accepted = 0;                 // of a commit: the bytes handed over to the streamer
     std::vector<Batch> batches;
+    size_t handled = 0;                  // batches that the worker has answered or taken over
 };
 
 }; // namespace runai::llm::streamer::impl

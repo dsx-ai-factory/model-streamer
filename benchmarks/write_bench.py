@@ -24,6 +24,8 @@ import time
 import uuid
 
 SUCCESS = 0
+TIMED_OUT = 16
+RESPONSE_TIMEOUT_MS = 10 * 60 * 1000
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 COMPARE_BYTES = 64 * MIB
@@ -96,7 +98,10 @@ def drain(lib, streamer, owed):
     done = ctypes.c_int()
     while owed:
         ret = lib.runai_file_streamer_response(
-            streamer, ctypes.byref(submission), ctypes.byref(file_index), ctypes.byref(index), ctypes.byref(done), 0)
+            streamer, ctypes.byref(submission), ctypes.byref(file_index), ctypes.byref(index), ctypes.byref(done),
+            RESPONSE_TIMEOUT_MS)
+        if ret == TIMED_OUT:
+            raise RuntimeError(f"no response for {RESPONSE_TIMEOUT_MS // 1000} s; {sum(owed.values())} are still owed")
         check(lib, ret, f"response of submission {submission.value}")
         owed[submission.value] -= 1
         if owed[submission.value] == 0:

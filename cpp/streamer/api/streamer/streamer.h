@@ -314,8 +314,9 @@ int runai_file_streamer_write_open(
 //
 // The call is rejected, changes nothing and owes no response when: a handle is unknown, named twice or
 // already closed, a range with bytes has a null source, or a range ends past the size given at open
-// (InvalidParameterError); the call carries no range (EmptyRequestError); src_device is not host memory
-// (UnsupportedDeviceType).
+// (InvalidParameterError); src_device is not host memory (UnsupportedDeviceType).
+//
+// A call with no ranges succeeds and owes no response, as for a read.
 //
 // UnknownError means the streamer failed inside the call. A submission it returns is still answered, one
 // response per range. An object of the call may have missed its ranges: its commit fails, so discard it.
@@ -348,8 +349,10 @@ int runai_file_streamer_write_request(
 // UnknownError means the streamer failed inside the call and the close did not start: the handle is still
 // open and can be closed again. A submission it returns is answered with UnknownError.
 //
-// runai_file_streamer_end stops every upload that has not ended. An object with no commit is not published.
-// After a commit that was not answered the object may or may not exist, so wait for its response first.
+// runai_file_streamer_end stops every upload that has not ended, and returns when they have ended: at once
+// for an object with no commit, and only when the store has answered or its retries are spent for a commit
+// that was sent. An object with no commit is not published. After a commit that was not answered the object
+// may or may not exist, so wait for its response first.
 int runai_file_streamer_write_close(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

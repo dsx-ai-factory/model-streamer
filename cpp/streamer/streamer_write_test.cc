@@ -654,7 +654,6 @@ TEST_F(StreamerWriteTest, RejectedWriteRequestChangesNothing)
     EXPECT_EQ(write(handle, data, {{3001, 0}}), Code::InvalidParameterError);
     EXPECT_EQ(write(handle, data, {{2000, 1001}}), Code::InvalidParameterError);
     EXPECT_EQ(write(handle, data, {{3001, 1}}), Code::InvalidParameterError);
-    EXPECT_EQ(write(handle, data, {}), Code::EmptyRequestError);
 
     // a null source
     {
@@ -706,6 +705,67 @@ TEST_F(StreamerWriteTest, RejectedWriteRequestChangesNothing)
     ASSERT_EQ(close(handle, true, &close_id), Code::Success);
     expect_close(close_id, Code::Success);
     EXPECT_EQ(stored(path), data);
+}
+
+// As for a read: a call with no ranges succeeds and owes no response.
+TEST_F(StreamerWriteTest, CallWithNoRangesOwesNoResponse)
+{
+    const auto path = new_path();
+    const auto data = utils::random::buffer(1000);
+    const auto handle = open(path, data.size());
+
+    SubmissionId id = 0;
+    EXPECT_EQ(write(handle, data, {}, &id), Code::Success);
+    EXPECT_NE(id, 0u);
+    EXPECT_EQ(next(100).code, Code::TimedOut);
+
+    // its handle is still checked
+    EXPECT_EQ(write(handle + 100, data, {}), Code::InvalidParameterError);
+
+    ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
+    EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
+    EXPECT_EQ(stored(path), data);
+}
+
+// The last byte of an object of known size is held until its commit, and here it is the whole object.
+TEST_F(StreamerWriteTest, ObjectOfOneByte)
+{
+    const auto path = new_path();
+    const auto data = utils::random::buffer(1);
+    const auto handle = open(path, data.size());
+
+    SubmissionId id = 0;
+    ASSERT_EQ(write(handle, data, {{0, 1}}, &id), Code::Success);
+    EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+    EXPECT_EQ(stored_size(path), NOT_STORED);
+
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
+    EXPECT_EQ(stored(path), data);
+}
+
+TEST_F(StreamerWriteTest, IncompleteCommitCanBeDiscarded)
+{
+    const auto path = new_path();
+    const auto data = utils::random::buffer(2000);
+    const auto handle = open(path, data.size());
+
+    SubmissionId id = 0;
+    ASSERT_EQ(write(handle, data, {{0, 1500}}, &id), Code::Success);
+    EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+    EXPECT_EQ(close(handle, true), Code::WriteIncomplete);
+
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, false, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
+    EXPECT_EQ(stored_size(path), NOT_STORED);
+
+    uint64_t next_handle = 0;
+    EXPECT_EQ(open(new_path(), 0, next_handle), Code::Success);
 }
 
 TEST_F(StreamerWriteTest, IncompleteCommitLeavesTheObjectOpen)
@@ -825,6 +885,21 @@ TEST_F(StreamerWriteTest, ClientsAreReusedByLaterObjects)
         EXPECT_EQ(write_clients(), 1);
     }
 
+    // the next object may be in another bucket: the bucket comes from the path of each upload
+    {
+        const auto path = "s3://another-bucket/" + utils::random::string();
+        const auto data = utils::random::buffer(1000);
+        const auto handle = open(path, data.size());
+        SubmissionId id = 0;
+        ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
+        EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+        SubmissionId close_id = 0;
+        ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+        expect_close(close_id, Code::Success);
+        EXPECT_EQ(stored(path), data);
+        EXPECT_EQ(write_clients(), 1);
+    }
+
     // two objects open at once need two clients
     const auto first = open(new_path(), 0);
     const auto second = open(new_path(), 0);
@@ -875,10 +950,11 @@ TEST_F(StreamerWriteTest, EndDiscardsACommitNotYetAnswered)
     ASSERT_EQ(close(handle, true, &close_id), Code::Success);
     EXPECT_EQ(next(200).code, Code::TimedOut);
 
-    // the upload goes on only after the end has told it to stop
+    // The upload goes on only after the end has told it to stop. The wait is long, because nothing here
+    // can see when the stop has reached the worker.
     std::thread release([this]()
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::this_thread::sleep_for(std::chrono::seconds(1));
         hold_uploads(false);
     });
     end();

@@ -95,10 +95,10 @@ TEST(WriteSessions, LimitCountsUntilTheCloseResponse)
     size_t accepted = 0;
     WriteSessions sessions(1);
     WriteHandle handle = 0;
-    WriteHandle refused = 0;
+    WriteHandle refused = 77;
     ASSERT_EQ(sessions.open("s3://bucket/a", 0, &handle), Code::Success);
     EXPECT_EQ(sessions.open("s3://bucket/b", 0, &refused), Code::WriteLimitReached);
-    EXPECT_EQ(refused, 0u);
+    EXPECT_EQ(refused, 77u) << "an open that is refused gives no handle";
 
     ASSERT_EQ(sessions.close(handle, true, 9, &accepted), Code::Success);
     EXPECT_EQ(sessions.open("s3://bucket/b", 0, &refused), Code::WriteLimitReached);
@@ -171,8 +171,10 @@ TEST(WriteSessions, AcceptChecksTheWholeCallFirst)
     ASSERT_EQ(sessions.open("s3://bucket/a", 100, &sized), Code::Success);
     ASSERT_EQ(sessions.open("s3://bucket/b", 0, &open_ended), Code::Success);
 
-    EXPECT_EQ(sessions.accept({}), Code::EmptyRequestError);
-    EXPECT_EQ(sessions.accept({ranges(sized, {})}), Code::EmptyRequestError);
+    // a call with no ranges is accepted, as for reads, and its handles are still checked
+    EXPECT_EQ(sessions.accept({}), Code::Success);
+    EXPECT_EQ(sessions.accept({ranges(sized, {})}), Code::Success);
+    EXPECT_EQ(sessions.accept({ranges(sized + 50, {})}), Code::InvalidParameterError);
     EXPECT_EQ(sessions.accept({ranges(sized + 50, {{0, 10}})}), Code::InvalidParameterError);
     EXPECT_EQ(sessions.accept({ranges(sized, {{0, 10}}), ranges(sized, {{10, 10}})}), Code::InvalidParameterError);
     EXPECT_EQ(sessions.accept({ranges(sized, {{101, 0}})}), Code::InvalidParameterError);
@@ -238,7 +240,6 @@ TEST(WriteSessions, CloseRules)
     // bytes missing: a commit is refused, a discard is not
     ASSERT_EQ(sessions.accept({ranges(sized, {{0, 99}})}), Code::Success);
     EXPECT_EQ(sessions.close(sized, true, 1, &accepted), Code::WriteIncomplete);
-    EXPECT_EQ(sessions.accept({ranges(sized, {{99, 1}})}), Code::Success);
     EXPECT_EQ(sessions.close(sized, false, 1, &accepted), Code::Success);
 
     // an accepted close ends the handle for every later call

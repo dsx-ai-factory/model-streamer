@@ -307,9 +307,13 @@ common::Response Streamer::response(unsigned timeout_ms, bool & submission_done)
     if (r.ret != common::ResponseCode::FinishedError && r.ret != common::ResponseCode::TimedOut)
     {
         // The response to a close ends its write: the handle leaves the table and its pool becomes idle.
-        if (const auto handle = _write_sessions.on_response(r); handle.has_value())
+        // Not asked while writing is off, so that a read pays nothing for it.
+        if (_config->write_enabled)
         {
-            _write_pools.release(handle.value());
+            if (const auto handle = _write_sessions.on_response(r); handle.has_value())
+            {
+                _write_pools.release(handle.value());
+            }
         }
 
         submission_done = consume_submission_response(r.submission_id);
@@ -604,8 +608,8 @@ common::ResponseCode Streamer::write_open(const std::string & path, size_t total
         return ret;
     }
 
-    // Sets up the teardown of the plugin's clients, then reports a plugin that cannot be opened. The store
-    // is not contacted.
+    // handle_s3 sets up the teardown of the plugin's clients and, as reads need, ignores a plugin that
+    // cannot be opened. The context is asked for again to report that here. The store is not contacted.
     handle_s3(0, path);
     _backend_slot->get_or_create(uri);
 
@@ -715,6 +719,16 @@ common::ResponseCode Streamer::async_write_request(
     if (const auto ret = _write_sessions.accept(request); ret != common::ResponseCode::Success)
     {
         return ret;
+    }
+
+    // As for a read: a call with no ranges owes no response, so its submission is not registered.
+    if (total_ranges == 0)
+    {
+        if (out_submission_id != nullptr)
+        {
+            *out_submission_id = submission_id;
+        }
+        return common::ResponseCode::Success;
     }
 
     const auto expected_responses = static_cast<unsigned>(total_ranges);
