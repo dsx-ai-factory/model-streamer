@@ -7,6 +7,7 @@ runai_cc_auto_library(
     name = "write_backend_pools",
     deps = [
         "//utils/logging",
+        "//utils/semaphore",
         "//utils/threadpool",
         "//streamer/impl/write/write_request",
         "//streamer/impl/write/write_workload",

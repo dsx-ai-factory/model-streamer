@@ -36,6 +36,12 @@ common::ResponseCode WriteSessions::open(const std::string & path, size_t total_
     return common::ResponseCode::Success;
 }
 
+void WriteSessions::remove(WriteHandle handle)
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    _sessions.erase(handle);
+}
+
 common::ResponseCode WriteSessions::accept(const std::vector<HandleRanges> & request)
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
@@ -54,9 +60,9 @@ common::ResponseCode WriteSessions::accept(const std::vector<HandleRanges> & req
         const auto & session = found->second;
         for (const auto & range : file.ranges)
         {
-            if (range.src == nullptr || range.size == 0 || range.size > static_cast<size_t>(-1) - range.offset)
+            if ((range.src == nullptr && range.size != 0) || range.size > static_cast<size_t>(-1) - range.offset)
             {
-                LOG(ERROR) << "A range written to " << session.path << " has no source or no bytes";
+                LOG(ERROR) << "A range written to " << session.path << " has bytes and no source, or ends past the largest offset";
                 return common::ResponseCode::InvalidParameterError;
             }
             if (session.total != 0 && (range.offset > session.total || range.size > session.total - range.offset))
@@ -84,7 +90,7 @@ common::ResponseCode WriteSessions::accept(const std::vector<HandleRanges> & req
     return common::ResponseCode::Success;
 }
 
-common::ResponseCode WriteSessions::close(WriteHandle handle, bool commit, SubmissionId close_id)
+common::ResponseCode WriteSessions::close(WriteHandle handle, bool commit, SubmissionId close_id, size_t * out_accepted)
 {
     const auto guard = std::unique_lock<std::mutex>(_mutex);
 
@@ -103,7 +109,19 @@ common::ResponseCode WriteSessions::close(WriteHandle handle, bool commit, Submi
     }
 
     session.close_id = close_id;
+    *out_accepted = session.accepted;
     return common::ResponseCode::Success;
+}
+
+void WriteSessions::reopen(WriteHandle handle)
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+
+    const auto found = _sessions.find(handle);
+    if (found != _sessions.end())
+    {
+        found->second.close_id = 0;
+    }
 }
 
 std::optional<WriteHandle> WriteSessions::on_response(const common::Response & response)

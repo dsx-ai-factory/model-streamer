@@ -22,7 +22,7 @@ struct WriteWorkload
     enum class Kind { Write, Commit, Discard };
 
     WriteWorkload() = default;
-    WriteWorkload(WriteHandle handle, Kind kind, std::string path, size_t total_size, SubmissionId close_id = 0);
+    WriteWorkload(WriteHandle handle, Kind kind, std::string path, size_t total_size, SubmissionId close_id = 0, size_t accepted = 0);
 
     WriteWorkload(WriteWorkload &&) = default;
     WriteWorkload & operator=(WriteWorkload &&) = default;
@@ -32,6 +32,7 @@ struct WriteWorkload
     std::string path;
     size_t total_size = 0;               // 0 when not known
     SubmissionId close_id = 0;   // the submission that answers a close
+    size_t accepted = 0;                 // of a commit: the bytes handed over to the streamer
     std::vector<Batch> batches;
 };
 

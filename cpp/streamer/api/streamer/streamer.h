@@ -310,10 +310,15 @@ int runai_file_streamer_write_open(
 // dst_handles and index is its position among that object's ranges. Success means the bytes were copied
 // out of the caller's memory, NOT that they are stored. An error means the object will not be published.
 //
+// A range of no bytes is answered like any other, and its source may be null.
+//
 // The call is rejected, changes nothing and owes no response when: a handle is unknown, named twice or
-// already closed, a range has a null source, no bytes, or ends past the size given at open
+// already closed, a range with bytes has a null source, or a range ends past the size given at open
 // (InvalidParameterError); the call carries no range (EmptyRequestError); src_device is not host memory
 // (UnsupportedDeviceType).
+//
+// UnknownError means the streamer failed inside the call. A submission it returns is still answered, one
+// response per range. An object of the call may have missed its ranges: its commit fails, so discard it.
 int runai_file_streamer_write_request(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,
@@ -330,14 +335,19 @@ int runai_file_streamer_write_request(
 //
 // The result is ONE response, carrying *out_submission_id with file_index and index 0, returned after
 // every range response of the object:
-//   commit  : Success means the object exists. An error means nothing was published.
+//   commit  : Success means the object exists. An error means the object was not published, unless the
+//             store published it and its answer was lost: a caller that must know asks the store.
 //   discard : Success means the upload has stopped. Ranges not yet copied are answered WriteDiscarded.
 //
 // A commit can be sent as soon as all bytes are handed over; the range responses need not have arrived.
 // When a size was given at open and fewer bytes were handed over, a commit returns WriteIncomplete and the
 // object stays open: send the missing ranges, or discard it.
 //
-// runai_file_streamer_end discards every object whose upload has not ended, a commit not yet answered included.
+// UnknownError means the streamer failed inside the call and the close did not start: the handle is still
+// open and can be closed again. A submission it returns is answered with UnknownError.
+//
+// runai_file_streamer_end stops every upload that has not ended. An object with no commit is not published.
+// After a commit that was not answered the object may or may not exist, so wait for its response first.
 int runai_file_streamer_write_close(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

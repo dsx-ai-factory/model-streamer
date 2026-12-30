@@ -102,7 +102,7 @@ void Batch::handle_error(common::ResponseCode response_code, Operation operation
     if (response_code != common::ResponseCode::Success)
     {
         const bool write = operation == Operation::Write;
-        if (response_code != common::ResponseCode::FinishedError)
+        if (response_code != common::ResponseCode::FinishedError && response_code != common::ResponseCode::WriteDiscarded)
         {
             LOG(ERROR) << "Failed to " << (write ? "write to" : "read from") << " file " << path << " ; error: " << response_code;
         }

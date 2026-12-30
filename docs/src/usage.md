@@ -648,10 +648,26 @@ An object is written in three steps, and none of the calls waits for the store:
 3. `runai_file_streamer_write_close` ends the object. A commit publishes it, a discard drops it. The close
    gets one response, after the responses of the object's ranges.
 
-The object becomes visible in the bucket only when the response to a commit reports success. Until then
-nothing is visible and an older object under the same key is untouched. `runai_file_streamer_end`
-discards every object whose upload has not ended, so wait for the response to a commit before ending the
-streamer.
+Nothing is visible in the bucket before a commit, and an older object under the same key is untouched.
+Success in the response to a commit means the object exists. An error means it was not published, unless
+the store published it and its answer was lost; a caller that must know asks the store.
+
+`runai_file_streamer_end` stops every upload that has not ended. An object with no commit is not
+published. After a commit that was not answered the object may or may not exist, so wait for the response
+to a commit before ending the streamer.
+
+`runai_file_streamer_end` and a discard return only when the upload has ended, which takes longer while
+the store does not answer. Measured against a local SeaweedFS behind a proxy that cut the traffic in the
+middle of a 384 MiB object, with the default settings:
+
+| Call during the cut | Store accepts connections and stays silent | Store closes every connection |
+|---|---|---|
+| Discard, or end with no commit sent | 4 s | under 0.1 s |
+| End after a commit that was not answered | 87 s | 45 s |
+
+The last row is long because a commit hands over the last byte, so the upload can no longer be stopped
+through its source and ends only when the client gives up. That time grows with
+[`RUNAI_STREAMER_S3_WRITE_MAX_RETRIES`](env-vars.md#runai_streamer_s3_write_max_retries).
 
 ```c
 uint64_t handle;

@@ -16,7 +16,9 @@
 #include <utility>
 #include <vector>
 
+#include "common/exception/exception.h"
 #include "common/response_code/response_code.h"
+#include "common/s3_wrapper/s3_wrapper.h"
 #include "common/submission/submission_id.h"
 
 #include "utils/dylib/dylib.h"
@@ -266,6 +268,41 @@ TEST_F(StreamerWriteTest, EmptyObject)
     EXPECT_EQ(stored_size(path), 0u);
 }
 
+TEST_F(StreamerWriteTest, RangesOfNoBytesAreAnswered)
+{
+    const auto path = new_path();
+    const auto data = utils::random::buffer(1000);
+    const auto handle = open(path, data.size());
+
+    // before the bytes, between them and after the last one
+    SubmissionId id = 0;
+    ASSERT_EQ(write(handle, data, {{0, 0}, {0, 600}, {600, 0}, {600, 400}, {1000, 0}}, &id), Code::Success);
+    for (const auto & [index, code] : answers(id, 5))
+    {
+        EXPECT_EQ(code, Code::Success) << "range " << index;
+    }
+
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
+    EXPECT_EQ(stored(path), data);
+
+    // alone in a call, with no source
+    const auto empty_path = new_path();
+    uint64_t empty = open(empty_path, 0);
+    unsigned num_ranges = 1;
+    size_t offset = 0;
+    size_t size = 0;
+    void * source = nullptr;
+    ASSERT_EQ(runai_file_streamer_write_request(streamer, &id, 1, &empty, &num_ranges, &offset, &size, &source, RunaiFileStreamerDevice{}),
+              static_cast<int>(Code::Success));
+    EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+
+    ASSERT_EQ(close(empty, true, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
+    EXPECT_EQ(stored_size(empty_path), 0u);
+}
+
 TEST_F(StreamerWriteTest, SeveralObjectsInOneCall)
 {
     const std::vector<std::string> paths = {new_path(), new_path(), new_path()};
@@ -474,6 +511,31 @@ TEST_F(StreamerWriteTest, FailedUploadIsReportedByRangesAndByTheClose)
     EXPECT_EQ(stored_size(path), NOT_STORED);
 }
 
+// The store may fail an upload with the code that the response call uses for its own timeout.
+TEST_F(StreamerWriteTest, UploadFailedWithTimedOutEndsItsSubmissionsAndFreesTheHandle)
+{
+    end();
+    {
+        utils::temp::Env limit("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", "1");
+        start();
+    }
+    mock.dlsym<void(*)(Code, size_t)>("runai_mock_s3_fail_uploads")(Code::TimedOut, 0);
+
+    const auto data = utils::random::buffer(1000);
+    const auto handle = open(new_path(), data.size());
+
+    SubmissionId id = 0;
+    ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
+    EXPECT_EQ(answers(id, 1).at(0), Code::TimedOut);
+
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+    expect_close(close_id, Code::TimedOut);
+
+    uint64_t next_handle = 0;
+    EXPECT_EQ(open(new_path(), 0, next_handle), Code::Success);
+}
+
 TEST_F(StreamerWriteTest, WritingIsOffUnlessEnabled)
 {
     end();
@@ -497,6 +559,84 @@ TEST_F(StreamerWriteTest, OpenRejectsWhatCannotBeWritten)
     EXPECT_EQ(static_cast<Code>(runai_file_streamer_write_open(streamer, nullptr, 100, &handle)), Code::InvalidParameterError);
     EXPECT_EQ(static_cast<Code>(runai_file_streamer_write_open(streamer, "s3://bucket/key", 100, nullptr)), Code::InvalidParameterError);
     EXPECT_EQ(static_cast<Code>(runai_file_streamer_write_open(nullptr, "s3://bucket/key", 100, &handle)), Code::InvalidParameterError);
+}
+
+// A store that cannot be written must not become the one store of the streamer.
+TEST_F(StreamerWriteTest, RefusedOpenLeavesTheStreamerFreeForAnotherStore)
+{
+    using common::s3::ObjectPluginType;
+    using common::s3::PluginLibrary;
+    using common::s3::PluginRegistry;
+
+    struct Restore
+    {
+        ~Restore()
+        {
+            PluginRegistry::instance().set_loader(nullptr);
+            PluginRegistry::instance().reset();
+        }
+    } restore;
+
+    const std::vector<std::pair<PluginRegistry::Loader, Code>> refusals = {
+        // a GCS plugin without the write feature
+        {[](const ObjectPluginType & type)
+         {
+             auto library = std::make_shared<PluginLibrary>(type);
+             if (type == ObjectPluginType::ObjStorageGCS)
+             {
+                 library->api.manager_get_write_client = nullptr;
+                 library->api.upload_start = nullptr;
+             }
+             return library;
+         },
+         Code::InvalidParameterError},
+        // a GCS plugin that is not installed
+        {[](const ObjectPluginType & type) -> std::shared_ptr<PluginLibrary>
+         {
+             if (type == ObjectPluginType::ObjStorageGCS)
+             {
+                 throw common::Exception(Code::GCSNotSupported);
+             }
+             return std::make_shared<PluginLibrary>(type);
+         },
+         Code::GCSNotSupported},
+    };
+
+    for (const auto & [loader, code] : refusals)
+    {
+        end();
+        PluginRegistry::instance().reset();
+        PluginRegistry::instance().set_loader(loader);
+        start();
+
+        uint64_t refused = 77;
+        EXPECT_EQ(open("gs://bucket/" + utils::random::string(), 100, refused), code);
+        EXPECT_EQ(refused, 0u);
+
+        const auto path = new_path();
+        const auto data = utils::random::buffer(1000);
+        const auto handle = open(path, data.size());
+        SubmissionId id = 0;
+        ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
+        EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+        SubmissionId close_id = 0;
+        ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+        expect_close(close_id, Code::Success);
+        EXPECT_EQ(stored(path), data);
+    }
+}
+
+TEST_F(StreamerWriteTest, OpenOnAnotherStoreThanTheStreamersIsRefused)
+{
+    const auto handle = open(new_path(), 0);
+
+    uint64_t refused = 77;
+    EXPECT_EQ(open("gs://bucket/" + utils::random::string(), 0, refused), Code::UnsupportedBackendMix);
+    EXPECT_EQ(refused, 0u);
+
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, false, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
 }
 
 TEST_F(StreamerWriteTest, OpenLimitCountsUntilTheCloseResponse)
@@ -532,7 +672,7 @@ TEST_F(StreamerWriteTest, RejectedWriteRequestChangesNothing)
     SubmissionId id = 77;
     EXPECT_EQ(write(handle + 100, data, {{0, 1000}}, &id), Code::InvalidParameterError);
     EXPECT_EQ(id, 0u);
-    EXPECT_EQ(write(handle, data, {{0, 0}}), Code::InvalidParameterError);
+    EXPECT_EQ(write(handle, data, {{3001, 0}}), Code::InvalidParameterError);
     EXPECT_EQ(write(handle, data, {{2000, 1001}}), Code::InvalidParameterError);
     EXPECT_EQ(write(handle, data, {{3001, 1}}), Code::InvalidParameterError);
     EXPECT_EQ(write(handle, data, {}), Code::EmptyRequestError);
@@ -559,7 +699,7 @@ TEST_F(StreamerWriteTest, RejectedWriteRequestChangesNothing)
                                                     sources.data(), RunaiFileStreamerDevice{}), static_cast<int>(Code::InvalidParameterError));
 
         handles = {handle, other};
-        sizes = {1000, 0};
+        sources[1] = nullptr;
         EXPECT_EQ(runai_file_streamer_write_request(streamer, &id, 2, handles.data(), num_ranges.data(), offsets.data(), sizes.data(),
                                                     sources.data(), RunaiFileStreamerDevice{}), static_cast<int>(Code::InvalidParameterError));
     }

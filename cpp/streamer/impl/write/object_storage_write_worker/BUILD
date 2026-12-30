@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-load("//:rules.bzl", "runai_cc_auto_library")
+load("//:rules.bzl", "runai_cc_auto_library", "runai_cc_test")
 
 runai_cc_auto_library(
     name = "object_storage_write_worker",
@@ -19,5 +19,17 @@ runai_cc_auto_library(
         "//streamer/impl/write/write_workload",
         "//utils/logging",
         "//utils/threadpool",
+    ],
+)
+
+runai_cc_test(
+    name = "object_storage_write_worker_test",
+    srcs = ["object_storage_write_worker_test.cc"],
+    deps = [
+        ":object_storage_write_worker",
+        "//common/backend_api/object_storage",
+        "//common/device",
+        "//streamer/impl/request",
+        "//utils/random",
     ],
 )

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -175,6 +176,30 @@ TEST(WriteBackendPools, ReleasedPoolServesTheNextHandle)
     // releasing a handle that has no pool does nothing
     pools.release(99);
     EXPECT_EQ(pools.pools_assigned(), 3u);
+}
+
+TEST(WriteBackendPools, FailedAssignLeavesNoPool)
+{
+    auto seen = std::make_shared<Seen>();
+    auto fail = std::make_shared<std::atomic<bool>>(true);
+    WriteBackendPools pools([seen, fail](std::shared_ptr<WriteSignal> signal) -> std::unique_ptr<utils::Worker<WriteWorkload>>
+    {
+        if (*fail)
+        {
+            throw std::runtime_error("no worker");
+        }
+        return std::make_unique<RecordingWorker>(seen, std::move(signal));
+    });
+
+    EXPECT_THROW(pools.assign(1), std::runtime_error);
+    EXPECT_EQ(pools.pools_created(), 0u);
+    EXPECT_EQ(pools.pools_assigned(), 0u);
+
+    *fail = false;
+    pools.assign(1);
+    pools.push(WriteWorkload(1, WriteWorkload::Kind::Write, "s3://bucket/key", 0));
+    seen->wait_for(1);
+    EXPECT_EQ(pools.pools_created(), 1u);
 }
 
 TEST(WriteSignal, NotificationBeforeTheWaitIsKept)

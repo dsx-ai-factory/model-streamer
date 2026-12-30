@@ -55,6 +55,28 @@ bool ObjectStorageWriteWorker::idle() const
 
 void ObjectStorageWriteWorker::execute(WriteWorkload && workload, std::atomic<bool> & stopped)
 {
+    // The pool drops a workload whose execute throws, and its ranges would have no response.
+    try
+    {
+        take(workload);
+    }
+    catch (const common::Exception & e)
+    {
+        refuse(workload, e.error());
+    }
+    catch (...)
+    {
+        refuse(workload, common::ResponseCode::UnknownError);
+    }
+
+    if (_upload != nullptr)
+    {
+        progress(stopped);
+    }
+}
+
+void ObjectStorageWriteWorker::take(WriteWorkload & workload)
+{
     if (_upload == nullptr)
     {
         auto upload = std::make_unique<Upload>();
@@ -75,8 +97,35 @@ void ObjectStorageWriteWorker::execute(WriteWorkload && workload, std::atomic<bo
     {
         close(workload);
     }
+}
 
-    progress(stopped);
+void ObjectStorageWriteWorker::refuse(WriteWorkload & workload, common::ResponseCode code)
+{
+    LOG(ERROR) << "Failed to handle a workload of write handle " << workload.handle << ": " << code;
+
+    const bool own = _upload != nullptr && _upload->handle == workload.handle;
+    if (own)
+    {
+        fail(code);
+
+        // Before the ranges of the workload are answered: some may be queued for the plugin's thread.
+        answer_rest(code);
+    }
+
+    for (auto & batch : workload.batches)
+    {
+        // A batch with no tasks was moved to the upload, and was answered with it.
+        if (!batch.tasks.empty())
+        {
+            batch.handle_error(code, Batch::Operation::Write);
+        }
+    }
+
+    // A close that reached the upload is answered when the upload ends.
+    if (workload.kind != WriteWorkload::Kind::Write && !own)
+    {
+        _responder->push(common::Response(workload.close_id, 0, 0, code));
+    }
 }
 
 void ObjectStorageWriteWorker::write(WriteWorkload & workload)
@@ -126,7 +175,11 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
             const auto guard = std::unique_lock<std::mutex>(_mutex);
             for (const auto & task : batch.tasks)
             {
-                upload.segments.push_back(Segment{ task.destination(), task.info.bytesize });
+                // A range of no bytes has nothing to copy, and its source may be null.
+                if (task.info.bytesize != 0)
+                {
+                    upload.segments.push_back(Segment{ task.destination(), task.info.bytesize });
+                }
             }
         }
         _changed.notify_all();
@@ -138,11 +191,25 @@ void ObjectStorageWriteWorker::close(const WriteWorkload & workload)
 {
     auto & upload = *_upload;
     const bool commit = workload.kind == WriteWorkload::Kind::Commit;
+
+    // A workload that was lost on its way here must not become an object that misses its bytes.
+    const bool lost = commit && workload.accepted != upload.next;
+    if (lost)
+    {
+        LOG(ERROR) << "Cannot commit " << upload.path << ": " << upload.next << " of the " << workload.accepted << " bytes handed over reached its upload";
+    }
+
     {
         const auto guard = std::unique_lock<std::mutex>(_mutex);
         upload.closing = commit ? Closing::Commit : Closing::Discard;
         upload.close_id = workload.close_id;
-        if (!commit)
+
+        // In one step with the commit: the plugin's thread ends the object as soon as it sees a commit.
+        if (lost && upload.error == common::ResponseCode::Success)
+        {
+            upload.error = common::ResponseCode::UnknownError;
+        }
+        if (!commit || lost)
         {
             upload.abort = true;
         }
@@ -174,18 +241,9 @@ void ObjectStorageWriteWorker::start()
     auto ret = common::ResponseCode::Success;
     try
     {
-        if (_client == nullptr)
-        {
-            const auto uri = std::make_shared<common::s3::StorageUri>(upload.path);
-            const common::s3::S3ClientWrapper::Params params(uri, _credentials_provider(), _config->s3_block_bytesize, _config->s3_concurrency);
-            _client = _backend_provider
-                ? std::make_unique<common::s3::S3ClientWrapper>(_backend_provider(uri), params, true)
-                : std::make_unique<common::s3::S3ClientWrapper>(common::s3::BackendContext::make(common::s3::BackendContext::get_libstreamers_plugin_type(uri)), params, true);
-        }
-
         // Set before the call: done may run before upload_start returns.
         upload.started = true;
-        ret = _client->upload_start(upload.path.c_str(), upload.total_size, source_callback, this, done_callback, this);
+        ret = upload_start(upload.path, upload.total_size);
     }
     catch (const common::Exception & e)
     {
@@ -202,6 +260,20 @@ void ObjectStorageWriteWorker::start()
         upload.started = false;
         fail(ret);
     }
+}
+
+common::ResponseCode ObjectStorageWriteWorker::upload_start(const std::string & path, size_t total_size)
+{
+    if (_client == nullptr)
+    {
+        const auto uri = std::make_shared<common::s3::StorageUri>(path);
+        const common::s3::S3ClientWrapper::Params params(uri, _credentials_provider(), _config->s3_block_bytesize, _config->s3_concurrency);
+        _client = _backend_provider
+            ? std::make_unique<common::s3::S3ClientWrapper>(_backend_provider(uri), params, true)
+            : std::make_unique<common::s3::S3ClientWrapper>(common::s3::BackendContext::make(common::s3::BackendContext::get_libstreamers_plugin_type(uri)), params, true);
+    }
+
+    return _client->upload_start(path.c_str(), total_size, source_callback, this, done_callback, this);
 }
 
 void ObjectStorageWriteWorker::fail(common::ResponseCode code)
@@ -424,9 +496,13 @@ void ObjectStorageWriteWorker::progress(bool stopped)
         {
             const auto guard = std::unique_lock<std::mutex>(_mutex);
             close_id = upload.close_id;
-            _upload.reset();
         }
+
+        // Before the upload is dropped: a response that could not be sent is sent again by the next drain.
         _responder->push(common::Response(close_id, 0, 0, code));
+
+        const auto guard = std::unique_lock<std::mutex>(_mutex);
+        _upload.reset();
     }
     else if (stopped)
     {
