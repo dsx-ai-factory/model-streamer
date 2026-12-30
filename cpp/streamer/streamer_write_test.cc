@@ -56,6 +56,8 @@ struct StreamerWriteTest : ::testing::Test
 
     void TearDown() override
     {
+        // A test that failed may have left the uploads held, and the end of the streamer waits for them.
+        hold_uploads(false);
         end();
         mock.dlsym<void(*)()>("runai_mock_s3_cleanup")();
     }
@@ -103,7 +105,8 @@ struct StreamerWriteTest : ::testing::Test
         {
             offsets.push_back(offset);
             sizes.push_back(size);
-            sources.push_back(const_cast<uint8_t *>(data.data()) + offset);
+            // Inside the buffer also for an offset that the call is to refuse.
+            sources.push_back(const_cast<uint8_t *>(data.data()) + std::min(offset, data.size()));
         }
 
         SubmissionId submission_id = 0;

@@ -18,6 +18,7 @@ import argparse
 import ctypes
 import json
 import os
+import statistics
 import sys
 import time
 import uuid
@@ -132,10 +133,9 @@ def write_objects(lib, streamer, paths, sources, args):
     return time.perf_counter() - started
 
 
-def verify(lib, streamer, paths, sources, args):
-    """Reads every object back with the streamer and compares it with its source."""
+def verify(lib, streamer, paths, sources, destination, args):
+    """Reads every object back with the streamer into `destination` and compares it with its source."""
     for path, source in zip(paths, sources):
-        destination = (ctypes.c_char * args.size)()
         read_id = ctypes.c_uint64()
         check(lib, lib.runai_file_streamer_request(
             streamer, ctypes.byref(read_id), 1, (ctypes.c_char_p * 1)(path.encode()), (ctypes.c_uint * 1)(1),
@@ -175,6 +175,8 @@ def main():
 
     rates = []
     paths = []
+    # A destination of a read must stay valid until the streamer has ended.
+    destination = (ctypes.c_char * args.size)() if args.verify else None
     for repeat in range(args.repeat):
         streamer = ctypes.c_void_p()
         check(lib, lib.runai_file_streamer_start(ctypes.byref(streamer)), "start")
@@ -184,7 +186,7 @@ def main():
             rates.append(total_gib / seconds)
             print(f"run {repeat + 1}: {total_gib:.1f} GiB in {seconds:.2f} s = {rates[-1]:.2f} GiB/s", flush=True)
             if args.verify and repeat + 1 == args.repeat:
-                verify(lib, streamer, paths, sources, args)
+                verify(lib, streamer, paths, sources, destination, args)
                 print("verified: the objects match their sources", flush=True)
         finally:
             lib.runai_file_streamer_end(streamer)
@@ -192,7 +194,7 @@ def main():
     result = {
         "objects": args.objects, "size_gib": args.size_gib, "range_mib": args.range_mib, "device": args.device,
         "unknown_size": args.unknown_size, "gib_per_second": rates, "best": max(rates),
-        "median": sorted(rates)[len(rates) // 2], "last_paths": paths,
+        "median": statistics.median(rates), "last_paths": paths,
     }
     print(f"median {result['median']:.2f} GiB/s, best {result['best']:.2f} GiB/s "
           f"({args.objects} x {args.size_gib:g} GiB, {args.range_mib} MiB ranges, {args.device})")
