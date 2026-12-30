@@ -488,9 +488,11 @@ common::backend_api::ResponseCode_t obj_upload_start(
     const auto guard = std::unique_lock<std::mutex>(__mutex);
     try
     {
-        __mock_upload_threads[client_handle] = std::thread(run_upload, client_handle, std::string(path), total_size,
-                                                           source_callback, source_context, done_callback, done_context,
-                                                           __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
+        // The entry first: a thread that is running must not be dropped by a failure to make its entry.
+        auto & thread = __mock_upload_threads[client_handle];
+        thread = std::thread(run_upload, client_handle, std::string(path), total_size,
+                             source_callback, source_context, done_callback, done_context,
+                             __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
     }
     catch (const std::exception &)
     {

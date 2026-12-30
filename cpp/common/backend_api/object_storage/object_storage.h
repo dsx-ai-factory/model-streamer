@@ -151,7 +151,7 @@ ResponseCode_t obj_manager_get_client(
 
 /**
  * Returns a borrowed client to its owning manager for reuse. BusyError for a client whose upload has not
- * ended: the client stays borrowed, and is released after the done_callback of that upload.
+ * ended: the client stays borrowed, and the caller calls this again after the done_callback of that upload.
  */
 ResponseCode_t obj_release_client(ObjectClientHandle_t client_handle);
 
@@ -216,11 +216,12 @@ ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
 // Copies the next bytes of the object, in order, into destination and returns how many it copied.
 // It may block until it has length bytes. Fewer than length ends an object whose size was not given, and
 // fails the upload of one whose size was given. OBJECT_WRITE_FAILED aborts the upload. An upload that
-// fails or is aborted stores nothing. Called on a thread of the plugin.
+// is aborted stores nothing. Called on a thread of the plugin.
 using ObjectWriteSource_t = size_t (*)(void* source_context, char* destination, size_t length);
 constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
 
-// Called once when the upload ended, on a thread of the plugin: Success when the object is stored.
+// Called once when the upload ended, on a thread of the plugin: Success when the object is stored. After
+// a failure the object is not stored, unless the store completed the upload and its answer was lost.
 // RetryableFileAccessError when sending the same object again may succeed, as after a failure of the network
 // or of the store. FileAccessError when it would fail again: the store refused the request, or the source
 // of the upload failed or gave fewer bytes than total_size.
@@ -248,7 +249,7 @@ ResponseCode_t obj_manager_get_write_client(
  *   (S3: 10,000 parts of RUNAI_STREAMER_S3_WRITE_PART_SIZE).
  * - source_callback - called for the bytes of the object, never after done_callback
  * - done_callback - called once if this returns success, possibly before it returns; not called otherwise
- * The object is visible only after done_callback reports success.
+ * The object is not visible before the upload is complete.
  */
 ResponseCode_t obj_upload_start(
     ObjectClientHandle_t client_handle,

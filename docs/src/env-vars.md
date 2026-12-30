@@ -727,8 +727,9 @@ Positive integer, in bytes; at least 5 MiB
 How many times the AWS CRT retries one part of an upload, with exponential backoff, before the upload
 fails. Separate from `RUNAI_STREAMER_S3_MAX_RETRIES`, which applies to the clients that read.
 
-Nothing above the client retries an upload: when a part fails after its retries the whole object fails,
-nothing is published, and the caller has to write the object again from its first byte. With the default an
+Nothing above the client retries an upload: when a part fails after its retries the whole object fails
+and the caller has to write the object again from its first byte. The object is then not published, unless
+the store completed the upload and its answer was lost. With the default an
 upload continues after a network interruption of about ten seconds; raise the value for longer ones. A
 larger value also delays the error when the store is gone for good.
 
