@@ -14,14 +14,12 @@ build --force_pic
 ## Overridable: `bazel build -c dbg` still wins, because a command-line flag beats an rc file.
 build --compilation_mode=opt
 
-# Dependencies come from MODULE.bazel (Bzlmod) only; WORKSPACE is not read. No lockfile is
-# kept: versions are fixed by MODULE.bazel and the registry.
-common --enable_bzlmod
-common --noenable_workspace
+# Dependencies come from MODULE.bazel (Bzlmod) only; Bazel 8 does not read WORKSPACE.
+# No lockfile is kept: versions are fixed by MODULE.bazel and the registry.
 common --lockfile_mode=off
 
 # URL rewrites for registry sources that moved (libaio); see the file.
-common --experimental_downloader_config=bazel_downloader.cfg
+common --downloader_config=bazel_downloader.cfg
 
 # Keep architecture-specific output paths used by Python packaging.
 # Select the config matching the native devcontainer architecture.

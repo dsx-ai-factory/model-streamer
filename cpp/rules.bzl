@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-License-Identifier: Apache-2.0
 
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
 def _runai_cc_binary(rule, linkopts=[], rpath_origin=False, **kwargs):
     linkopts = linkopts + ["-Wl,--gc-sections", "-Wl,--fatal-warnings"]
 
@@ -14,17 +16,17 @@ def _runai_cc_binary(rule, linkopts=[], rpath_origin=False, **kwargs):
     )
 
 def runai_cc_binary(**kwargs):
-    _runai_cc_binary(native.cc_binary, **kwargs)
+    _runai_cc_binary(cc_binary, **kwargs)
 
 def runai_cc_test(deps=[], linkopts=[], **kwargs):
     _runai_cc_binary(
-        native.cc_test,
+        cc_test,
         deps=deps + ["//cc/testing"],
         linkopts = linkopts + ["-lm"],
         **kwargs)
 
 def runai_cc_library(copts=[], linkstatic=True, visibility=["//visibility:public"], **kwargs):
-    native.cc_library(
+    cc_library(
         copts=copts + [
             "-ffunction-sections",
             "-fdata-sections",

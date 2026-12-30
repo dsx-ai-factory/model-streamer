@@ -3,8 +3,10 @@
 
 """Bazel Skylib module with definitions for building AWS SDK."""
 
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
 def aws_library(name, arch):
-    native.cc_library(
+    cc_library(
         name = name,
         hdrs = native.glob(["%s-aws/include/**/*.*" % arch]),
         includes = [

@@ -77,13 +77,12 @@ echo "2c44d1c5fd0d43752287c9ae1eb9c023f04ef848ea8d4aafa46e9aedb678200b  libaio-0
 Then let Bazel fetch the module and copy its source tree out of Bazel's cache.
 That tree is the archive above with the registry's `BUILD.bazel` and `MODULE.bazel`
 added, plus any patch `cpp/MODULE.bazel` applies: the exact source the standard
-build compiles. (`libaio~` is the directory name Bazel 7 uses; Bazel 8 names it
-`libaio+`.)
+build compiles. (Bazel 8 names the external directory `libaio+`.)
 
 ```sh
 cd "$STREAMER_SOURCE_DIR/cpp"
 bazel fetch @libaio//:aio
-cp -R "$(bazel info output_base)/external/libaio~" "$AIO_REBUILD_DIR/libaio"
+cp -R "$(bazel info output_base)/external/libaio+" "$AIO_REBUILD_DIR/libaio"
 ```
 
 Make your changes under `$AIO_REBUILD_DIR/libaio`. Keep a copy of the patch
@@ -198,7 +197,7 @@ Make your source changes under `$AIO_REBUILD_DIR/liburing`, then rebuild:
 ```sh
 cd "$STREAMER_SOURCE_DIR/cpp"
 bazel fetch @liburing//:uring
-cp -R "$(bazel info output_base)/external/liburing~" "$AIO_REBUILD_DIR/liburing"
+cp -R "$(bazel info output_base)/external/liburing+" "$AIO_REBUILD_DIR/liburing"
 # Make your source changes before building.
 bazel build streamer:libstreamer.so --config="$ARCH" \
   --override_module=liburing="$AIO_REBUILD_DIR/liburing"

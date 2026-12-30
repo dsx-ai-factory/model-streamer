@@ -47,6 +47,13 @@
         "ubuntu"
       ],
       "enabled": false
+    },
+    {
+      "description": "Bazel moves within the 8.x line by Renovate; a major bump is a deliberate migration (cpp/.bazelversion and .devcontainer/gcs/.bazelversion move together), not a version update.",
+      "matchManagers": [
+        "bazelisk"
+      ],
+      "allowedVersions": ">=8.0.0 <9.0.0"
     }
   ]
 }
