@@ -769,7 +769,6 @@ TEST_F(StreamerWriteTest, ClosedHandleTakesNothingMore)
     EXPECT_EQ(write(handle, data, {{0, 100}}), Code::InvalidParameterError);
 }
 
-// A worker and its client serve one object after another.
 // A write call and the close of its handle from two threads. Whichever is taken first, the ranges of a
 // call that was accepted are part of the object, and the next object can be opened.
 TEST_F(StreamerWriteTest, WriteAndCloseOfOneHandleAtTheSameTime)
@@ -828,6 +827,7 @@ TEST_F(StreamerWriteTest, WriteAndCloseOfOneHandleAtTheSameTime)
     }
 }
 
+// A worker and its client serve one object after another.
 TEST_F(StreamerWriteTest, ClientsAreReusedByLaterObjects)
 {
     auto write_clients = mock.dlsym<int(*)()>("runai_mock_s3_write_clients");

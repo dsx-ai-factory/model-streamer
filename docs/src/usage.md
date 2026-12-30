@@ -656,14 +656,14 @@ the store published it and its answer was lost; a caller that must know asks the
 published. After a commit that was not answered the object may or may not exist, so wait for the response
 to a commit before ending the streamer.
 
-`runai_file_streamer_end` and a discard return only when the upload has ended, which takes longer while
-the store does not answer. Measured against a local SeaweedFS behind a proxy that cut the traffic in the
+`runai_file_streamer_end` returns, and a discard is answered, only when the upload has ended, which takes
+longer while the store does not answer. The discard call itself returns at once. Measured against a local SeaweedFS behind a proxy that cut the traffic in the
 middle of a 384 MiB object, with the default settings:
 
-| Call during the cut | Store accepts connections and stays silent | Store closes every connection |
+| During the cut, time until | Store accepts connections and stays silent | Store closes every connection |
 |---|---|---|
-| Discard, or end with no commit sent | 4 s | under 0.1 s |
-| End after a commit that was not answered | 87 s | 45 s |
+| the response to a discard, or the return of an end with no commit sent | 4 s | under 0.1 s |
+| the return of an end after a commit that was not answered | 87 s | 45 s |
 
 The last row is long because a commit hands over the last byte, so the upload can no longer be stopped
 through its source and ends only when the client gives up. That time grows with

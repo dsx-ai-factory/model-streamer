@@ -50,8 +50,10 @@ void WriteBackendPools::assign(WriteHandle handle)
         pool->signal = std::make_shared<WriteSignal>();
         pool->threads = std::make_unique<utils::ThreadPool<WriteWorkload>>(
             [factory = _object_storage_factory, signal = pool->signal]() { return factory(signal); }, 1);
-        _free_object_storage_pools.push_back(pool.get());
+        // The owner first: a pointer in the free list must have one.
+        Pool * const created = pool.get();
         _object_storage_pools.push_back(std::move(pool));
+        _free_object_storage_pools.push_back(created);
     }
 
     _object_storage_by_handle[handle] = _free_object_storage_pools.back();

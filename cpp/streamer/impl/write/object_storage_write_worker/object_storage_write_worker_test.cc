@@ -568,12 +568,12 @@ TEST_F(WriteWorkerTest, StoppedPoolAfterTheLastByteWaitsForTheUpload)
     close(1, path, data.size(), true, 11, data.size());
     store->wait_for_held_end();
 
+    const auto started = std::chrono::steady_clock::now();
     std::thread release([this]()
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         store->hold_end(false);
     });
-    const auto started = std::chrono::steady_clock::now();
     pools.reset();
     EXPECT_GE(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(200));
     release.join();
