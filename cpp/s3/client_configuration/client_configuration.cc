@@ -70,6 +70,8 @@ ClientConfiguration::ClientConfiguration()
     unsigned long max_connections = utils::getenv<unsigned long>("RUNAI_STREAMER_S3_MAX_CONNECTIONS", 0);
     if (max_connections)
     {
+        config.maxConnections = max_connections;
+        // S3CrtClient ignores maxConnections; this is the field the CRT applies as its connection cap.
         config.maxActiveConnectionsOverride = static_cast<uint32_t>(max_connections);
     }
 

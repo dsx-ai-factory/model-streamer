@@ -73,13 +73,14 @@ TEST_F(ClientConfigurationTest, The_Target_Is_Per_Client)
     EXPECT_DOUBLE_EQ(ClientConfiguration().config.throughputTargetGbps, 25.0);
 }
 
-// The CRT client ignores ClientConfiguration::maxConnections; only maxActiveConnectionsOverride caps its pool.
 TEST_F(ClientConfigurationTest, The_Connection_Cap_Is_Unset_Unless_Configured)
 {
     EXPECT_EQ(ClientConfiguration().config.maxActiveConnectionsOverride, 0u);
 
     utils::temp::Env connections(std::string("RUNAI_STREAMER_S3_MAX_CONNECTIONS"), 4UL);
-    EXPECT_EQ(ClientConfiguration().config.maxActiveConnectionsOverride, 4u);
+    const ClientConfiguration configured;
+    EXPECT_EQ(configured.config.maxConnections, 4u);
+    EXPECT_EQ(configured.config.maxActiveConnectionsOverride, 4u);
 }
 
 }; // namespace runai::llm::streamer::impl::s3
