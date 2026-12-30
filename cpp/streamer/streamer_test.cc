@@ -275,6 +275,30 @@ TEST(Creation, Invalid_Parameter)
     }
 }
 
+// A local path that cannot be listed reports FileAccessError through the C API, not UnknownError.
+TEST(ListFiles, Local_File_Path_Is_A_File_Access_Error)
+{
+    utils::temp::Dir dir;
+    utils::temp::File file(dir.path, utils::random::string(), utils::random::buffer(10));
+
+    void * streamer = nullptr;
+    ASSERT_EQ(runai_file_streamer_start(&streamer), static_cast<int>(common::ResponseCode::Success));
+
+    unsigned count = 0;
+    const auto on_file = [](const char *, size_t, void * user_data) { ++*static_cast<unsigned *>(user_data); };
+
+    for (const int recursive : { 1, 0 })
+    {
+        EXPECT_EQ(runai_file_streamer_list_files(streamer, file.path.c_str(), recursive, nullptr, 0, nullptr, 0,
+                                                 on_file, &count),
+                  static_cast<int>(common::ResponseCode::FileAccessError))
+            << "recursive=" << recursive;
+    }
+    EXPECT_EQ(count, 0u);
+
+    runai_file_streamer_end(streamer);
+}
+
 TEST_F(StreamerTest, Read)
 {
     auto size = utils::random::number(100, 1000);
