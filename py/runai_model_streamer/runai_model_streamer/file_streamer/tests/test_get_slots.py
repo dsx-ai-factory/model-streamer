@@ -12,7 +12,7 @@ from runai_model_streamer.file_streamer import file_streamer as file_streamer_mo
 from runai_model_streamer.libstreamer import libstreamer as libstreamer_module
 from runai_model_streamer.libstreamer.libstreamer import NATIVE_LOG_HINT
 from runai_model_streamer.file_streamer.file_streamer import FileStreamer, device_slots
-from runai_model_streamer.libstreamer.libstreamer import FILE_ACCESS_ERROR_CODE, NativeStreamerError
+from runai_model_streamer.libstreamer.libstreamer import FILE_ACCESS_ERROR_CODE, RunaiStreamerResponseCodeException
 from runai_model_streamer.file_streamer.requests_iterator import (
     FileChunks,
     FilesRequestsIteratorWithBuffer,
@@ -273,7 +273,7 @@ class TestGetSlotsFailures(unittest.TestCase):
             f"Could not receive response from libstreamer due to: File access error ({NATIVE_LOG_HINT})")
 
     def test_a_failed_range_raises_the_native_code_with_the_message_as_text(self):
-        # NativeStreamerError carries the code, and its text is the native message with the log hint.
+        # RunaiStreamerResponseCodeException carries the code, and its text is the native message with the log hint.
         for receive in ("get_slots", "get_chunks"):
             with self.subTest(receive=receive):
                 chunks = self.chunks()
@@ -283,7 +283,7 @@ class TestGetSlotsFailures(unittest.TestCase):
                     with patch.object(file_streamer_module, "runai_response", return_value=response), \
                             patch.object(libstreamer_module.dll, "fn_runai_response_str",
                                          return_value=b"File access error"):
-                        with self.assertRaises(NativeStreamerError) as error:
+                        with self.assertRaises(RunaiStreamerResponseCodeException) as error:
                             next(getattr(fs, receive)())
                 self.assertEqual(error.exception.response_code, FILE_ACCESS_ERROR_CODE)
                 self.assert_native_message(error)
