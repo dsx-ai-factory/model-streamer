@@ -33,17 +33,51 @@ BLOCK_SCALAR = re.compile(
 JOBS = re.compile(r"^jobs:\s*(?:#.*)?$")
 
 
+def _opens_quote(value, index):
+    # A quote only opens a quoted scalar where YAML allows one to start:
+    # at the start of a value or after a mapping, flow or sequence
+    # delimiter. An apostrophe inside a plain scalar (Check it's out)
+    # is text, not a delimiter.
+    previous = value[:index].rstrip()
+    return (
+        not previous
+        or previous[-1] in ":[{,"
+        or previous == "-"
+        or previous.endswith(" -")
+    )
+
+
+def _outside_quotes(value):
+    # Yield (index, char) for characters outside quoted scalars, so
+    # delimiters inside quoted text do not split or end a value.
+    quote = None
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if quote:
+            if quote == '"' and char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                if quote == "'" and value[index + 1 : index + 2] == "'":
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if char in "'\"" and _opens_quote(value, index):
+            quote = char
+            index += 1
+            continue
+        yield index, char
+        index += 1
+
+
 def strip_yaml_comment(value):
     # A comment starts at a # preceded by whitespace (or at the start of
     # the value) outside quotes; a # inside a quoted string is text.
-    quote = None
-    for index, char in enumerate(value):
-        if quote:
-            if char == quote:
-                quote = None
-        elif char in "'\"":
-            quote = char
-        elif char == "#" and (index == 0 or value[index - 1] in " \t"):
+    for index, char in _outside_quotes(value):
+        if char == "#" and (index == 0 or value[index - 1] in " \t"):
             return value[:index].rstrip()
     return value
 
@@ -164,15 +198,9 @@ def flow_mapping_fields(value):
         value = value[1:-1]
     fields = []
     depth = 0
-    quote = None
     start = 0
-    for index, char in enumerate(value):
-        if quote:
-            if char == quote:
-                quote = None
-        elif char in "'\"":
-            quote = char
-        elif char in "[{":
+    for index, char in _outside_quotes(value):
+        if char in "[{":
             depth += 1
         elif char in "]}":
             depth -= 1
@@ -196,15 +224,10 @@ def flow_uses(line):
     if not start:
         return None
     depth = 0
-    quote = None
-    for index in range(start.end() - 1, len(line)):
-        char = line[index]
-        if quote:
-            if char == quote:
-                quote = None
-        elif char in "'\"":
-            quote = char
-        elif char in "{[":
+    offset = start.end() - 1
+    for relative, char in _outside_quotes(line[offset:]):
+        index = offset + relative
+        if char in "{[":
             depth += 1
         elif char in "}]":
             depth -= 1

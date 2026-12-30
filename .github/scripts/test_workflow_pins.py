@@ -201,6 +201,25 @@ class WorkflowPinsTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("not pinned to a full commit SHA", problems[0])
 
+    def test_apostrophe_in_plain_scalar_hides_no_action(self):
+        problems = self.check(
+            "steps:\n"
+            "    - { name: Check it's out, uses: actions/checkout@v5 }\n"
+            "    - { name: Check runner's image,"
+            " uses: actions/checkout@v5 }\n"
+        )
+        self.assertEqual(len(problems), 2)
+        for problem in problems:
+            self.assertIn("not pinned to a full commit SHA", problem)
+
+    def test_apostrophe_in_plain_scalar_with_sha_pin_passes(self):
+        problems = self.check(
+            "steps:\n"
+            f"    - {{ name: Check it's out,"
+            f" uses: actions/checkout@{SHA} }} # v7.0.1\n"
+        )
+        self.assertEqual(problems, [])
+
     def test_flow_style_uses_sha_pin_passes(self):
         problems = self.check(
             f"steps:\n    - {{ uses: actions/checkout@{SHA} }} # v7.0.1\n"
