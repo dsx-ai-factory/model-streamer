@@ -20,5 +20,6 @@ runai_cc_test(
     srcs = ["write_sessions_test.cc"],
     deps = [
         ":write_sessions",
+        "//utils/fail_allocation",
     ],
 )

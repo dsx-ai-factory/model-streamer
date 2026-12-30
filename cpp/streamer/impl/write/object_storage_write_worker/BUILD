@@ -30,6 +30,7 @@ runai_cc_test(
         "//common/backend_api/object_storage",
         "//common/device",
         "//streamer/impl/request",
+        "//utils/fail_allocation",
         "//utils/random",
     ],
 )
