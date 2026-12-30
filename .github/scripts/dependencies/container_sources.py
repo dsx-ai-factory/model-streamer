@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
 # SPDX-License-Identifier: Apache-2.0
 
 """Dependencies that only the devcontainer can resolve, because the answer depends on the image's
@@ -218,11 +219,17 @@ def npm_dependencies(repo):
     without installing anything."""
     found = []
     for root, info in inputs.npm_roots(repo).items():
-        log("npm: resolving " + root)
-        with tempfile.TemporaryDirectory() as work:
-            run(["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", root], cwd=work)
-            with open(os.path.join(work, "package-lock.json")) as f:
+        if "lockfile" in info:
+            log("npm: reading " + info["lockfile"])
+            with open(os.path.join(repo, info["lockfile"])) as f:
                 packages = json.load(f)["packages"]
+        else:
+            log("npm: resolving " + root)
+            with tempfile.TemporaryDirectory() as work:
+                run(["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", root],
+                    cwd=work)
+                with open(os.path.join(work, "package-lock.json")) as f:
+                    packages = json.load(f)["packages"]
         for path, details in sorted(packages.items()):
             if not path or "resolved" not in details:
                 continue

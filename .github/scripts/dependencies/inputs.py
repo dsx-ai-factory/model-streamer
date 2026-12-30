@@ -159,9 +159,12 @@ def npm_roots(repo):
     # script and install them with `npm ci` from the committed lockfile.
     for manifest in sorted(glob.glob(os.path.join(repo, SCRIPTS, "*", "package.json"))):
         path = os.path.relpath(manifest, repo)
+        lockfile = os.path.join(os.path.dirname(path), "package-lock.json")
         for package in json.loads(read(repo, path)).get("dependencies", {}):
             roots.setdefault(package, {"categories": categories_for("npm", package), "declared_by": []})
             roots[package]["declared_by"].append(path)
+            if os.path.exists(os.path.join(repo, lockfile)):
+                roots[package]["lockfile"] = lockfile
     return roots
 
 

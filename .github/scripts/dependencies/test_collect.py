@@ -222,6 +222,8 @@ class ScriptTest(unittest.TestCase):
         self.assertIn(("node", "24.24.0"), found)
         self.assertEqual(inputs.npm_roots(util.REPO)["azurite"]["declared_by"],
                          [".devcontainer/scripts/azurite/package.json"])
+        self.assertEqual(inputs.npm_roots(util.REPO)["azurite"]["lockfile"],
+                         ".devcontainer/scripts/azurite/package-lock.json")
 
     def test_every_url_ship_key_names_a_download_of_this_repository(self):
         names = {"url:" + e["name"] for e in static_sources.downloads(util.REPO, compute_hashes=False)}
