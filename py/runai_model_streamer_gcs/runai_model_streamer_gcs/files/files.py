@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025 Google LLC
 # SPDX-FileCopyrightText: Copyright (c) 2026 Dustin Luong
 # SPDX-FileCopyrightText: Copyright (c) 2026 Ankit Gala
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Optional, List, Tuple
-from runai_model_streamer_gcs.credentials.credentials import get_credentials, GCSCredentials
+from runai_model_streamer_gcs.credentials.credentials import get_credentials
 
 import concurrent.futures
 import fnmatch

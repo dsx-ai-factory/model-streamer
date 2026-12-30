@@ -66,7 +66,8 @@ class TestAnnotationsResolve(unittest.TestCase):
         return modules, failures
 
     def _annotated_targets(self, module):
-        """Functions and classes DEFINED in this module, plus the classes' own methods."""
+        """Functions and classes DEFINED in this module, plus the classes' own methods, and those of the
+        classes nested in them."""
         for attr_name in dir(module):
             obj = getattr(module, attr_name, None)
             # __module__ filters out names merely imported into this module - those belong to whichever
@@ -78,10 +79,19 @@ class TestAnnotationsResolve(unittest.TestCase):
                 yield attr_name, obj
 
             if isinstance(obj, type):
-                for member_name in vars(obj):
-                    member = getattr(obj, member_name, None)
-                    if callable(member):
-                        yield f"{attr_name}.{member_name}", member
+                yield from self._class_members(module, attr_name, obj)
+
+    def _class_members(self, module, label, cls):
+        for member_name in vars(cls):
+            member = getattr(cls, member_name, None)
+            if not callable(member):
+                continue
+            yield f"{label}.{member_name}", member
+            # A class nested in this one, such as StreamerPatcher.MockSafetensorsStreamer. Only one
+            # defined in this module, and never the class itself, so the walk cannot loop.
+            if (isinstance(member, type) and member is not cls
+                    and getattr(member, "__module__", None) == module.__name__):
+                yield from self._class_members(module, f"{label}.{member_name}", member)
 
     def test_every_module_imports(self):
         """A module that cannot be imported is never annotation-checked, so guard that separately.

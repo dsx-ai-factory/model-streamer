@@ -62,8 +62,6 @@ from runai_model_streamer.distributed_streamer.direct_source import (
 from runai_model_streamer.distributed_streamer.partition import (
     partition,
     partition_for_rank,
-    get_total_number_of_chunks,
-    get_partition_policy,
     log_partition_info,
     log_rank_span_info,
 )
@@ -71,8 +69,6 @@ from runai_model_streamer.distributed_streamer.partition import (
 from runai_model_streamer.s3_utils.s3_utils import (
     S3Credentials,
 )
-
-from timeit import default_timer as timer
 
 import logging
 import humanize

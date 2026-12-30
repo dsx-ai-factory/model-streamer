@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -370,7 +371,7 @@ int runai_file_streamer_response(
     return static_cast<int>(common::ResponseCode::UnknownError);
 }
 
-const char * unexpected_error = "Unexpected error occured";
+const char * unexpected_error = "Unexpected error occurred";
 
 int runai_file_streamer_probe_direct_block_size(
     void *        streamer,

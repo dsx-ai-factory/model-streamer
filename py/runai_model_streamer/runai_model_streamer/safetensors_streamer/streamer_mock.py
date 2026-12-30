@@ -6,9 +6,7 @@
 
 from __future__ import annotations
 import os
-import glob
 import shutil
-import fnmatch
 from pathlib import Path
 from typing import List, Optional, Iterator, Any, Collection
 from urllib.parse import urlparse
@@ -199,7 +197,7 @@ class StreamerPatcher:
                 raise AttributeError(name)
             return getattr(self.original_streamer, name)
 
-        def __enter__(self) -> "MockSafetensorsStreamer":
+        def __enter__(self) -> "StreamerPatcher.MockSafetensorsStreamer":
             self.original_streamer.__enter__()
             return self
 
@@ -233,7 +231,7 @@ class StreamerPatcher:
                            owned: bool = True,
                            memory_limit: Optional[int] = None,
                            exclude_tensor_names: Optional[Collection[str]] = None) -> None:
-            logger.debug(f"[RunAI Streamer][SHIM] stream_files is called")
+            logger.debug("[RunAI Streamer][SHIM] stream_files is called")
             rewritten_paths = [self.patcher.convert_remote_path_to_local_path(p) for p in paths]
             return self.original_streamer.stream_files(
                 rewritten_paths,
@@ -247,5 +245,5 @@ class StreamerPatcher:
             )
 
         def get_tensors(self) -> Iterator[torch.tensor]:
-            logger.debug(f"[RunAI Streamer][SHIM] get_tensors is called")
+            logger.debug("[RunAI Streamer][SHIM] get_tensors is called")
             return self.original_streamer.get_tensors()

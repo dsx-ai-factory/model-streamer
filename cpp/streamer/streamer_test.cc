@@ -405,7 +405,7 @@ TEST(Response, Description)
         { static_cast<int>(common::ResponseCode::BusyError),                      "Streamer is handling previous request"   },
         { static_cast<int>(common::ResponseCode::UnknownError),                   "Unknown Error"                           },
         { static_cast<int>(common::ResponseCode::FinishedError),                  "Finished all responses"                  },
-        { static_cast<int>(common::ResponseCode::Success),                        "Request sent successfuly"                },
+        { static_cast<int>(common::ResponseCode::Success),                        "Request sent successfully"               },
     };
 
     // errors
