@@ -18,26 +18,103 @@ import re
 import sys
 from pathlib import Path
 
-USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)\s*(?:#\s*(v[0-9][^\s]*))?\s*$")
-RUNS_ON = re.compile(r"^\s*runs-on:\s*(.+?)\s*$")
+USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)(?:\s+#\s*(.*?))?\s*$")
+VERSION = re.compile(r"^v[0-9][^\s]*$")
+RUNS_ON = re.compile(r"^(\s*)runs-on:\s*(.*?)\s*$")
+MATRIX = re.compile(r"^(\s*)matrix:\s*(.*?)\s*$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 LATEST_LABEL = re.compile(r"\b(?:ubuntu|windows|macos)-latest\b")
+MATRIX_FIELD = re.compile(r"\bmatrix\.([A-Za-z0-9_-]+)")
+MAPPING_KEY = re.compile(r"^\s*-?\s*([A-Za-z0-9_-]+):\s*(.*?)\s*$")
+
+
+def check_runner_label(where, value, problems):
+    if LATEST_LABEL.search(value):
+        problems.append(
+            f"{where}: runner label {value!r} floats; "
+            "name an explicit OS version"
+        )
+
+
+def runner_matrix_fields(lines):
+    # Only matrix fields a runs-on value reads can select the runner; other
+    # fields may hold unrelated strings that happen to look like labels.
+    fields = set()
+    block_indent = None
+    for line in lines:
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None and line.strip() and indent <= block_indent:
+            block_indent = None
+        runs_on = RUNS_ON.match(line)
+        if runs_on:
+            fields.update(MATRIX_FIELD.findall(runs_on.group(2)))
+            value = runs_on.group(2)
+            if not value or (value.startswith("[") and not value.endswith("]")):
+                block_indent = len(runs_on.group(1))
+        elif block_indent is not None:
+            fields.update(MATRIX_FIELD.findall(line))
+    return fields
 
 
 def check_file(path, pins, problems):
-    for number, line in enumerate(path.read_text().splitlines(), start=1):
+    lines = path.read_text().splitlines()
+    runner_fields = runner_matrix_fields(lines)
+    # Indent of an open runs-on block sequence; labels nested under it can
+    # feed a job's runner indirectly.
+    block_indent = None
+    # Open matrix mapping: its indent, the indent of its direct fields, and
+    # the field whose values the current lines belong to.
+    matrix_indent = None
+    field_indent = None
+    current_field = None
+    for number, line in enumerate(lines, start=1):
         where = f"{path}:{number}"
+        indent = len(line) - len(line.lstrip())
+        if block_indent is not None and line.strip() and indent <= block_indent:
+            block_indent = None
+        if matrix_indent is not None and line.strip() and indent <= matrix_indent:
+            matrix_indent = field_indent = current_field = None
         runs_on = RUNS_ON.match(line)
-        if runs_on and LATEST_LABEL.search(runs_on.group(1)):
-            problems.append(
-                f"{where}: runner label {runs_on.group(1)!r} floats; "
-                "name an explicit OS version"
-            )
+        matrix = MATRIX.match(line)
+        if runs_on:
+            check_runner_label(where, runs_on.group(2), problems)
+            value = runs_on.group(2)
+            if not value or (value.startswith("[") and not value.endswith("]")):
+                block_indent = len(runs_on.group(1))
+        elif matrix:
+            value = matrix.group(2)
+            if value:
+                # Flow mapping: check it only when it defines a field that
+                # runs-on reads.
+                keys = re.findall(r"([A-Za-z0-9_-]+)\s*:", value)
+                if runner_fields.intersection(keys):
+                    check_runner_label(where, value, problems)
+            else:
+                matrix_indent = len(matrix.group(1))
+                field_indent = current_field = None
+        elif matrix_indent is not None and line.strip():
+            key = MAPPING_KEY.match(line)
+            if field_indent is None:
+                field_indent = indent
+            if indent == field_indent and key:
+                current_field = key.group(1)
+                if current_field in runner_fields:
+                    check_runner_label(where, key.group(2), problems)
+            elif current_field in ("include", "exclude"):
+                # Entries are mappings; check only the keys runs-on reads.
+                if key and key.group(1) in runner_fields:
+                    check_runner_label(where, key.group(2), problems)
+            elif current_field in runner_fields:
+                check_runner_label(where, line.strip(), problems)
+        elif block_indent is not None:
+            check_runner_label(where, line.strip(), problems)
         match = USES.match(line)
         if not match:
             continue
-        reference, version = match.groups()
+        reference, comment = match.groups()
+        reference = reference.strip("'\"")
+        version = comment if comment and VERSION.match(comment) else None
         if reference.startswith(("./", "../")):
             continue
         if reference.startswith("docker://"):

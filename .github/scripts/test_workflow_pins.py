@@ -58,6 +58,70 @@ class WorkflowPinsTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("floats", problems[0])
 
+    def test_floating_reference_with_plain_comment_fails(self):
+        problems = self.check(
+            "steps:\n    - uses: actions/checkout@v5 # checkout source\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not pinned to a full commit SHA", problems[0])
+
+    def test_sha_with_malformed_version_comment_fails(self):
+        problems = self.check(f"steps:\n    - uses: actions/checkout@{SHA} # main\n")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("no version comment", problems[0])
+
+    def test_latest_runner_in_block_sequence_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    runs-on:\n      - self-hosted\n      - ubuntu-latest\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("floats", problems[0])
+
+    def test_latest_runner_in_matrix_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n      matrix:\n"
+            "        os: [ubuntu-24.04, macos-latest]\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("floats", problems[0])
+
+    def test_latest_runner_in_matrix_block_list_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n      matrix:\n"
+            "        os:\n          - windows-latest\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("floats", problems[0])
+
+    def test_latest_label_outside_runner_matrix_field_passes(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n      matrix:\n"
+            "        fixture: [ubuntu-latest, windows-latest]\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            '      - run: python test_labels.py "${{ matrix.fixture }}"\n'
+        )
+        self.assertEqual(problems, [])
+
+    def test_latest_runner_in_matrix_include_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n      matrix:\n"
+            "        include:\n"
+            "          - os: ubuntu-latest\n"
+            "            fixture: windows-latest\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("floats", problems[0])
+
+    def test_quoted_sha_pin_with_version_comment_passes(self):
+        problems = self.check(
+            f'steps:\n    - uses: "actions/checkout@{SHA}" # v7.0.1\n'
+        )
+        self.assertEqual(problems, [])
+
     def test_docker_action_needs_a_digest(self):
         problems = self.check("steps:\n    - uses: docker://alpine:3.20\n")
         self.assertEqual(len(problems), 1)
