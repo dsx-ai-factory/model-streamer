@@ -19,10 +19,6 @@ import sys
 from pathlib import Path
 
 USES = re.compile(r"^\s*-?\s*uses:\s*(\S+)(?:\s+#\s*(.*?))?\s*$")
-FLOW_USES = re.compile(
-    r"^\s*-\s*\{[^}]*?\buses:\s*([^,}\s]+)[^}]*\}"
-    r"\s*(?:#\s*(.*?))?\s*$"
-)
 VERSION = re.compile(r"^v[0-9][^\s]*$")
 RUNS_ON = re.compile(r"^(\s*)runs-on:\s*(.*?)\s*$")
 MATRIX = re.compile(r"^(\s*)matrix:\s*(.*?)\s*$")
@@ -37,10 +33,25 @@ BLOCK_SCALAR = re.compile(
 JOBS = re.compile(r"^jobs:\s*(?:#.*)?$")
 
 
+def strip_yaml_comment(value):
+    # A comment starts at a # preceded by whitespace (or at the start of
+    # the value) outside quotes; a # inside a quoted string is text.
+    quote = None
+    for index, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or value[index - 1] in " \t"):
+            return value[:index].rstrip()
+    return value
+
+
 def check_runner_label(where, value, problems):
     # A trailing YAML comment is not part of the label: a pin annotated
     # "# avoid ubuntu-latest" still names an explicit version.
-    value = re.sub(r"(?:^|\s)#.*$", "", value)
+    value = strip_yaml_comment(value)
     if LATEST_LABEL.search(value):
         problems.append(
             f"{where}: runner label {value!r} floats; "
@@ -66,7 +77,8 @@ def block_scalar_content(lines):
                 content.add(index)
                 continue
             parent_indent = content_indent = None
-        if BLOCK_SCALAR.match(line):
+        # A full-line comment creates no scalar, however it ends.
+        if BLOCK_SCALAR.match(line) and not line.lstrip().startswith("#"):
             parent_indent = len(line) - len(line.lstrip())
     return content
 
@@ -147,7 +159,7 @@ def runner_fields_by_line(lines, content):
 def flow_mapping_fields(value):
     # Split a flow mapping such as {os: [ubuntu-24.04], fixture: [x]} into
     # its top-level fields, so each field can be judged on its own values.
-    value = value.strip()
+    value = strip_yaml_comment(value.strip())
     if value.startswith("{") and value.endswith("}"):
         value = value[1:-1]
     fields = []
@@ -176,6 +188,39 @@ def flow_mapping_fields(value):
     return pairs
 
 
+def flow_uses(line):
+    # A flow-style step, - { uses: owner/action@rev } # v1.2.3. Only a
+    # top-level uses key counts; the same text inside a quoted run value
+    # is shell text, not an Action reference.
+    start = re.match(r"^\s*-\s*\{", line)
+    if not start:
+        return None
+    depth = 0
+    quote = None
+    for index in range(start.end() - 1, len(line)):
+        char = line[index]
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                rest = line[index + 1 :].strip()
+                if rest and not rest.startswith("#"):
+                    return None
+                comment = rest[1:].strip() if rest else None
+                inner = line[start.end() : index]
+                for key, value in flow_mapping_fields(inner):
+                    if key == "uses":
+                        return value, comment
+                return None
+    return None
+
+
 def check_flow_matrix(where, value, runner_fields, problems):
     # Only the fields runs-on reads can select the runner; a fixture field
     # in the same flow mapping may hold labels that look like runners.
@@ -201,11 +246,16 @@ def check_file(path, pins, problems):
     matrix_indent = None
     field_indent = None
     current_field = None
+    # Whether the open block scalar's content is a runner label (a runs-on
+    # or runner-matrix value) rather than a script body to ignore.
+    scalar_runner = False
     for number, line in enumerate(lines, start=1):
+        where = f"{path}:{number}"
         if number - 1 in content:
+            if scalar_runner:
+                check_runner_label(where, line.strip(), problems)
             continue
         runner_fields = fields_by_line[number - 1]
-        where = f"{path}:{number}"
         indent = len(line) - len(line.lstrip())
         if block_indent is not None and line.strip() and indent <= block_indent:
             block_indent = None
@@ -241,10 +291,29 @@ def check_file(path, pins, problems):
                 check_runner_label(where, line.strip(), problems)
         elif block_indent is not None:
             check_runner_label(where, line.strip(), problems)
-        match = USES.match(line) or FLOW_USES.match(line)
-        if not match:
-            continue
-        reference, comment = match.groups()
+        if BLOCK_SCALAR.match(line) and not line.lstrip().startswith("#"):
+            key = MAPPING_KEY.match(line)
+            scalar_runner = bool(
+                runs_on
+                or block_indent is not None
+                or (
+                    matrix_indent is not None
+                    and (
+                        current_field in runner_fields
+                        or (key and key.group(1) in runner_fields)
+                    )
+                )
+            )
+        else:
+            scalar_runner = False
+        match = USES.match(line)
+        if match:
+            reference, comment = match.groups()
+        else:
+            flow = flow_uses(line)
+            if not flow:
+                continue
+            reference, comment = flow
         reference = reference.strip("'\"")
         version = comment if comment and VERSION.match(comment) else None
         if reference.startswith(("./", "../")):

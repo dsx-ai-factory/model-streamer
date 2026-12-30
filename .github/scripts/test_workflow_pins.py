@@ -230,6 +230,76 @@ class WorkflowPinsTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("floats", problems[0])
 
+    def test_flow_matrix_with_trailing_comment_still_fails(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n"
+            "      matrix: {os: [ubuntu-latest]} # runner choices\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("floats", problems[0])
+
+    def test_flow_matrix_pin_with_trailing_comment_passes(self):
+        problems = self.check(
+            "jobs:\n  test:\n    strategy:\n"
+            "      matrix: {os: [ubuntu-24.04]} # avoid ubuntu-latest\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_flow_style_run_quoting_a_uses_line_passes(self):
+        problems = self.check(
+            "jobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            "      - { run: 'echo uses: actions/checkout@v5' }\n"
+            f"      - {{ name: checkout, uses: actions/checkout@{SHA} }}"
+            " # v7.0.1\n"
+        )
+        self.assertEqual(problems, [])
+
+    def test_comment_ending_in_a_pipe_hides_no_action(self):
+        problems = self.check(
+            "jobs:\n  test:\n    runs-on: ubuntu-24.04\n    steps:\n"
+            "    # Example: |\n"
+            "      - uses: actions/checkout@v5\n"
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("not pinned to a full commit SHA", problems[0])
+
+    def test_block_scalar_runner_labels_fail(self):
+        problems = self.check(
+            "jobs:\n"
+            "  sequence:\n"
+            "    runs-on:\n"
+            "      - >-\n"
+            "        ubuntu-latest\n"
+            "  scalar:\n"
+            "    runs-on: >-\n"
+            "      windows-latest\n"
+            "  matrix:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        os:\n"
+            "          - >-\n"
+            "            macos-latest\n"
+            "    runs-on: ${{ matrix.os }}\n"
+        )
+        self.assertEqual(len(problems), 3)
+
+    def test_block_scalar_values_outside_the_runner_pass(self):
+        problems = self.check(
+            "jobs:\n  test:\n"
+            "    strategy:\n"
+            "      matrix:\n"
+            "        fixture: >-\n"
+            "          ubuntu-latest\n"
+            "    runs-on: >-\n"
+            "      ubuntu-24.04\n"
+            "    steps:\n"
+            "      - run: |\n"
+            "          echo ubuntu-latest\n"
+        )
+        self.assertEqual(problems, [])
+
     def test_quoted_sha_pin_with_version_comment_passes(self):
         problems = self.check(
             f'steps:\n    - uses: "actions/checkout@{SHA}" # v7.0.1\n'
