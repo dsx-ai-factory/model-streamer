@@ -308,9 +308,11 @@ int runai_file_streamer_write_open(
 //
 // RESPONSE COUNT - one response per range. For a range, file_index is the position of its object in
 // dst_handles and index is its position among that object's ranges. Success means the bytes were copied
-// out of the caller's memory, NOT that they are stored. An error means the object will not be published.
+// out of the caller's memory, NOT that they are stored. An error on a range that has bytes means the object
+// will not be published.
 //
-// A range of no bytes is answered like any other, and its source may be null.
+// A range of no bytes is answered like any other, and its source may be null. It adds nothing to the
+// object, so an error on it does not fail the object.
 //
 // The call is rejected, changes nothing and owes no response when: a handle is unknown, named twice or
 // already closed, a range with bytes has a null source, or a range ends past the size given at open
