@@ -36,8 +36,12 @@ jobs:
       artifact: ${{ steps.image.outputs.artifact }}
       published_image: ${{ steps.publish.outputs.image }}
     steps:
+    - name: Record runner image
+      run: |
+        printf 'Runner image: %s %s (%s/%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
 
@@ -72,7 +76,7 @@ jobs:
           "$image_name" "$BASELINE_TAG" "$suffix" >> "$GITHUB_OUTPUT"
 
     - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v3
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
       with:
         registry: ghcr.io
         username: ${{ github.actor }}
@@ -92,8 +96,7 @@ jobs:
         fi
 
     - name: Build devcontainer
-      uses: devcontainers/ci@v0.3
-      # Use the runner's native platform; publish explicitly below to capture its digest.
+      uses: devcontainers/ci@513af61f4de4f75d37e4438f184ba4358f0fc1ca # v0.3.1900000450
       with:
         imageName: ${{ steps.image.outputs.name }}
         imageTag: ${{ steps.image.outputs.tag }}
@@ -126,7 +129,7 @@ jobs:
 
     - name: Upload devcontainer image
       if: steps.image.outputs.artifact != ''
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ steps.image.outputs.artifact }}
         path: ${{ runner.temp }}/devcontainer.tar
