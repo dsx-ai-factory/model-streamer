@@ -161,6 +161,43 @@ class TestTensorNamesDistributedFiltering(unittest.TestCase):
             self.assertEqual(our_tensor.shape, their[name].shape)
             self.assertTrue(torch.all(our_tensor.eq(their[name])))
 
+    def test_tensor_slices_same_slices_different_order_succeeds(self):
+        slices = {
+            "tensor1.float32": (1, 3),
+            "tensor1.bfloat16": (0, 2),
+            "tensor1.bool": (2, 2),
+        }
+        my_slices = (
+            slices
+            if self.rank == 0
+            else {k: list(v) for k, v in reversed(slices.items())}
+        )
+
+        with unittest.mock.patch.dict(os.environ, self.ENV_VARS):
+            with SafetensorsStreamer() as run_sf:
+                run_sf.stream_file(
+                    self._file_path(), None, "cpu", True, tensor_slices=my_slices
+                )
+                our = {}
+                for name, tensor in run_sf.get_tensors():
+                    our[name] = tensor.clone().detach()
+
+        their = {}
+        with safe_open(self._file_path(), framework="pt", device="cpu") as f:
+            for name in f.keys():
+                tensor = f.get_tensor(name)
+                if name in slices:
+                    start, end = slices[name]
+                    tensor = tensor[start:end]
+                their[name] = tensor
+
+        self.assertEqual(set(our.keys()), set(their.keys()))
+        for name, our_tensor in our.items():
+            self.assertTrue(our_tensor.is_contiguous())
+            self.assertEqual(our_tensor.dtype, their[name].dtype)
+            self.assertEqual(our_tensor.shape, their[name].shape)
+            self.assertTrue(torch.equal(our_tensor, their[name]))
+
 
 if __name__ == "__main__":
     unittest.main()

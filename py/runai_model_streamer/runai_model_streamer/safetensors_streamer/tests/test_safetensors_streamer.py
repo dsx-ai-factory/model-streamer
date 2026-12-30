@@ -16,6 +16,7 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 from runai_model_streamer.safetensors_streamer.safetensors_streamer import (
     SafetensorsStreamer,
+    TensorsSelection,
 )
 from runai_model_streamer.file_streamer.requests_iterator import (
     RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME,
@@ -937,13 +938,12 @@ class TestSafetensorsStreamer(unittest.TestCase):
         self.assertTrue(torch.equal(loaded_multi["small"], small))
         self.assertTrue(torch.equal(loaded_multi["other"], other[1:3]))
 
-        # None and empty mapping leave every tensor unsliced.
-        for empty_slices in (None, {}):
-            with SafetensorsStreamer() as streamer:
-                streamer.stream_file(p1, None, "cpu", tensor_slices=empty_slices)
-                loaded_full = dict(streamer.get_tensors())
-            self.assertTrue(torch.equal(loaded_full["table"], table))
-            self.assertTrue(torch.equal(loaded_full["small"], small))
+        # None leaves every tensor unsliced.
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_file(p1, None, "cpu", tensor_slices=None)
+            loaded_full = dict(streamer.get_tensors())
+        self.assertTrue(torch.equal(loaded_full["table"], table))
+        self.assertTrue(torch.equal(loaded_full["small"], small))
 
     def test_tensor_slices_empty_slice_and_zero_row_tensor(self):
         table = torch.arange(80, dtype=torch.int32).reshape(10, 8)
@@ -966,11 +966,14 @@ class TestSafetensorsStreamer(unittest.TestCase):
         self.assertEqual(loaded["empty"].shape, (0, 8))
         self.assertEqual(loaded["empty"].dtype, torch.float32)
 
-    def test_tensor_slices_with_tensor_names_and_unmatched_key_raises(self):
+    def test_tensor_slices_with_filters_and_unmatched_or_duplicate_keys(self):
         table = torch.arange(32, dtype=torch.float32).reshape(8, 4)
         other = torch.arange(16, dtype=torch.float32).reshape(4, 4)
+        keep = torch.arange(8, dtype=torch.float32).reshape(2, 4)
         p1 = os.path.join(self.test_dir, "slice_filter.safetensors")
-        save_file({"table": table, "other": other}, p1)
+        p2 = os.path.join(self.test_dir, "slice_filter_dup.safetensors")
+        save_file({"table": table, "other": other, "keep": keep}, p1)
+        save_file({"table": table, "keep": keep}, p2)
 
         with SafetensorsStreamer() as streamer:
             streamer.stream_files(
@@ -981,12 +984,35 @@ class TestSafetensorsStreamer(unittest.TestCase):
         self.assertTrue(torch.equal(loaded["table"], table[2:6]))
 
         with SafetensorsStreamer() as streamer:
+            streamer.stream_files(
+                [p1], None, "cpu", exclude_tensor_names={"other"}, tensor_slices={"table": (1, 5)}
+            )
+            loaded = dict(streamer.get_tensors())
+        self.assertEqual(set(loaded.keys()), {"table", "keep"})
+        self.assertTrue(torch.equal(loaded["table"], table[1:5]))
+        self.assertTrue(torch.equal(loaded["keep"], keep))
+
+        # Duplicate unsliced names across files remain allowed when tensor_slices names a unique tensor.
+        with SafetensorsStreamer() as streamer:
+            streamer.stream_files([p1, p2], None, "cpu", tensor_slices={"other": (1, 3)})
+            loaded_pairs = list(streamer.get_tensors())
+        self.assertEqual(sorted(name for name, _ in loaded_pairs), ["keep", "keep", "other", "table", "table"])
+        other_tensor = next(t for name, t in loaded_pairs if name == "other")
+        self.assertTrue(torch.equal(other_tensor, other[1:3]))
+
+        with SafetensorsStreamer() as streamer:
             with self.assertRaisesRegex(ValueError, "missing_key"):
                 streamer.stream_file(p1, None, "cpu", tensor_slices={"missing_key": (0, 1)})
             with self.assertRaisesRegex(ValueError, "other"):
                 streamer.stream_file(
                     p1, None, "cpu", tensor_names={"table"}, tensor_slices={"other": (0, 2)}
                 )
+            with self.assertRaisesRegex(ValueError, "table"):
+                streamer.stream_file(
+                    p1, None, "cpu", exclude_tensor_names={"table"}, tensor_slices={"table": (0, 2)}
+                )
+            with self.assertRaisesRegex(ValueError, "table"):
+                streamer.stream_files([p1, p2], None, "cpu", tensor_slices={"table": (0, 2)})
 
     def test_tensor_slices_validation(self):
         table = torch.arange(16, dtype=torch.float32).reshape(4, 4)
@@ -995,6 +1021,8 @@ class TestSafetensorsStreamer(unittest.TestCase):
         save_file({"table": table, "scalar": scalar}, p1)
 
         with SafetensorsStreamer() as streamer:
+            with self.assertRaisesRegex(ValueError, "non-empty"):
+                streamer.stream_file(p1, None, "cpu", tensor_slices={})
             for bad_slices in (
                 {"table": (2, 5)},
                 {"table": (3, 1)},
@@ -1008,6 +1036,29 @@ class TestSafetensorsStreamer(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     streamer.stream_file(p1, None, "cpu", tensor_slices=bad_slices)
+
+    def test_tensors_selection_normalization_and_queries(self):
+        empty = TensorsSelection()
+        self.assertTrue(empty.is_unfiltered)
+        self.assertIsNone(empty.active_filter)
+        self.assertTrue(empty.should_load("any"))
+        self.assertIsNone(empty.get_row_range("any"))
+
+        sel = TensorsSelection(include=["a", "b"], slices={"a": [1, 4]})
+        self.assertFalse(sel.is_unfiltered)
+        self.assertEqual(sel.active_filter, frozenset({"a", "b"}))
+        self.assertTrue(sel.should_load("a"))
+        self.assertFalse(sel.should_load("c"))
+        self.assertEqual(sel.get_row_range("a"), (1, 4))
+        self.assertIsNone(sel.get_row_range("b"))
+        with self.assertRaises(TypeError):
+            sel.slices["b"] = (0, 1)
+
+        ex_sel = TensorsSelection(exclude=["c"], slices={"a": (0, 2)})
+        self.assertEqual(ex_sel.active_filter, frozenset({"c"}))
+        self.assertTrue(ex_sel.should_load("a"))
+        self.assertFalse(ex_sel.should_load("c"))
+        self.assertEqual(ex_sel.get_row_range("a"), (0, 2))
 
     @patch.dict(os.environ, {RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR_NAME: "4096"})
     def test_tensor_slices_lowers_memory_limit_floor(self):
