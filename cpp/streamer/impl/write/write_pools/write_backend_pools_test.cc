@@ -36,7 +36,7 @@ struct Seen
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        ASSERT_EQ(executed, count);
+        EXPECT_EQ(executed, count);
     }
 };
 

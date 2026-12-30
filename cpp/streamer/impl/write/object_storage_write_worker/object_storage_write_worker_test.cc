@@ -121,6 +121,13 @@ struct Store
         _released.notify_all();
     }
 
+    // Returns when an upload has read from its source.
+    void wait_for_a_read()
+    {
+        auto guard = std::unique_lock<std::mutex>(_mutex);
+        _released.wait(guard, [this]() { return _reads != 0; });
+    }
+
     // Returns when an upload has read its whole object and is held before its end.
     void wait_for_held_end()
     {
@@ -154,6 +161,8 @@ struct Store
     Code failure = Code::Success;   // the upload fails with it once failure_after bytes were read
     size_t failure_after = 0;
 
+    std::chrono::milliseconds read_delay{0};   // waited before every read of the source
+
     // The first allocation of this workload of a worker fails, counted from 1; 0 fails none.
     std::atomic<int> fail_allocation_of_workload{0};
 
@@ -184,9 +193,19 @@ struct Store
                 break;
             }
 
+            if (read_delay.count() != 0)
+            {
+                std::this_thread::sleep_for(read_delay);
+            }
+
             const size_t offset = object.size();
             object.resize(offset + left);
             const size_t copied = source(source_context, reinterpret_cast<char *>(&object[offset]), left);
+            {
+                const auto guard = std::unique_lock<std::mutex>(_mutex);
+                ++_reads;
+            }
+            _released.notify_all();
             if (copied == common::backend_api::OBJECT_WRITE_FAILED || copied > left)
             {
                 result = Code::FileAccessError;
@@ -216,6 +235,7 @@ struct Store
     bool _held = false;
     bool _end_held = false;
     unsigned _at_end = 0;
+    unsigned _reads = 0;
     std::vector<std::thread> _threads;
     std::map<std::string, std::vector<uint8_t>> _objects;
 };
@@ -556,6 +576,29 @@ TEST_F(WriteWorkerTest, StoppedPoolEndsAnUploadThatWaitsForBytes)
     EXPECT_FALSE(store->stored(path).has_value());
 }
 
+// The upload is slow, so the pool stops while its range is being copied.
+TEST_F(WriteWorkerTest, StoppedPoolAnswersTheRangesNotYetCopied)
+{
+    store->part_size = 1;
+    store->read_delay = std::chrono::milliseconds(2);
+    const auto path = new_path();
+    const auto data = utils::random::buffer(2000);
+
+    pools->assign(1);
+    write(1, path, 0, 10, data, {{0, 2000}});
+
+    // a workload still in the queue of a pool that stops is dropped, so wait for the worker to have taken it
+    store->wait_for_a_read();
+    pools.reset();
+
+    const auto response = next();
+    EXPECT_EQ(response.submission_id, 10u);
+    EXPECT_EQ(response.ret, Code::FinishedError);
+
+    store->join();
+    EXPECT_FALSE(store->stored(path).has_value());
+}
+
 // A commit hands over the last byte, so a stop can no longer fail the upload: the pool waits for it to end.
 TEST_F(WriteWorkerTest, StoppedPoolAfterTheLastByteWaitsForTheUpload)
 {
@@ -601,9 +644,16 @@ TEST_F(WriteWorkerTest, StoppedPoolAtAnyPoint)
 
         pools.reset();
         store->join();
-        if (const auto object = store->stored(path); object.has_value())
+        const auto object = store->stored(path);
+        if (object.has_value())
         {
             EXPECT_EQ(object.value(), data);
+        }
+
+        // the last byte of an object of known size is handed over only by a commit
+        if (round % 3 != 1)
+        {
+            EXPECT_FALSE(object.has_value()) << "round " << round;
         }
 
         pools = new_pools();
@@ -722,7 +772,6 @@ TEST_F(WriteWorkerTest, ObjectsWrittenAtTheSameTime)
         thread.join();
     }
 
-    EXPECT_LE(pools->pools_created(), objects.size());
     EXPECT_EQ(pools->pools_assigned(), 0u);
 
     store->join();

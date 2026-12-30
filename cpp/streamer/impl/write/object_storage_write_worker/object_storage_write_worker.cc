@@ -112,13 +112,10 @@ void ObjectStorageWriteWorker::refuse(WriteWorkload & workload, common::Response
         answer_rest(code);
     }
 
-    for (auto & batch : workload.batches)
+    // The batches before these were answered, or belong to the upload and were answered with it.
+    for (size_t index = workload.handled; index < workload.batches.size(); ++index)
     {
-        // A batch with no tasks was moved to the upload, and was answered with it.
-        if (!batch.tasks.empty())
-        {
-            batch.handle_error(code, Batch::Operation::Write);
-        }
+        workload.batches[index].handle_error(code, Batch::Operation::Write);
     }
 
     // A close that reached the upload is answered when the upload ends.
@@ -167,6 +164,7 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
         if (error != common::ResponseCode::Success)
         {
             batch.handle_error(error, Batch::Operation::Write);
+            ++workload.handled;
             continue;
         }
 
@@ -184,6 +182,7 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
         }
         _changed.notify_all();
         upload.batches.push_back(std::move(batch));
+        ++workload.handled;
     }
 }
 
@@ -412,6 +411,13 @@ void ObjectStorageWriteWorker::drain(std::atomic<bool> & stopped)
         {
             const auto guard = std::unique_lock<std::mutex>(_mutex);
             _upload->abort = true;
+
+            // Before the store reports the failure that this abort causes: the ranges of an object that is
+            // still open are answered as ended by the streamer.
+            if (_upload->closing == Closing::None && _upload->error == common::ResponseCode::Success)
+            {
+                _upload->error = common::ResponseCode::FinishedError;
+            }
         }
         _changed.notify_all();
     }

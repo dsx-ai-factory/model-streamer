@@ -707,7 +707,7 @@ included.
 
 #### Values accepted
 
-Positive integer
+Positive integer, at most 1024. A larger value is capped, with a warning.
 
 #### Default value
 
