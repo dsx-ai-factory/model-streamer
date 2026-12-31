@@ -89,9 +89,10 @@ class MockDevice : public Device
     // copy is on the stream and no event marks it, so nothing can wait for it.
     std::atomic<bool> fail_event_record{false};
 
-    // Copies from the device to the host, and the Nth of them that fails, counting from 1. Zero means never.
+    // Copies from the device to the host. Fail every one of them from the Nth onwards, counting from 1.
+    // Zero means never.
     std::atomic<unsigned> host_copies{0};
-    std::atomic<unsigned> fail_d2h_at{0};
+    std::atomic<unsigned> fail_d2h_from{0};
 
     // Make every stream_synchronize fail, so a caller that cannot wait for the stream either has no
     // way left to know when a copy stops reading from its buffer.

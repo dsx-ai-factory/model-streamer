@@ -122,8 +122,6 @@ TEST_F(DeviceWriterTest, Opening_Twice_Gives_The_Same_Channel)
     EXPECT_EQ(_backend->opened(0)->streams_created, 1u);
 }
 
-// A client allocates pinned memory, and it needs a context to do that. This is the only reason a
-// device leaves the writer.
 TEST_F(DeviceWriterTest, Copies_Out_Of_A_Device_Share_One_Stream_Of_Their_Own)
 {
     DeviceWriter writer(lookup());
@@ -146,6 +144,8 @@ TEST_F(DeviceWriterTest, Copies_Out_Of_A_Device_Share_One_Stream_Of_Their_Own)
     EXPECT_EQ(none, nullptr);
 }
 
+// A client allocates pinned memory, which needs a context, and a write worker copies out of the
+// device. These are the reasons a device leaves the writer.
 TEST_F(DeviceWriterTest, The_Device_Behind_A_Channel_Is_Reachable)
 {
     DeviceWriter writer(lookup());

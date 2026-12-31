@@ -251,7 +251,7 @@ common::ResponseCode MockDevice::memcpy_d2d_async(void * dst, const void * src, 
 common::ResponseCode MockDevice::memcpy_d2h_async(void * dst, const void * src, size_t bytesize, StreamHandle)
 {
     const unsigned copy = ++host_copies;
-    if (fail_d2h_at != 0 && copy >= fail_d2h_at)
+    if (fail_d2h_from != 0 && copy >= fail_d2h_from)
     {
         return common::ResponseCode::DeviceTransferError;
     }

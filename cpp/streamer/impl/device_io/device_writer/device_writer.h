@@ -21,8 +21,9 @@ namespace runai::llm::streamer::impl
 
 // The copy path onto a device: a stream per device, and a thread per stream waiting on it.
 //
-// ONE PER STREAMER. A device gets one stream however many workers copy to it, which costs nothing:
-// H2D throughput was flat from 1 to 16 streams on an H200 and a B200.
+// ONE PER STREAMER. A device gets one stream for the copies into it however many workers copy to it,
+// which costs nothing: H2D throughput was flat from 1 to 16 streams on an H200 and a B200. The copies
+// out of it share a second one, see source_stream().
 //
 // It owns NO buffers - those belong to a worker, sized by that worker's window. Hence the pool
 // argument to write(): this class cannot know whose buffer it has. See DeviceWriterClient.
@@ -66,7 +67,8 @@ class DeviceWriter
     // device share its stream and its waiter.
     common::ResponseCode open(common::Device device, Channel & out);
 
-    // So a client can allocate pinned memory, which needs a context. Null for a null channel.
+    // For a client that allocates pinned memory, which needs a context, and for a write worker, which
+    // copies out of the device. Null for a null channel.
     std::shared_ptr<device::Device> device(Channel channel) const;
 
     // A second stream on the channel's device, made on the first call and owned by this object: copies out
@@ -118,8 +120,9 @@ class DeviceWriter
         device::OwnedStream source_stream;
     };
 
-    // Built once, then only read, with the lock that guards the building. Its own type so the lock's
-    // job is visible: it protects creation and is never taken on the per-buffer path.
+    // A target is built once and then only read, apart from its source_stream, which is made on first
+    // use. The lock guards both. Its own type so the lock's job is visible: it protects creation and is
+    // never taken on the per-buffer path.
     class Channels
     {
      public:

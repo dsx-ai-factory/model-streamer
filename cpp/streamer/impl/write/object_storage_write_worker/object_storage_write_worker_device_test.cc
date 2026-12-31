@@ -226,7 +226,7 @@ TEST_F(WriteWorkerDeviceTest, FailedDeviceCopyFailsTheUpload)
     const auto data = utils::random::buffer(3000);
     total_size = data.size();
     const auto gpu = device(0);
-    gpu->fail_d2h_at = 2;
+    gpu->fail_d2h_from = 2;
 
     write(1, data, {{0, 1000}, {1000, 1000}, {2000, 1000}}, common::Device::cuda(0));
     const auto codes = answers(1, 3);

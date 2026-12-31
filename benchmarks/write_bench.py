@@ -195,6 +195,10 @@ def main():
     args = parser.parse_args()
     args.size = int(args.size_gib * GIB)
     args.range = args.range_mib * MIB
+    if args.device != "cpu":
+        import torch
+        if torch.cuda.device_count() == 0:
+            parser.error(f"--device {args.device}: no CUDA GPU is visible")
 
     os.environ["RUNAI_STREAMER_WRITE_ENABLED"] = "1"
     os.environ.setdefault("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", str(max(8, args.objects)))

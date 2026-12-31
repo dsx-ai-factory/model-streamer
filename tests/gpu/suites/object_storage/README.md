@@ -25,6 +25,7 @@ for writing, so the test makes the three C calls with `ctypes`:
 | `test_an_object_written_from_gpu_memory_is_in_the_bucket_after_the_commit` | an object of several parts, written from GPU memory, is in the bucket byte for byte, and not before its commit |
 | `test_an_object_of_unknown_size_is_written_from_gpu_memory` | the same for an object that is opened without its size |
 | `test_a_discarded_object_is_not_in_the_bucket` | a discard publishes nothing |
+| `test_a_write_leaves_the_current_device_of_its_caller_as_it_was` | a caller whose current device is another GPU keeps it across a write (with one GPU the test runs but cannot show a change) |
 | `test_a_safetensors_file_written_from_gpu_memory_streams_back_to_the_gpu` | what the streamer wrote from the GPU, the streamer reads to the GPU |
 
 Each test works under a prefix of its own in the bucket (`ObjectStore.new_prefix`) and removes it afterwards, so tests do
@@ -83,7 +84,7 @@ docker compose -p os-try -f tests/gpu/compose.yaml --profile object_storage down
 
 ## In CI
 
-The nightly runs the streaming suite only. A manual run of the workflow takes `suites=object_storage` (or
-`streaming,object_storage`): the build job then also builds the S3 plugin wheel (`COMPONENT=s3`) and uploads it next to
+The nightly runs this suite with the streaming suite, and so does a manual run of the workflow unless its `suites`
+input leaves it out: the build job then also builds the S3 plugin wheel (`COMPONENT=s3`) and uploads it next to
 the streamer's, the gpu job downloads both into `/wheel`, and `run.sh` starts the `seaweedfs` service with the suite. The
 suite runs in the newest-torch leg only: the torch version is not what it tests.
