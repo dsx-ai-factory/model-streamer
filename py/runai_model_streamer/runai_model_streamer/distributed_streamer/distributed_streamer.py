@@ -257,6 +257,10 @@ _group_cache: Dict[Tuple, Any] = {}
 # with a different layout, and groups of the dead job must not serve the new one.
 _cache_job: Any = None
 
+# A group build runs on its own thread: without the lock the job could change between its check of
+# _cache_job and the write that check allows. Never held across a collective, which can block.
+_job_lock = threading.Lock()
+
 
 def _caches_for_this_job() -> Any:
     """Reset the caches when the default process group has changed since they were filled, and
@@ -269,14 +273,27 @@ def _caches_for_this_job() -> Any:
     check, since an instance can outlive the job it was filled under just as the module can."""
     global _cache_job, _topology_cache
     current = dist.group.WORLD if dist.is_initialized() else None
-    if current is _cache_job:
-        return current
-    for key in list(_group_cache):
-        if key != ("retired",):
-            _retire(_group_cache.pop(key))
-    _topology_cache = None
-    _cache_job = current
+    with _job_lock:
+        if current is _cache_job:
+            return current
+        for key in list(_group_cache):
+            if key != ("retired",):
+                _retire(_group_cache.pop(key))
+        _topology_cache = None
+        _cache_job = current
     return current
+
+
+class _JobChanged(RuntimeError):
+    """The job a group was being built for is gone."""
+
+
+def _require_job(job: Any) -> None:
+    """Raise unless job is still the current one. Unlike _caches_for_this_job, safe on a build's thread."""
+    # Both: the default group can be replaced before any load has switched the caches to it.
+    live = dist.group.WORLD if dist.is_initialized() else None
+    if job is not _cache_job or job is not live:
+        raise _JobChanged("the default process group changed while a distribution group was being built")
 
 
 # The job whose discovery machinery failed; a sentinel no job token ever is, until then. See
@@ -289,7 +306,11 @@ def _distribution_is_lost() -> bool:
     return dist.is_initialized() and dist.group.WORLD is _distribution_lost_for_job
 
 
-def _lose_distribution() -> None:
+# Not None, which is the token of a process with no default group.
+_CURRENT_JOB: Any = object()
+
+
+def _lose_distribution(job: Any = _CURRENT_JOB) -> None:
     """A discovery-group operation failed during discovery, a cache vote or a header exchange. Distribution
     stays OFF for the remainder of this job: set_is_distributed falls back to plain streaming,
     which posts no collectives and cannot hang.
@@ -308,14 +329,20 @@ def _lose_distribution() -> None:
     collectives - and lands here too; a timeout caught before the stream falls back within that
     load as well, while one inside the stream fails that load and every LATER load falls back. A
     new init_process_group is a new job: the token no longer matches, and streaming distributes
-    again."""
+    again.
+
+    job is the one the failed operation belonged to. A build can outlive its job, and its failure
+    says nothing about the job that followed, so it leaves that job's state alone."""
     global _topology_cache, _distribution_lost_for_job
-    # Mark lost before popping discovery so concurrent readers never see discovery missing while lost is still False.
-    _distribution_lost_for_job = _cache_job
-    discovery = _group_cache.pop(("discovery",), None)
-    if discovery is not None:
-        _retire(discovery)
-    _topology_cache = None
+    with _job_lock:
+        if job is not _CURRENT_JOB and job is not _cache_job:
+            return
+        # Mark lost before popping discovery so concurrent readers never see discovery missing while lost is still False.
+        _distribution_lost_for_job = _cache_job
+        discovery = _group_cache.pop(("discovery",), None)
+        if discovery is not None:
+            _retire(discovery)
+        _topology_cache = None
 
 
 def _has_discovery_group() -> bool:
@@ -357,7 +384,7 @@ def _wait_for_abandoned_builds() -> None:
     other_jobs: List[_GroupBuilder] = []
     while _abandoned_builds:
         build = _abandoned_builds[0]
-        # A dead job's build orders no group creation in this one, and may block until its own timeout.
+        # A dead job's build starts no further group once the job has changed, and may block until its own timeout.
         if build.job is not current and not build.done():
             other_jobs.append(_abandoned_builds.pop(0))
             continue
@@ -1120,6 +1147,8 @@ class _distributedStreamer:
         # The job the held group belongs to; a handle held across init_process_group cycles is the
         # dead job's and must not be returned for the new one (see create_distribution_group).
         self.group_job = None
+        # Set by _GroupBuilder: the job this instance may create groups for, wherever the caches move.
+        self.build_job = _CURRENT_JOB
         # Set beside the group at creation: the backend it was created with, and whether it lives
         # in _group_cache (gloo) or is this stream's own, to destroy at release (device-backed).
         self.distribution_backend = None
@@ -1182,7 +1211,8 @@ class _distributedStreamer:
         return
 
     def create_distribution_group(self) -> Optional[dist.ProcessGroup]:
-        current_job = _caches_for_this_job()
+        # Never _caches_for_this_job() on a build's thread: it would switch the caches under the caller.
+        current_job = _caches_for_this_job() if self.build_job is _CURRENT_JOB else self.build_job
         if self.distribution_group and self.group_job is current_job:
             return self.distribution_group
         # Either there is no group, or the held one belongs to a job that is gone - a reused
@@ -1211,9 +1241,9 @@ class _distributedStreamer:
             create = lambda: self._new_distribution_groups([all_ranks])[0]
             if self.group_is_cached:
                 key = ("global", world_size, self.broadcast_timeout)
-                group = self.cached_or_created(key, create)
+                group = self.cached_or_created(key, create, self.build_job)
             else:
-                group = self._created_uncached(create)
+                group = self._created_uncached(create, self.build_job)
 
         else:
             group = self.create_local_distribution_group()
@@ -1235,29 +1265,37 @@ class _distributedStreamer:
         built = []
         try:
             for ranks in groups_by_ranks:
+                self._require_build_job()
                 built.append(dist.new_group(ranks=ranks, timeout=self.broadcast_timeout, **kwargs))
+            # new_group can block for as long as its timeout, and the job can change meanwhile.
+            self._require_build_job()
         except BaseException:
             if built:
                 _retire(built)
             raise
         return built
 
+    def _require_build_job(self) -> None:
+        if self.build_job is not _CURRENT_JOB:
+            _require_job(self.build_job)
+
     @staticmethod
-    def _created_uncached(create) -> Any:
+    def _created_uncached(create, job: Any = _CURRENT_JOB) -> Any:
         """A fresh group with no cache entry and NO VOTE - the device-backed path.
 
         A failed creation still ends distribution for the job, exactly as in cached_or_created:
         the creation ordinal is consumed before the failure (see _lose_distribution), so the ranks
         can never meet in a later new_group whether or not a cache is involved."""
-        _caches_for_this_job()
+        if job is _CURRENT_JOB:
+            job = _caches_for_this_job()
         try:
             return create()
         except BaseException:
-            _lose_distribution()
+            _lose_distribution(job)
             raise
 
     @staticmethod
-    def cached_or_created(key: Tuple, create) -> Any:
+    def cached_or_created(key: Tuple, create, job: Any = _CURRENT_JOB) -> Any:
         """The cached entry for key, or a fresh one from create() - AGREED ACROSS THE JOB.
 
         Hit or miss is voted, not read locally. A rank whose stream failed evicted its entry
@@ -1267,9 +1305,12 @@ class _distributedStreamer:
         discovery group settles it: everyone reuses, or everyone retires its entry and recreates.
         The vote travels through host memory on gloo, so it allocates nothing on any device.
         """
-        _caches_for_this_job()
-        discovery = _group_cache.get(("discovery",))
-        have = key in _group_cache
+        if job is _CURRENT_JOB:
+            job = _caches_for_this_job()
+        with _job_lock:
+            _require_job(job)
+            discovery = _group_cache.get(("discovery",))
+            have = key in _group_cache
         if discovery is not None:
             # ON THE CPU EXPLICITLY: torch.set_default_device would otherwise put the vote on the
             # application's device, and the gloo discovery group cannot reduce a device tensor.
@@ -1281,23 +1322,31 @@ class _distributedStreamer:
                 # be re-synchronized - distribution is lost for the job (see _lose_distribution),
                 # and later loads fall back to plain streaming instead of retrying a group
                 # creation the ranks can no longer agree on.
-                _lose_distribution()
+                _lose_distribution(job)
                 raise
             have = bool(vote.item())
-        if have:
-            return _group_cache[key]
-        stale = _group_cache.pop(key, None)
-        if stale is not None:
-            _retire(stale)
+        with _job_lock:
+            _require_job(job)
+            if have:
+                return _group_cache[key]
+            stale = _group_cache.pop(key, None)
+            if stale is not None:
+                _retire(stale)
         try:
             created = create()
         except BaseException:
             # A rank can reach creation ALONE - a peer's vote may have failed or answered
             # differently - so a failed creation is possibly asymmetric, and it has consumed a
             # group-creation ordinal the ranks can no longer re-agree on (see _lose_distribution).
-            _lose_distribution()
+            _lose_distribution(job)
             raise
-        _group_cache[key] = created
+        with _job_lock:
+            try:
+                _require_job(job)
+            except _JobChanged:
+                _retire(created)
+                raise
+            _group_cache[key] = created
         return created
 
     def create_local_distribution_group(self) -> Optional[dist.ProcessGroup]:
@@ -1316,9 +1365,9 @@ class _distributedStreamer:
         create = lambda: self._new_distribution_groups(self.groups_by_ranks)
         if self.group_is_cached:
             key = ("local", tuple(tuple(ranks) for ranks in self.groups_by_ranks), self.broadcast_timeout)
-            created_groups = self.cached_or_created(key, create)
+            created_groups = self.cached_or_created(key, create, self.build_job)
         else:
-            created_groups = self._created_uncached(create)
+            created_groups = self._created_uncached(create, self.build_job)
 
         # Each process finds which of the newly created groups it belongs to.
         my_local_group = None
@@ -2330,7 +2379,7 @@ class _GroupBuilder:
         self._streamer = _distributedStreamer(None)
         self._params = params
         self._device = device
-        self.job = _caches_for_this_job()
+        self.job = self._streamer.build_job = _caches_for_this_job()
         self._lock = threading.Lock()
         self._finished = False
         self._abandoned = False
@@ -2350,7 +2399,7 @@ class _GroupBuilder:
                 dist.all_reduce(warm, group=group)
                 warm.item()
         except BaseException as error:
-            _lose_distribution()
+            _lose_distribution(self.job)
             self._error = error
         with self._lock:
             self._finished = True

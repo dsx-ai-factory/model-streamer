@@ -312,7 +312,7 @@ class TestTheGroupBuilder(unittest.TestCase):
             builder = _GroupBuilder(builder_params("nccl"), torch.device("cpu"))
             with self.assertRaisesRegex(RuntimeError, "timed out"):
                 builder.adopt(target)
-        lose.assert_called_once_with()
+        lose.assert_called_once_with("job")
         self.assertRegex(str(builder.failure()), "timed out")
         self.assertIs(target.distribution_group, self.group, "the exit poisons and releases it")
 
@@ -397,6 +397,174 @@ class TestTheGroupBuilder(unittest.TestCase):
         destroy.assert_not_called()
         self.assertIn(self.group, module._group_cache[("retired",)])
         self.assertIsNone(builder._streamer.distribution_group)
+
+
+class TestABuildThatOutlivesItsJob(unittest.TestCase):
+    """The default process group is replaced while a build is blocked in a collective of the old one."""
+
+    KEY = ("local", ((0, 1), (2, 3)), module.DEFAULT_BROADCAST_TIMEOUT)
+
+    # One for each place a build can lose distribution from: the collective that fails, by backend.
+    FAILURES = (("warm-up", "nccl", "all_reduce"), ("uncached creation", "nccl", "new_group"),
+                ("cache vote", "gloo", "all_reduce"), ("cached creation", "gloo", "new_group"))
+
+    def setUp(self):
+        self.old_job, self.new_job = object(), object()
+        self.old_discovery, self.new_discovery = MagicMock(name="old"), MagicMock(name="new")
+        self.blocked, self.resume = threading.Event(), threading.Event()
+        self.addCleanup(self.resume.set)
+
+        for patcher in (patch.object(module, "dist"),
+                        patch.object(module, "_group_cache", {}),
+                        patch.object(module, "_topology_cache", None),
+                        patch.object(module, "_cache_job", None),
+                        patch.object(module, "_abandoned_builds", []),
+                        patch.object(module, "_distribution_lost_for_job", object()),
+                        patch.dict(os.environ, {"RUNAI_STREAMER_DIST_GLOBAL": "0"})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.start_over()
+
+    def start_over(self):
+        """The old job, discovered and healthy, with no build running."""
+        self.blocked.clear()
+        self.resume.clear()
+        self.dist = module.dist = MagicMock(name="dist")
+        self.dist.is_initialized.return_value = True
+        self.dist.get_world_size.return_value = 4
+        self.dist.group.WORLD = module._cache_job = self.old_job
+        self.dist.new_group.side_effect = lambda **kwargs: MagicMock(name="group")
+        module._group_cache.clear()
+        module._group_cache[("discovery",)] = self.old_discovery
+        module._topology_cache = "old topology"
+        module._distribution_lost_for_job = object()
+
+    def block(self, result):
+        """A collective that waits for resume, then raises or returns result."""
+        def collective(*args, **kwargs):
+            self.blocked.set()
+            self.resume.wait(10)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return collective
+
+    def build(self, backend, groups_by_ranks=((0, 1), (2, 3))):
+        params = builder_params(backend)
+        params.groups_by_ranks = [list(ranks) for ranks in groups_by_ranks]
+        builder = _GroupBuilder(params, torch.device("cpu"))
+        self.addCleanup(builder.wait)
+        self.addCleanup(self.resume.set)
+        self.assertTrue(self.blocked.wait(10))
+        return builder
+
+    def change_job(self):
+        self.dist.group.WORLD = self.new_job
+        module._caches_for_this_job()
+        module._group_cache[("discovery",)] = self.new_discovery
+        module._topology_cache = "new topology"
+
+    def finish(self, builder):
+        self.resume.set()
+        builder.wait()
+
+    def test_its_failure_leaves_the_new_job_distributing(self):
+        for name, backend, collective in self.FAILURES:
+            with self.subTest(name):
+                self.start_over()
+                getattr(self.dist, collective).side_effect = self.block(RuntimeError("timed out"))
+                builder = self.build(backend)
+                self.change_job()
+                self.finish(builder)
+
+                self.assertRegex(str(builder.failure()), "timed out")
+                self.assertFalse(module._distribution_is_lost())
+                self.assertIs(module._group_cache[("discovery",)], self.new_discovery)
+                self.assertEqual(module._topology_cache, "new topology")
+
+    def test_a_failure_within_the_job_loses_its_distribution(self):
+        for name, backend, collective in self.FAILURES:
+            with self.subTest(name):
+                self.start_over()
+                getattr(self.dist, collective).side_effect = self.block(RuntimeError("timed out"))
+                builder = self.build(backend)
+                self.finish(builder)
+
+                self.assertRegex(str(builder.failure()), "timed out")
+                self.assertTrue(module._distribution_is_lost())
+                self.assertNotIn(("discovery",), module._group_cache)
+                self.assertIn(self.old_discovery, module._group_cache[("retired",)])
+                self.assertIsNone(module._topology_cache)
+
+    def assert_stopped_and_new_job_untouched(self, builder, retired):
+        self.assertIsInstance(builder.failure(), module._JobChanged)
+        self.assertIsNone(builder._streamer.distribution_group)
+        self.assertIn(retired, module._group_cache[("retired",)])
+        self.assertEqual(set(module._group_cache), {("discovery",), ("retired",)})
+        self.assertIs(module._group_cache[("discovery",)], self.new_discovery)
+        self.assertFalse(module._distribution_is_lost())
+
+    def test_it_creates_no_further_group_and_caches_none(self):
+        for backend in ("nccl", "gloo"):
+            with self.subTest(backend):
+                self.start_over()
+                first = MagicMock(name="first_group")
+                self.dist.new_group.side_effect = self.block(first)
+                builder = self.build(backend)
+                self.change_job()
+                self.finish(builder)
+
+                self.assertEqual(self.dist.new_group.call_count, 1, "the second node's group")
+                self.assert_stopped_and_new_job_untouched(builder, [first])
+
+    def test_the_last_group_is_neither_cached_nor_warmed_up(self):
+        for backend in ("nccl", "gloo"):
+            with self.subTest(backend):
+                self.start_over()
+                only = MagicMock(name="only_group")
+                self.dist.new_group.side_effect = self.block(only)
+                builder = self.build(backend, groups_by_ranks=[(0, 1)])
+                votes = self.dist.all_reduce.call_count
+                self.change_job()
+                self.finish(builder)
+
+                self.assertEqual(self.dist.all_reduce.call_count, votes)
+                self.assert_stopped_and_new_job_untouched(builder, [only])
+
+    def test_a_vote_that_ends_in_the_new_job_neither_takes_nor_retires_its_groups(self):
+        self.dist.all_reduce.side_effect = self.block(None)
+        builder = self.build("gloo")
+        self.change_job()
+        groups = module._group_cache[self.KEY] = [MagicMock(name="new_job_group")]
+        self.finish(builder)
+
+        self.assertIsInstance(builder.failure(), module._JobChanged)
+        self.assertIs(module._group_cache[self.KEY], groups)
+        self.dist.new_group.assert_not_called()
+
+    def test_it_stops_before_any_load_has_seen_the_new_job_and_leaves_the_caches_to_that_load(self):
+        self.dist.new_group.side_effect = self.block(MagicMock(name="first_group"))
+        builder = self.build("nccl")
+        self.dist.group.WORLD = self.new_job
+        self.finish(builder)
+
+        self.assertEqual(self.dist.new_group.call_count, 1)
+        self.assertIs(module._cache_job, self.old_job, "only a caller's thread switches the caches")
+        self.assertFalse(module._distribution_is_lost())
+
+    def test_a_build_that_starts_after_the_job_changed_does_not_switch_the_caches_either(self):
+        for backend in ("nccl", "gloo"):
+            with self.subTest(backend):
+                self.start_over()
+                streamer = _distributedStreamer(None)
+                streamer.build_job = self.old_job
+                params = builder_params(backend)
+                params.groups_by_ranks = [[0, 1]]
+                self.dist.group.WORLD = self.new_job
+                with self.assertRaises(module._JobChanged):
+                    streamer.create_group(params)
+                self.dist.new_group.assert_not_called()
+                self.assertIs(module._cache_job, self.old_job)
 
 
 class TestTheExitTakesTheBuild(unittest.TestCase):
