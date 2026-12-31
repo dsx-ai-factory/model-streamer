@@ -69,14 +69,14 @@ def runai_set_credentials(
     keys_arr, values_arr, num_params = _credentials_param_arrays(s3_credentials)
     error_code = dll.fn_runai_set_credentials(streamer, keys_arr, values_arr, num_params)
     if error_code != SUCCESS_ERROR_CODE:
-        raise RunaiStreamerResponseCodeException("Could not set credentials in libstreamer due to", error_code)
+        raise RunaiStreamerLibraryException("Could not set credentials in libstreamer due to", error_code)
 
 def runai_start() -> t_streamer:
     streamer = t_streamer(0)
     error_code = dll.fn_runai_start(ctypes.byref(streamer))
     if error_code != SUCCESS_ERROR_CODE:
         # Changed from Exception to ValueError
-        raise RunaiStreamerResponseCodeException("Could not open streamer in libstreamer due to", error_code)
+        raise RunaiStreamerLibraryException("Could not open streamer in libstreamer due to", error_code)
     return streamer
 
 
@@ -214,7 +214,7 @@ def runai_request(
         RunaiFileStreamerDevice(device_type, device_id),
     )
     if error_code != SUCCESS_ERROR_CODE:
-        raise RunaiStreamerResponseCodeException("Could not send runai_request to libstreamer due to", error_code)
+        raise RunaiStreamerLibraryException("Could not send runai_request to libstreamer due to", error_code)
     return submission_id.value
 
 
@@ -275,7 +275,7 @@ def runai_failure_reason(response_code: int) -> str:
     return f"{runai_response_str(response_code)} ({NATIVE_LOG_HINT})"
 
 
-class RunaiStreamerResponseCodeException(ValueError):
+class RunaiStreamerLibraryException(ValueError):
     """A call into the native streamer library failed.
 
     response_code is the RunaiFileStreamerResponseCode the library returned
@@ -316,7 +316,7 @@ def runai_fs_readers_per_mount(streamer, paths: List[str]) -> int:
     # condition of the world; here the only codes are a handle or a pointer this binding got wrong,
     # and a malformed setting is already refused where the streamer starts.
     if error_code != 0:
-        raise RunaiStreamerResponseCodeException(
+        raise RunaiStreamerLibraryException(
             "Could not read the readers per mount from libstreamer due to", error_code)
 
     # Success while writing nothing is a broken promise: the library answers at least one on every
@@ -415,4 +415,4 @@ def runai_list_files(
     if callback_error:
         raise callback_error[0]
     if error_code != SUCCESS_ERROR_CODE:
-        raise RunaiStreamerResponseCodeException("runai_list_files failed", error_code)
+        raise RunaiStreamerLibraryException("runai_list_files failed", error_code)
