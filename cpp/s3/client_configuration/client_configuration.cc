@@ -112,6 +112,8 @@ ClientConfiguration::ClientConfiguration(bool write)
     if (max_connections)
     {
         config.maxConnections = max_connections;
+        // S3CrtClient ignores maxConnections; this is the field the CRT applies as its connection cap.
+        config.maxActiveConnectionsOverride = static_cast<uint32_t>(max_connections);
     }
 
     // if the transfer speed is less than the low speed limit for request_timeout_ms milliseconds the transfer is aborted and retried
