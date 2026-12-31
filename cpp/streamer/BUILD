@@ -68,6 +68,7 @@ runai_cc_test(
     deps = [":streamer",
             "//common/exception",
             "//common/response_code",
+            "//common/s3_credentials",
             "//common/s3_wrapper",
             "//utils/fail_allocation",
             "//utils/random",

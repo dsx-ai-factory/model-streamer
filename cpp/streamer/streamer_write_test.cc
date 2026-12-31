@@ -19,6 +19,7 @@
 
 #include "common/exception/exception.h"
 #include "common/response_code/response_code.h"
+#include "common/s3_credentials/s3_credentials.h"
 #include "common/s3_wrapper/s3_wrapper.h"
 #include "common/submission/submission_id.h"
 
@@ -1066,6 +1067,46 @@ TEST_F(StreamerWriteTest, ReadsWorkNextToWrites)
     ASSERT_EQ(close(handle, true, &close_id), Code::Success);
     expect_close(close_id, Code::Success);
     EXPECT_EQ(stored(path), data);
+}
+
+TEST_F(StreamerWriteTest, WriteClientGetsTheCredentialsOfTheStreamer)
+{
+    const common::s3::Credentials known("AKIAEXAMPLE", "secret-123", "token-456", "us-west-2", "https://s3.example.com");
+    std::vector<const char *> keys;
+    std::vector<const char *> values;
+    for (const auto & [key, value] : known.params())
+    {
+        keys.push_back(key.c_str());
+        values.push_back(value.c_str());
+    }
+    ASSERT_EQ(runai_file_streamer_set_credentials(streamer, keys.data(), values.data(), static_cast<unsigned>(keys.size())),
+              static_cast<int>(Code::Success));
+
+    const auto path = new_path();
+    const auto data = utils::random::buffer(1000);
+    const auto handle = open(path, data.size());
+    SubmissionId id = 0;
+    ASSERT_EQ(write(handle, data, {{0, 1000}}, &id), Code::Success);
+    EXPECT_EQ(answers(id, 1).at(0), Code::Success);
+    SubmissionId close_id = 0;
+    ASSERT_EQ(close(handle, true, &close_id), Code::Success);
+    expect_close(close_id, Code::Success);
+    EXPECT_EQ(stored(path), data);
+
+    // the only client that was made is the write client, so the configuration the plugin saw last is its own
+    EXPECT_EQ(mock.dlsym<int(*)()>("runai_mock_s3_clients")(), 1);
+    EXPECT_EQ(mock.dlsym<int(*)()>("runai_mock_s3_write_clients")(), 1);
+
+    const auto last_config = mock.dlsym<const char *(*)(const char *)>("runai_mock_s3_last_client_config_value");
+    const std::map<std::string, std::string> expected = {
+        {"access_key_id", "AKIAEXAMPLE"}, {"secret_access_key", "secret-123"}, {"session_token", "token-456"},
+        {"region", "us-west-2"}, {"endpoint_url", "https://s3.example.com"}};
+    for (const auto & [key, value] : expected)
+    {
+        const char * const got = last_config(key.c_str());
+        ASSERT_NE(got, nullptr) << "the write client was made without " << key;
+        EXPECT_EQ(std::string(got), value) << key;
+    }
 }
 
 } // namespace
