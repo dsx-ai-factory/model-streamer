@@ -37,14 +37,14 @@ tests/gpu/
 | Suite | What it tests | Needs | CI |
 |---|---|---|---|
 | [`streaming`](suites/streaming/README.md) | the streamer loads synthetic models and a small real model to the GPUs, under every filesystem strategy, memory limit and option, and every tensor is compared with its manifest | 2 GPUs (1 runs what needs one) | nightly |
-| [`object_storage`](suites/object_storage/README.md) | features of the streamer on object storage (stream, list, pull, errors) against a SeaweedFS service | the `seaweedfs` service, the S3 plugin of the streamer | manual runs (`suites=object_storage`) |
+| [`object_storage`](suites/object_storage/README.md) | features of the streamer on object storage (stream, list, pull, write, errors) against a SeaweedFS service | the `seaweedfs` service, the S3 plugin of the streamer | nightly, in the newest-torch leg |
 
 ## Where it runs
 
 The `Nightly GPU tests` workflow (`.github/workflows/nightly-gpu.yaml`) runs at 00:17 UTC on every second day of the month
 (1st, 3rd, ... 31st: the 31st is followed by the 1st), whether or not anything changed. With `workflow_dispatch` it can be run on demand:
 `gh workflow run nightly-gpu.yaml --ref <branch> [-f matrix=core] [-f seed=N] [-f rows=PREFIX,...] [-f gpus=1]
-[-f suites=streaming,object_storage]` (`matrix` and `rows` are the streaming suite's; `suites` defaults to `streaming`, and
+[-f suites=streaming,object_storage]` (`matrix` and `rows` are the streaming suite's; `suites` defaults to `streaming,object_storage`, and
 a run that asks for `object_storage` also builds the S3 plugin and starts the SeaweedFS service, in the newest-torch leg).
 A `rows` filter that matches no row of the newest-torch leg fails it, as a typo would;
 the oldest-torch leg has only the core rows and passes, saying that it has nothing to run (`GPU_ALLOW_EMPTY_ROWS`). `gpus=1`

@@ -104,6 +104,7 @@ CUresult stub_event_create(CUevent * event, unsigned int flags)
 CUresult stub_event_query(CUevent) { return Recorded::query_result; }
 CUresult stub_stream_query(CUstream) { return Recorded::query_result; }
 CUresult stub_copy(CUdeviceptr, const void *, size_t, CUstream) { return Recorded::copy_result; }
+CUresult stub_copy_to_host(void *, CUdeviceptr, size_t, CUstream) { return Recorded::copy_result; }
 
 // Every pointer the code under test may reach must be set: a half-filled table would crash rather
 // than fail, and the destructor alone calls cuDevicePrimaryCtxRelease.
@@ -124,6 +125,7 @@ CudaLib stub_lib()
     lib.cuEventCreate = &stub_event_create;
     lib.cuEventQuery = &stub_event_query;
     lib.cuMemcpyHtoDAsync = &stub_copy;
+    lib.cuMemcpyDtoHAsync = &stub_copy_to_host;
     return lib;
 }
 
@@ -258,6 +260,7 @@ TEST_F(CudaDeviceTest, A_Failed_Copy_Is_A_Transfer_Error)
     CudaDevice device(_lib, 0, the_context, PinnedMode::Allocate);
 
     EXPECT_EQ(device.memcpy_h2d_async(nullptr, nullptr, 16, nullptr), common::ResponseCode::DeviceTransferError);
+    EXPECT_EQ(device.memcpy_d2h_async(nullptr, nullptr, 16, nullptr), common::ResponseCode::DeviceTransferError);
 }
 
 TEST_F(CudaDeviceTest, Releases_The_Retained_Context_Once)

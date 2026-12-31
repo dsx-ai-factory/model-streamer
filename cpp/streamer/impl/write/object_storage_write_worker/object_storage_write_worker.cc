@@ -29,12 +29,14 @@ ObjectStorageWriteWorker::ObjectStorageWriteWorker(CredentialsProvider credentia
                                                    BackendProvider backend_provider,
                                                    std::shared_ptr<common::Responder> responder,
                                                    std::shared_ptr<const Config> config,
-                                                   std::shared_ptr<WriteSignal> signal) :
+                                                   std::shared_ptr<WriteSignal> signal,
+                                                   std::shared_ptr<DeviceWriter> device_writer) :
     _credentials_provider(std::move(credentials_provider)),
     _backend_provider(std::move(backend_provider)),
     _responder(std::move(responder)),
     _config(std::move(config)),
-    _signal(std::move(signal))
+    _signal(std::move(signal)),
+    _device_writer(std::move(device_writer))
 {}
 
 ObjectStorageWriteWorker::~ObjectStorageWriteWorker()
@@ -154,6 +156,16 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
             next += task.info.bytesize;
         }
 
+        const DeviceSource * device = nullptr;
+        if (error == common::ResponseCode::Success)
+        {
+            error = device_source(batch.device, device);
+            if (error != common::ResponseCode::Success)
+            {
+                fail(error);
+            }
+        }
+
         if (error == common::ResponseCode::Success)
         {
             start();
@@ -176,7 +188,7 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
                 // A range of no bytes has nothing to copy, and its source may be null.
                 if (task.info.bytesize != 0)
                 {
-                    upload.segments.push_back(Segment{ task.destination(), task.info.bytesize });
+                    upload.segments.push_back(Segment{ task.destination(), task.info.bytesize, device });
                 }
             }
         }
@@ -184,6 +196,92 @@ void ObjectStorageWriteWorker::write(WriteWorkload & workload)
         upload.batches.push_back(std::move(batch));
         ++workload.handled;
     }
+}
+
+common::ResponseCode ObjectStorageWriteWorker::device_source(common::Device device, const DeviceSource * & out)
+{
+    out = nullptr;
+    if (device.is_host())
+    {
+        return common::ResponseCode::Success;
+    }
+
+    const auto found = _device_sources.find(device);
+    if (found != _device_sources.end())
+    {
+        out = &found->second;
+        return common::ResponseCode::Success;
+    }
+
+    if (_device_writer == nullptr)
+    {
+        return common::ResponseCode::UnsupportedDeviceType;
+    }
+
+    DeviceWriter::Channel channel = nullptr;
+    if (const auto ret = _device_writer->open(device, channel); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    DeviceSource source;
+    source.device = _device_writer->device(channel);
+    if (const auto ret = _device_writer->source_stream(channel, source.stream); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+    if (const auto ret = source.device->bind_thread(); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+    device::EventHandle event = nullptr;
+    if (const auto ret = source.device->event_create(event); ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+    source.event = device::OwnedEvent(event, device::EventDeleter{ source.device });
+
+    out = &_device_sources.emplace(device, std::move(source)).first->second;
+    return common::ResponseCode::Success;
+}
+
+common::ResponseCode ObjectStorageWriteWorker::copy(char * dst, const char * src, size_t count, const DeviceSource * device)
+{
+    if (device == nullptr)
+    {
+        std::memcpy(dst, src, count);
+        return common::ResponseCode::Success;
+    }
+
+    // The plugin's thread is not one of ours, so the context is bound on every copy.
+    auto ret = device->device->bind_thread();
+    if (ret == common::ResponseCode::Success)
+    {
+        ret = device->device->memcpy_d2h_async(dst, src, count, device->stream);
+    }
+    if (ret != common::ResponseCode::Success)
+    {
+        return ret;
+    }
+
+    // The driver ends a copy into ordinary memory, which dst is, before the call returns. The waits cover one that does not.
+    ret = device->device->event_record(device->event.get(), device->stream);
+    if (ret != common::ResponseCode::Success)
+    {
+        // The copy is on the stream with no event to mark it, so the whole stream is waited for.
+        if (device->device->stream_synchronize(device->stream) != common::ResponseCode::Success)
+        {
+            return common::ResponseCode::DeviceDriverError;
+        }
+        return ret;
+    }
+
+    // DeviceDriverError tells the caller that its source may still be read, as it does for the destination of a read.
+    if (device->device->event_synchronize(device->event.get()) != common::ResponseCode::Success)
+    {
+        return common::ResponseCode::DeviceDriverError;
+    }
+    return common::ResponseCode::Success;
 }
 
 void ObjectStorageWriteWorker::close(const WriteWorkload & workload)
@@ -337,15 +435,27 @@ size_t ObjectStorageWriteWorker::source(char * destination, size_t length)
             }
 
             const char * const src = segment.src;
+            const DeviceSource * const device = segment.device;
             char * const dst = held ? &upload.tail : destination + produced;
 
             // Not under the lock: the pool's thread must be able to queue ranges during a long copy.
             upload.copying = true;
             guard.unlock();
-            std::memcpy(dst, src, count);
+            const auto copied = copy(dst, src, count, device);
             guard.lock();
             upload.copying = false;
             _changed.notify_all();
+
+            if (copied != common::ResponseCode::Success)
+            {
+                LOG(ERROR) << "Failed to copy a range of " << upload.path << " from its device: " << copied;
+                if (upload.error == common::ResponseCode::Success)
+                {
+                    upload.error = copied;
+                }
+                upload.abort = true;
+                _signal->notify();
+            }
 
             // The ranges were dropped while this thread was copying.
             if (upload.abort)

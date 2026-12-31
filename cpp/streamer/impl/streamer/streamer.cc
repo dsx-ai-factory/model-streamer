@@ -80,13 +80,13 @@ Streamer::Streamer(Config config, Environment environment) :
     // Captures `this` for the responder, which is constructed after the pools: the factory runs only from
     // write_open. A worker keeps its own references, so it does not depend on the streamer afterwards.
     _write_pools(
-        [this, state = _credentials_state, slot = _backend_slot, config = _config](std::shared_ptr<WriteSignal> signal)
+        [this, state = _credentials_state, slot = _backend_slot, config = _config, writer = _device_writer](std::shared_ptr<WriteSignal> signal)
             -> std::unique_ptr<utils::Worker<WriteWorkload>>
         {
             return std::make_unique<ObjectStorageWriteWorker>(
                 [state]() { return state->get(); },
                 [slot](const std::shared_ptr<common::s3::StorageUri> & uri) { return slot->get_or_create(uri); },
-                _responder, config, std::move(signal));
+                _responder, config, std::move(signal), writer);
         }),
     _write_sessions(_config->obj_write_concurrency),
     // One PERSISTENT responder for the streamer's lifetime, shared by all submissions and
@@ -644,12 +644,6 @@ common::ResponseCode Streamer::async_write_request(
     if (!_config->write_enabled)
     {
         return common::ResponseCode::WriteDisabled;
-    }
-
-    if (!device.is_host())
-    {
-        LOG(ERROR) << "Writing from " << device << " is not supported";
-        return common::ResponseCode::UnsupportedDeviceType;
     }
 
     size_t total_ranges = 0;
