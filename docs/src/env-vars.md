@@ -26,6 +26,10 @@ Controls how much object-storage work runs at once.
 Each unit is one client. For S3 a client targets 10 gigabits per second, so a concurrency of 8 targets
 80 across the process.
 
+On S3, `pull_files` also runs up to this many download requests at once, and never fewer than 10.
+Up to 5 `HeadObject` requests from its submission threads can run alongside them. boto3's CRT
+transfer client, when it is in use, ignores this.
+
 When this variable is unset, `RUNAI_STREAMER_CONCURRENCY` supplies the value if it is set.
 
 #### Values accepted
