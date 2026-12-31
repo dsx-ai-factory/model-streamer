@@ -6,6 +6,9 @@ from typing import Any, Optional
 
 import torch
 
+# torch < 2.4 has no torch.OutOfMemoryError, only the torch.cuda name for the same class.
+OUT_OF_MEMORY_ERROR = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
+
 
 def _memory_backend(device: str) -> Optional[Any]:
     """The torch module that can measure this device - torch.cuda for "cuda:0" - or None.

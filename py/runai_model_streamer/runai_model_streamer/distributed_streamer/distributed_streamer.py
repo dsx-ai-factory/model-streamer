@@ -27,6 +27,7 @@ from runai_model_streamer.file_streamer.file_streamer import host_or_device, res
 from runai_model_streamer.file_streamer.device_support import device_support
 
 from runai_model_streamer.torch_device.torch_device import (
+    OUT_OF_MEMORY_ERROR,
     can_measure_device_memory,
     device_free_memory,
 )
@@ -2079,7 +2080,7 @@ class _distributedStreamer:
         size = len(filled.memory)
         try:
             copied = aligned_device_buffer(size, self.device)[:size]
-        except torch.OutOfMemoryError:
+        except OUT_OF_MEMORY_ERROR:
             logger.warning(
                 f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: not enough device "
                 f"memory to copy a slot out of the ring before the group - keeping it in the ring"
@@ -2121,7 +2122,7 @@ class _distributedStreamer:
         if turns and self.receive_buffers > 1:
             try:
                 receiving.append(aligned_device_buffer(received_buffer.numel(), self.device))
-            except torch.OutOfMemoryError:
+            except OUT_OF_MEMORY_ERROR:
                 # THIS RANK ALONE, and nothing has to agree. The count changes no collective - every
                 # rank still posts the same transfers in the same order - so a rank short of memory
                 # gives up the overlap and keeps loading instead of failing the whole group.
