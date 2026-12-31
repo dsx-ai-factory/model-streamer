@@ -1293,6 +1293,57 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
             self.assertFalse(streamer.is_error)
 
 
+class TestACaughtReadFailureLeavesTheBuildBehind(unittest.TestCase):
+    """The caller catches the error inside the with block, so the exit sees no exception."""
+
+    patched = TestTheFirstSlotIsHandedOverBeforeTheGroup.patched
+
+    def setUp(self):
+        self.hold = threading.Event()
+
+        def create_group(streamer, params):
+            self.hold.wait(10)
+            streamer.distribution_group = "built"
+            return streamer.distribution_group
+
+        for target, name, value in ((module, "_group_cache", {}), (module, "_abandoned_builds", []),
+                                    (_distributedStreamer, "create_group", create_group),
+                                    (_distributedStreamer, "release_group", MagicMock())):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.streamer = TestTheFirstSlotIsHandedOverBeforeTheGroup.streamer(self, sends_directly=True)
+        self.source.next_slot = MagicMock(side_effect=ValueError("the read failed"))
+        self.build = self.streamer.builder = _GroupBuilder(builder_params("gloo"), torch.device("cpu"))
+        # Cleanups run last first: the hold is let go before the build is waited for.
+        self.addCleanup(self.build.wait)
+        self.addCleanup(self.hold.set)
+
+    def fail_the_read(self):
+        with self.patched(), self.assertRaisesRegex(ValueError, "the read failed"):
+            list(self.streamer.get_chunks())
+        self.assertIs(self.streamer.builder, self.build)
+
+    def test_the_exit_abandons_an_unfinished_build_without_waiting(self):
+        with self.streamer:
+            self.fail_the_read()
+        self.assertFalse(self.build.done(), "the exit waited for the build")
+        self.assertEqual(module._abandoned_builds, [self.build])
+        self.assertIsNone(self.streamer.distribution_group)
+
+    def test_the_exit_still_takes_a_finished_build(self):
+        with patch("torch.distributed.barrier") as barrier:
+            with self.streamer:
+                self.fail_the_read()
+                self.hold.set()
+                self.build.wait()
+        self.assertEqual(self.streamer.distribution_group, "built")
+        self.assertEqual(module._abandoned_builds, [])
+        barrier.assert_not_called()
+        self.streamer.release_group.assert_called_once_with(poisoned=True)
+
+
 class TestHowManySlotsAreCopied(unittest.TestCase):
     """DEFAULT_OVERLAP_HOLD minus the ring slot, capped by device_ring_budget."""
 

@@ -1186,7 +1186,7 @@ class _distributedStreamer:
         builder, self.builder = self.builder, None
         if builder is not None:
             # Adopt on clean exit or finished build so exit barrier meets peers; unfinished failed builds are abandoned for caller-thread release.
-            if exc_type is None or builder.done():
+            if (exc_type is None and not self.is_error) or builder.done():
                 try:
                     builder.adopt(self)
                 except Exception:
