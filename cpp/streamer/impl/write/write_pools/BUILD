@@ -19,5 +19,6 @@ runai_cc_test(
     srcs = ["write_backend_pools_test.cc"],
     deps = [
         ":write_backend_pools",
+        "//utils/fail_allocation",
     ],
 )

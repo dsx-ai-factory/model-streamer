@@ -11,10 +11,13 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "utils/fail_allocation/fail_allocation.h"
 
 namespace runai::llm::streamer::impl
 {
@@ -176,6 +179,36 @@ TEST(WriteBackendPools, ReleasedPoolServesTheNextHandle)
     // releasing a handle that has no pool does nothing
     pools.release(99);
     EXPECT_EQ(pools.pools_assigned(), 3u);
+}
+
+TEST(WriteBackendPools, ReturningAPoolNeedsNoMemory)
+{
+    auto seen = std::make_shared<Seen>();
+    WriteBackendPools pools(factory(seen));
+
+    pools.assign(1);
+    pools.assign(2);
+    pools.assign(3);
+
+    bool failed = false;
+    utils::fail_allocation(1);
+    try
+    {
+        pools.release(1);
+        pools.release(2);
+        pools.release(3);
+    }
+    catch (const std::bad_alloc &)
+    {
+        failed = true;
+    }
+    utils::fail_allocation(0);
+
+    EXPECT_FALSE(failed);
+    EXPECT_EQ(pools.pools_assigned(), 0u);
+
+    pools.assign(4);
+    EXPECT_EQ(pools.pools_created(), 3u);
 }
 
 TEST(WriteBackendPools, FailedAssignLeavesNoPool)
