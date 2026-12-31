@@ -646,17 +646,6 @@ common::ResponseCode Streamer::async_write_request(
         return common::ResponseCode::WriteDisabled;
     }
 
-    // Opened here, so that a device that cannot be used refuses the call and owes no response.
-    if (!device.is_host())
-    {
-        DeviceWriter::Channel channel = nullptr;
-        if (const auto ret = _device_writer->open(device, channel); ret != common::ResponseCode::Success)
-        {
-            LOG(ERROR) << "Cannot write from " << device << ": " << ret;
-            return ret;
-        }
-    }
-
     size_t total_ranges = 0;
     size_t total_bytes = 0;
     for (const auto & file : request)

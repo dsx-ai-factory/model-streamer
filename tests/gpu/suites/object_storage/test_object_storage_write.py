@@ -153,6 +153,27 @@ class ObjectStorageWrite(unittest.TestCase):
         self.wait(self.close(handle, commit=False))
         self.assertEqual(self.store.keys(self.prefix), [])
 
+    def test_a_write_leaves_the_current_device_of_its_caller_as_it_was(self):
+        # A change shows only when the caller's current device is not the source: that takes a second GPU.
+        current = None
+        if self.device.type == "cuda":
+            current = ((self.device.index or 0) + 1) % torch.cuda.device_count()
+            self.addCleanup(torch.cuda.set_device, torch.cuda.current_device())
+            torch.cuda.set_device(current)
+
+        tensor, data = self.source(8 * MIB + 5)
+        handle = self.open(self.key, len(data))
+        owed = self.write(handle, tensor, chunks(len(data), 3 * MIB))
+        if current is not None:
+            self.assertEqual(torch.cuda.current_device(), current, "the call changed the current device of its caller")
+        owed.update(self.close(handle, commit=True))
+        self.wait(owed)
+
+        if current is not None:
+            self.assertEqual(torch.cuda.current_device(), current)
+            self.assertEqual(torch.zeros(1, device="cuda").device.index, current)
+        self.assertEqual(self.store.get_bytes(self.key), data)
+
     def test_a_safetensors_file_written_from_gpu_memory_streams_back_to_the_gpu(self):
         with tempfile.TemporaryDirectory(prefix="object-storage-write-") as directory:
             path, described = small_model(directory, "model.safetensors")
