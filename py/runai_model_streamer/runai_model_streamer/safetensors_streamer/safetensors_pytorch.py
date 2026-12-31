@@ -302,6 +302,7 @@ class SafetensorsMetadata:
         # The C++ layer reads RUNAI_STREAMER_PROCESS_GROUP_SIZE on the first submission.
         try:
             params.broadcast_timeout = params.get_broadcast_timeout()
+            _dist_mod._wait_for_abandoned_builds()
             params.discover_local_ranks()
         except Exception:
             if not _dist_mod._distribution_is_lost():
@@ -336,6 +337,10 @@ class SafetensorsMetadata:
             payload = {"__error__": str(error)}
 
         worker = fs.distributed_streamer
+        builder = getattr(worker, "builder", None)
+        # A gloo build votes on this same discovery group, and two threads would interleave their collectives.
+        if builder is not None and builder.backend == "gloo":
+            builder.wait()
         reusing_group = worker.distribution_group is not None and worker.group_job is dist.group.WORLD
         gathered: List[Any] = [None] * world_size
         try:
@@ -344,6 +349,9 @@ class SafetensorsMetadata:
             dist.barrier(group=group)
         except Exception:
             _dist_mod._lose_distribution()
+            abandon_builder = getattr(worker, "abandon_builder", None)
+            if abandon_builder is not None:
+                abandon_builder()
             if reusing_group:
                 worker.release_group(poisoned=True)
             logger.warning(
@@ -389,6 +397,11 @@ class SafetensorsMetadata:
             )
             if discover_ranks else None
         )
+        if discover_ranks:
+            # Start after sharded header exchange so background group votes cannot collide on the discovery group.
+            start_group = getattr(fs, "start_group", None)
+            if start_group is not None:
+                start_group(device)
         if raw_headers is None:
             # a distributed load discovers in its first read, because that read fixes the queue depth of the CPP layer
             raw_headers = SafetensorsMetadata._read_raw_headers(

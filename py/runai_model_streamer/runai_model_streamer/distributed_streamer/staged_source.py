@@ -111,3 +111,12 @@ class StagedDistributionSource:
         anything the caller enqueued against the slot, so the next fill is already ordered after it.
         """
         self._out = False
+
+    def close(self) -> None:
+        """End the stream; closing the ranges' generator drains the reads in flight."""
+        self._out = False
+        self._leftover = None
+        self._exhausted = True
+        close = getattr(self._ranges, "close", None)
+        if close is not None:
+            close()

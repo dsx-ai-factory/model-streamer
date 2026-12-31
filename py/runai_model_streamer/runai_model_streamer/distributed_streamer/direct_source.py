@@ -11,6 +11,7 @@ describe them: the offsets come from the ring, and the ids are converted to the 
 """
 
 from __future__ import annotations
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from runai_model_streamer.distributed_streamer.distribution_source import (
@@ -33,6 +34,10 @@ class DirectDistributionSource:
     never calls next_slot() again, the streamer never learns the event, and its teardown falls back
     to waiting on a stream the collective was not recorded on - freeing the ring while a broadcast
     is still enqueued against it.
+
+    release_ahead() is release() with that resume on a thread of its own, so the caller can watch
+    for something else while the next slot is read. Every other call joins it first: the generator
+    and the streamer behind it are only ever driven by one thread at a time.
     """
 
     DEPTH = 1
@@ -64,8 +69,11 @@ class DirectDistributionSource:
         self._ready: Optional[Filled] = None
         self._out: Optional[Filled] = None
         self._ended = False
+        self._fetch: Optional[threading.Thread] = None
+        self._fetch_error: Optional[BaseException] = None
 
     def next_slot(self) -> Optional[Filled]:
+        self.settle()
         if self._out is not None:
             raise RuntimeError(
                 "next_slot() while a slot is out; this source holds one slot, so it must be "
@@ -85,15 +93,60 @@ class DirectDistributionSource:
         return filled
 
     def release(self, filled: Filled, done: Any = None) -> None:
+        self.settle()
+        self._take_back(filled)
+        self._ready = self._resume(done)
+
+    def release_ahead(self, filled: Filled, done: Any = None) -> None:
+        """release(), returning at once. wait_ahead() says when the next slot is in hand."""
+        self.settle()
+        self._take_back(filled)
+
+        def fetch() -> None:
+            try:
+                self._ready = self._resume(done)
+            except BaseException as error:
+                self._fetch_error = error
+
+        self._fetch = threading.Thread(target=fetch, name="runai-streamer-next-slot", daemon=True)
+        self._fetch.start()
+
+    def wait_ahead(self, timeout: Optional[float] = None) -> bool:
+        """Wait up to timeout for the read started by release_ahead(); re-raises its error."""
+        if self._fetch is None:
+            return True
+        self._fetch.join(timeout)
+        if self._fetch.is_alive():
+            return False
+        self._fetch = None
+        error, self._fetch_error = self._fetch_error, None
+        if error is not None:
+            raise error
+        return True
+
+    def settle(self) -> None:
+        self.wait_ahead()
+
+    def close(self) -> None:
+        """End the stream without resuming the ring: the generator's own cleanup drains it."""
+        try:
+            self.settle()
+        except Exception:
+            # The stream is being abandoned, and the read that failed has nothing left to fail.
+            pass
+        self._out = None
+        self._ready = None
+        self._ended = True
+        self._slots.close()
+
+    def _take_back(self, filled: Filled) -> None:
         if self._out is None:
             raise RuntimeError("release() with no slot out; a slot is released once")
         if filled is not self._out:
             # Letting it through would resume the ring for a slot the caller is not finished with,
             # and hand the event meant for an older slot to the one being refilled.
             raise RuntimeError("release() of a slot this source did not just hand out")
-
         self._out = None
-        self._ready = self._resume(done)
 
     def _resume(self, event: Any) -> Optional[Filled]:
         """Give the generator the event and take whatever it offers next."""

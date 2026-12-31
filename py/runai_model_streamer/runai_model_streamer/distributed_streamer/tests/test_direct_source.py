@@ -4,6 +4,7 @@
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -341,6 +342,56 @@ class TestDirectSource(DirectSourceFixture, unittest.TestCase):
             source.release(filled, FakeEvent())
 
         self.assertEqual(seen, 5)
+
+    def test_a_release_ahead_reads_the_same_slots_in_the_same_order(self):
+        source = DirectDistributionSource(self.streamer(), ORIGINALS)
+        slots = []
+        while True:
+            filled = source.next_slot()
+            if filled is None:
+                break
+            slots.append((list(filled.ranges), bytes(memoryview(filled.memory))))
+            source.release_ahead(filled, FakeEvent())
+            while not source.wait_ahead(0.01):
+                pass
+
+        self.assertEqual(slots, self.drain(DirectDistributionSource(self.streamer(), ORIGINALS)))
+
+    def test_the_next_slot_joins_a_read_still_running(self):
+        """The generator is driven by one thread at a time, so next_slot() waits for the read."""
+        streamer = self.streamer()
+        source = DirectDistributionSource(streamer, ORIGINALS)
+        filled = source.next_slot()
+
+        reading = threading.Event()
+        let_go = threading.Event()
+        real_resume = source._resume
+
+        def slow_resume(event):
+            reading.set()
+            let_go.wait(10)
+            return real_resume(event)
+
+        with patch.object(source, "_resume", side_effect=slow_resume):
+            source.release_ahead(filled, FakeEvent())
+            self.assertTrue(reading.wait(10))
+            self.assertFalse(source.wait_ahead(0.01), "the read is still running")
+            threading.Timer(0.05, let_go.set).start()
+            second = source.next_slot()
+
+        self.assertIsNotNone(second)
+        self.assertNotEqual(second.ranges, filled.ranges)
+        self.assertTrue(source.wait_ahead(0))
+
+    def test_a_failed_read_ahead_raises_where_it_is_joined(self):
+        source = DirectDistributionSource(self.streamer(), ORIGINALS)
+        filled = source.next_slot()
+
+        source.release_ahead(filled)        # no event: the ring refuses it, on the read's thread
+        with self.assertRaisesRegex(ValueError, "needs an event"):
+            while not source.wait_ahead(0.01):
+                pass
+        self.assertIsNone(source.next_slot(), "the stream is over, not merely interrupted")
 
     def test_a_zero_sized_range_is_described_where_the_ring_put_it(self):
         """An empty tensor in a shard. It takes no room, so the range after it starts where it
