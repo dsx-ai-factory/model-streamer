@@ -131,10 +131,11 @@ TEST_F(AssignerTest, No_Async_Files_Divides_As_Before)
     }
 }
 
-// The async pool has one worker, so its files need exactly one workload however many bytes they hold.
-TEST_F(AssignerTest, Async_Files_Get_One_Workload)
+// By default an async mount has two readers per process, so its files need two workloads.
+TEST_F(AssignerTest, Async_Files_Get_The_Default_Readers_Workloads)
 {
     config->concurrency = 16;
+    utils::temp::UnsetEnv readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"));
 
     char * const base = fake_base();
     std::vector<FileRanges> request;
@@ -142,7 +143,8 @@ TEST_F(AssignerTest, Async_Files_Get_One_Workload)
 
     const Assigner assigner(request, config, { 0 });
 
-    EXPECT_EQ(assigner.num_workloads(), 1u) << "one worker cannot use more than one workload";
+    EXPECT_EQ(assigner.num_workloads(), Config::default_fs_workers_per_process)
+        << "one workload per default reader";
     EXPECT_EQ(assigner.group_of_workload(0), 0);
 }
 
@@ -273,6 +275,7 @@ TEST_F(AssignerTest, The_Ceiling_Counts_Every_Mounts_Readers)
 TEST_F(AssignerTest, Mixed_Submission_Splits_Into_Two_Groups)
 {
     config->concurrency = 4;
+    utils::temp::Env readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
 
     char * const base = fake_base();
     std::vector<FileRanges> request;
@@ -318,6 +321,7 @@ TEST_F(AssignerTest, Mixed_Submission_Splits_Into_Two_Groups)
 TEST_F(AssignerTest, Each_Mount_Gets_Its_Own_Workload)
 {
     config->concurrency = 8;
+    utils::temp::Env readers(std::string("RUNAI_STREAMER_FS_WORKERS_PER_MOUNT"), 1UL);
 
     char * const base = fake_base();
     std::vector<FileRanges> request;
