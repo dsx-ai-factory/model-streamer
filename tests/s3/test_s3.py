@@ -453,3 +453,62 @@ class TestS3ZeroCopy(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestS3ProcessExit(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = SeaweedFSServer()
+        cls.server.wait_for_startup()
+        cls.temp_dir = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.temp_dir, ignore_errors=True)
+        cls.file_path = os.path.join(cls.temp_dir, "exit.bin")
+        with open(cls.file_path, "wb") as source:
+            source.write(b"x" * (8 * 1024 * 1024))
+        cls.server.upload_file(os.getenv("AWS_BUCKET"), "process-exit", cls.file_path)
+        cls.url = f"s3://{os.getenv('AWS_BUCKET')}/process-exit/exit.bin"
+
+    def _exit_without_ending_streamers(self, mode):
+        script = """
+import ctypes
+import sys
+from runai_model_streamer.libstreamer.libstreamer import runai_start, runai_end, runai_request, runai_response
+
+url, mode = sys.argv[1:]
+libc = ctypes.CDLL(None)
+libc.malloc.argtypes = [ctypes.c_size_t]
+libc.malloc.restype = ctypes.c_void_p
+size = 8 * 1024 * 1024
+handles = [runai_start() for _ in range(2 if mode == "mixed" else 1)]
+for handle in handles:
+    # Native allocations stay valid through interpreter finalization and native exit cleanup.
+    destination = libc.malloc(size)
+    assert destination
+    runai_request(handle, [url], [1], [0], [size], [destination])
+    response = runai_response(handle, timeout_ms=10000)
+    assert response is not None and response[0] == 0, response
+    assert ctypes.string_at(destination, size) == b"x" * size
+    if mode == "pending":
+        for _ in range(8):
+            destination = libc.malloc(size)
+            assert destination
+            runai_request(handle, [url], [1], [0], [size], [destination])
+if mode == "mixed":
+    runai_end(handles[0])
+"""
+        environment = dict(os.environ,
+                           AWS_EC2_METADATA_DISABLED="true",
+                           PYTHONPATH=os.pathsep.join(path for path in sys.path if path))
+        result = subprocess.run([sys.executable, "-c", script, self.url, mode],
+                                cwd=self.temp_dir, env=environment,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_exit_after_completed_read(self):
+        self._exit_without_ending_streamers("complete")
+
+    def test_exit_with_unconsumed_reads(self):
+        self._exit_without_ending_streamers("pending")
+
+    def test_exit_with_one_streamer_ended(self):
+        self._exit_without_ending_streamers("mixed")

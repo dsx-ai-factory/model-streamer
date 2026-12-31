@@ -72,16 +72,23 @@ struct PluginApi
 {
    common::ResponseCode (*open_backend)(common::backend_api::ObjectBackendHandle_t*) = nullptr;
    common::ResponseCode (*close_backend)(common::backend_api::ObjectBackendHandle_t) = nullptr;
-   common::ResponseCode (*create_client)(common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
-   common::backend_api::ResponseCode_t (*remove_client)(common::backend_api::ObjectClientHandle_t) = nullptr;
-   common::backend_api::ResponseCode_t (*remove_all_clients)() = nullptr;
-   common::backend_api::ResponseCode_t (*cancel_all_reads)() = nullptr;
+   common::ResponseCode (*create_manager)(common::backend_api::ObjectManagerHandle_t*) = nullptr;
+   common::ResponseCode (*manager_get_client)(common::backend_api::ObjectManagerHandle_t, common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
+   common::ResponseCode (*release_client)(common::backend_api::ObjectClientHandle_t) = nullptr;
+   common::ResponseCode (*destroy_manager)(common::backend_api::ObjectManagerHandle_t) = nullptr;
+   common::ResponseCode (*manager_stop)(common::backend_api::ObjectManagerHandle_t) = nullptr;
    common::ResponseCode (*request_read)(common::backend_api::ObjectClientHandle_t, const char*, common::backend_api::ObjectRange_t, char*, common::backend_api::ObjectRequestId_t) = nullptr;
    common::ResponseCode (*wait_for_completions)(common::backend_api::ObjectClientHandle_t, common::backend_api::ObjectCompletionEvent_t*, unsigned int, unsigned int*, common::backend_api::ObjectWaitMode_t) = nullptr;
    common::backend_api::ResponseCode_t (*list_files)(common::backend_api::ObjectClientHandle_t, const char*, int, common::backend_api::ObjectFileEntry_t**, unsigned*) = nullptr;
    void (*free_file_list)(common::backend_api::ObjectFileEntry_t*, unsigned) = nullptr;
    common::backend_api::ObjectShutdownPolicy_t (*get_backend_shutdown_policy)() = nullptr;
    common::backend_api::ResponseCode_t (*get_backend_config)(common::backend_api::ObjectBackendHandle_t, const char*, char*, unsigned int*) = nullptr;
+
+   // The write feature. A pointer is null when the plugin lacks the entry point.
+   common::ResponseCode (*manager_get_write_client)(common::backend_api::ObjectManagerHandle_t, common::backend_api::ObjectBackendHandle_t, const common::backend_api::ObjectClientConfig_t*, common::backend_api::ObjectClientHandle_t*) = nullptr;
+   common::ResponseCode (*upload_start)(common::backend_api::ObjectClientHandle_t, const char*, size_t, common::backend_api::ObjectWriteSource_t, void*, common::backend_api::ObjectWriteDone_t, void*) = nullptr;
+
+   bool supports_write() const { return manager_get_write_client != nullptr && upload_start != nullptr; }
 };
 
 // One loaded object storage plugin library and its resolved entry points. Immutable after construction.
@@ -96,8 +103,11 @@ struct PluginLibrary
    PluginApi api;
 
  private:
-   // Every entry point is required: a missing one fails the load, before any client is created or any read
-   // is submitted (a full-API conformance check on the plugin).
+   friend struct PluginRegistry;
+   bool _exit_cleanup_registered = false;
+
+   // Every entry point outside a feature is required: a missing one fails the load, before any client is
+   // created or any read is submitted (a conformance check on the plugin).
    void resolve_api();
 };
 
@@ -108,6 +118,9 @@ struct PluginRegistry
    using Loader = std::function<std::shared_ptr<PluginLibrary>(const ObjectPluginType &)>;
 
    static PluginRegistry & instance();
+
+   void set_process_exit_cleanup(void (*cleanup)());
+   common::ResponseCode register_process_exit_cleanup(const std::shared_ptr<PluginLibrary> & library);
 
    // Returns the loaded library of this type, loading it on first call. Concurrent callers of one type load
    // it once; callers of other types do not wait. A load that throws is not recorded: the next caller retries.
@@ -140,10 +153,10 @@ struct PluginRegistry
    std::mutex _mutex;
    std::map<PluginID, std::shared_ptr<Entry>> _entries;
    Loader _loader;
+   void (*_exit_cleanup)() = nullptr;
 };
 
-// One streamer's use of one plugin: a reference to the loaded library and the value that the plugin's
-// obj_open_backend returned. Created once per streamer and shared with every client wrapper the streamer builds.
+// Owns one streamer's backend and manager; client wrappers share the context.
 struct BackendContext
 {
    // Acquires the library from the registry and opens the backend. Throws Exception.
@@ -151,8 +164,7 @@ struct BackendContext
 
    static const ObjectPluginType get_libstreamers_plugin_type(const std::shared_ptr<common::s3::StorageUri> & uri);
 
-   // Closes the backend, unless the plugin's policy is to keep it open until process exit, then lets the
-   // registry apply the same policy to the library.
+   // Destroys the manager and closes the backend; the shutdown policy governs the library lifetime.
    ~BackendContext();
 
    BackendContext(const BackendContext &) = delete;
@@ -162,12 +174,13 @@ struct BackendContext
    const PluginApi & api() const { return _library->api; }
    common::backend_api::ObjectBackendHandle_t backend_handle() const { return _backend_handle; }
 
-   // Stops the reads of the plugin's clients, to wake callers that wait for a response. Acts on every client
-   // of the plugin: the plugin API has no narrower scope.
+   // Stops this streamer's clients and wakes callers waiting for completions.
    void stop();
 
-   // Removes the plugin's idle clients.
+   // Destroys this manager after the workers have returned their clients.
    void cleanup();
+
+   common::backend_api::ObjectManagerHandle_t manager_handle() const { return _manager_handle; }
 
    // Use make().
    explicit BackendContext(std::shared_ptr<PluginLibrary> library);
@@ -175,6 +188,8 @@ struct BackendContext
  private:
    std::shared_ptr<PluginLibrary> _library;
    common::backend_api::ObjectBackendHandle_t _backend_handle = nullptr;
+   common::backend_api::ObjectManagerHandle_t _manager_handle = nullptr;
+   std::mutex _manager_mutex;
 };
 
 struct S3ClientWrapper
@@ -208,7 +223,8 @@ struct S3ClientWrapper
       };
 
       // Builds a client from the streamer's backend context.
-      S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params);
+      // write: a client that uploads; throws InvalidParameterError when the plugin does not support writing.
+      S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params, bool write = false);
 
       // Builds a client from a context of its own, made for the plugin that params.uri selects.
       S3ClientWrapper(const Params & params);
@@ -222,9 +238,12 @@ struct S3ClientWrapper
       common::ResponseCode async_read(const Params & params, backend_api::ObjectRequestId_t request_id, const Range & ranges, char * buffer);
       common::ResponseCode async_read_response(std::vector<backend_api::ObjectCompletionEvent_t> & event_buffer, unsigned max_events_to_retrieve);
 
-      // In-flight window (bytes) the backend advertises for submission throttling, via
-      // obj_get_backend_config("max_inflight_bytes"). Returns SIZE_MAX (unbounded) when
-      // the plugin does not provide the key (e.g. gcs/azure).
+      // Starts the upload of the object at path, see obj_upload_start. Only on a client built for writing.
+      common::ResponseCode upload_start(const char * path, size_t total_size,
+                                        backend_api::ObjectWriteSource_t source_callback, void * source_context,
+                                        backend_api::ObjectWriteDone_t done_callback, void * done_context);
+
+      // This streamer's advertised in-flight window, or SIZE_MAX when the key is unavailable.
       size_t max_inflight_bytes();
 
       common::ResponseCode list_files(const char* prefix, int is_recursive,
@@ -236,14 +255,14 @@ struct S3ClientWrapper
       //        required for stopping the threadpool workers, which are bloking on the client responder
       static void stop();
 
-      // destroy all clients of every loaded plugin
+      // Release loaded plugins with no live contexts
       static void shutdown();
 
       static constexpr size_t min_chunk_bytesize = 5 * 1024 * 1024;
       static constexpr size_t default_chunk_bytesize = 8 * 1024 * 1024;
 
  private:
-      void * create_client(const Params & params);
+      void * create_client(const Params & params, bool write);
 
  private:
       std::shared_ptr<BackendContext> _context;

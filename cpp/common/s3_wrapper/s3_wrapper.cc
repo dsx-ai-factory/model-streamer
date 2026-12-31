@@ -6,11 +6,13 @@
  */
 
 #include <regex>
+#include <algorithm>
 #include <vector>
 #include <chrono>
 #include <cstdlib>
 #include <type_traits>
 
+#include "common/backend_api/object_storage/utils.h"
 #include "common/s3_wrapper/s3_wrapper.h"
 #include "common/s3_credentials/s3_credentials.h"
 #include "common/exception/exception.h"
@@ -20,6 +22,9 @@
 
 namespace runai::llm::streamer::common::s3
 {
+
+static std::mutex contexts_mutex;
+static std::vector<std::weak_ptr<BackendContext>> contexts;
 
 S3ClientWrapper::Params::Params(std::shared_ptr<StorageUri> uri, const Credentials & credentials, size_t chunk_bytesize,
                                 unsigned concurrent_readers) :
@@ -72,10 +77,6 @@ size_t S3ClientWrapper::max_inflight_bytes()
 {
     constexpr size_t unbounded = static_cast<size_t>(-1);
 
-    // _context is a live-wrapper invariant (set during construction), so it is non-null here. obj_get_backend_config
-    // is a required entry point (resolved strictly in resolve_api), so it is present too. A plugin with no
-    // bounded in-flight window (gcs / azure) returns a non-Success code for the key, which we map to unbounded
-    // - that is the backend advertising "no limit", not a missing-symbol fallback.
     char buf[32] = {0};
     unsigned int len = sizeof(buf);
     auto ret = _context->api().get_backend_config(_context->backend_handle(), "max_inflight_bytes", buf, &len);
@@ -129,8 +130,9 @@ void PluginLibrary::resolve_api()
     // Resolve every plugin entry point once, here, instead of per call. dlsym takes the process-wide
     // dynamic-linker lock, so resolving on the hot read/response path would serialize all workers on it.
     //
-    // Every entry point is required, so a missing one fails the load - fail fast, before any client is
-    // created or any read is submitted (this makes resolve_api a full-API conformance check on the plugin).
+    // Every entry point outside a feature is required, so a missing one fails the load - fail fast, before
+    // any client is created or any read is submitted (this makes resolve_api a conformance check on the
+    // plugin).
     // dlsym throws a bare std::exception for a missing symbol, which the client-build catch (in
     // ObjectStorageWorker) would only see as a generic UnknownError; wrap it as a typed ObjPluginLoadError so
     // the failure is attributed to the plugin (an incomplete / ABI-mismatched library).
@@ -150,16 +152,34 @@ void PluginLibrary::resolve_api()
 
     require(api.open_backend,                "obj_open_backend");
     require(api.close_backend,               "obj_close_backend");
-    require(api.create_client,               "obj_create_client");
-    require(api.remove_client,               "obj_remove_client");
-    require(api.remove_all_clients,          "obj_remove_all_clients");
-    require(api.cancel_all_reads,            "obj_cancel_all_reads");
+    require(api.create_manager,              "obj_create_manager");
+    require(api.manager_get_client,          "obj_manager_get_client");
+    require(api.release_client,              "obj_release_client");
+    require(api.destroy_manager,             "obj_destroy_manager");
+    require(api.manager_stop,                "obj_manager_stop");
     require(api.request_read,                "obj_request_read");
     require(api.wait_for_completions,        "obj_wait_for_completions");
     require(api.list_files,                  "obj_list_files");
     require(api.free_file_list,              "obj_free_file_list");
     require(api.get_backend_shutdown_policy, "obj_get_backend_shutdown_policy");
     require(api.get_backend_config,          "obj_get_backend_config");
+
+    // An entry point of a feature: a plugin that lacks it loads without the feature, see PluginApi.
+    auto optional = [this](auto & fn, const char * name)
+    {
+        using Fn = typename std::remove_reference<decltype(fn)>::type;
+        try
+        {
+            fn = dylib_ptr->dlsym<Fn>(name);
+        }
+        catch (...)
+        {
+            fn = nullptr;
+        }
+    };
+
+    optional(api.manager_get_write_client, "obj_manager_get_write_client");
+    optional(api.upload_start,             "obj_upload_start");
 }
 
 PluginRegistry::PluginRegistry() :
@@ -170,6 +190,27 @@ PluginRegistry & PluginRegistry::instance()
 {
     static PluginRegistry registry;
     return registry;
+}
+
+void PluginRegistry::set_process_exit_cleanup(void (*cleanup)())
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    _exit_cleanup = cleanup;
+}
+
+common::ResponseCode PluginRegistry::register_process_exit_cleanup(const std::shared_ptr<PluginLibrary> & library)
+{
+    const auto guard = std::unique_lock<std::mutex>(_mutex);
+    if (_exit_cleanup != nullptr && !library->_exit_cleanup_registered)
+    {
+        // Register after backend initialization so streamers close before the SDK shuts down.
+        if (std::atexit(_exit_cleanup) != 0)
+        {
+            return common::ResponseCode::UnknownError;
+        }
+        library->_exit_cleanup_registered = true;
+    }
+    return common::ResponseCode::Success;
 }
 
 void PluginRegistry::set_loader(Loader loader)
@@ -287,7 +328,12 @@ const ObjectPluginType BackendContext::get_libstreamers_plugin_type(const std::s
 
 std::shared_ptr<BackendContext> BackendContext::make(const ObjectPluginType & type)
 {
-    return std::make_shared<BackendContext>(PluginRegistry::instance().acquire(type));
+    auto context = std::make_shared<BackendContext>(PluginRegistry::instance().acquire(type));
+    const auto guard = std::unique_lock<std::mutex>(contexts_mutex);
+    contexts.erase(std::remove_if(contexts.begin(), contexts.end(),
+        [](const auto & entry) { return entry.expired(); }), contexts.end());
+    contexts.push_back(context);
+    return context;
 }
 
 BackendContext::BackendContext(std::shared_ptr<PluginLibrary> library) :
@@ -304,6 +350,19 @@ BackendContext::BackendContext(std::shared_ptr<PluginLibrary> library) :
         PluginRegistry::instance().release_if_unused(type);
         throw Exception(ret);
     }
+    ret = PluginRegistry::instance().register_process_exit_cleanup(_library);
+    if (ret == ResponseCode::Success)
+    {
+        ret = _library->api.create_manager(&_manager_handle);
+    }
+    if (ret != ResponseCode::Success)
+    {
+        _library->api.close_backend(_backend_handle);
+        const auto type = _library->type;
+        _library.reset();
+        PluginRegistry::instance().release_if_unused(type);
+        throw Exception(ret);
+    }
     LOG(DEBUG) << "Opened object storage";
 }
 
@@ -312,18 +371,13 @@ BackendContext::~BackendContext()
     const auto type = _library->type;
     try
     {
-        // A plugin that closes on process exit keeps its backend open until then
-        if (_library->api.get_backend_shutdown_policy() == common::backend_api::ObjectShutdownPolicy_t::OBJECT_SHUTDOWN_POLICY_ON_STREAMER_SHUTDOWN)
+        cleanup();
+        if (_library->api.close_backend(_backend_handle) != ResponseCode::Success)
         {
-            auto ret = _library->api.close_backend(_backend_handle);
-            if (ret != ResponseCode::Success)
-            {
-                LOG(ERROR) << "Failed to close object storage";
-                throw Exception(ret);
-            }
+            LOG(ERROR) << "Failed to close object storage";
         }
     }
-    catch(const std::exception& e)
+    catch (const std::exception &)
     {
         LOG(ERROR) << "Caught exception while closing object storage";
     }
@@ -340,12 +394,25 @@ BackendContext::~BackendContext()
 
 void BackendContext::stop()
 {
-    _library->api.cancel_all_reads();
+    const auto guard = std::unique_lock<std::mutex>(_manager_mutex);
+    if (_manager_handle != nullptr)
+    {
+        _library->api.manager_stop(_manager_handle);
+    }
 }
 
 void BackendContext::cleanup()
 {
-    _library->api.remove_all_clients();
+    const auto guard = std::unique_lock<std::mutex>(_manager_mutex);
+    if (_manager_handle != nullptr)
+    {
+        auto ret = _library->api.destroy_manager(_manager_handle);
+        if (ret != ResponseCode::Success)
+        {
+            throw Exception(ret);
+        }
+        _manager_handle = nullptr;
+    }
 }
 
 void S3ClientWrapper::shutdown()
@@ -357,7 +424,6 @@ void S3ClientWrapper::shutdown()
         std::vector<ObjectPluginType> types;
         for (const auto & library : libraries)
         {
-            library->api.remove_all_clients();
             types.push_back(library->type);
         }
 
@@ -377,19 +443,20 @@ void S3ClientWrapper::stop()
 {
     try
     {
-        auto libraries = PluginRegistry::instance().loaded();
-        std::vector<ObjectPluginType> types;
-        for (const auto & library : libraries)
+        std::vector<std::shared_ptr<BackendContext>> active;
         {
-            library->api.cancel_all_reads();
-            types.push_back(library->type);
+            const auto guard = std::unique_lock<std::mutex>(contexts_mutex);
+            for (const auto & entry : contexts)
+            {
+                if (auto context = entry.lock())
+                {
+                    active.push_back(std::move(context));
+                }
+            }
         }
-
-        // release_if_unused needs this function's own references gone
-        libraries.clear();
-        for (const auto & type : types)
+        for (const auto & context : active)
         {
-            PluginRegistry::instance().release_if_unused(type);
+            context->stop();
         }
     }
     catch(...)
@@ -397,12 +464,12 @@ void S3ClientWrapper::stop()
     }
 }
 
-S3ClientWrapper::S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params) :
+S3ClientWrapper::S3ClientWrapper(std::shared_ptr<BackendContext> context, const Params & params, bool write) :
     _context(std::move(context)),
     _s3_client(nullptr)
 {
     ASSERT(_context != nullptr) << "Backend context is missing";
-    _s3_client = create_client(params);
+    _s3_client = create_client(params, write);
     LOG(SPAM) << "Created client for uri " << *params.uri;
 }
 
@@ -415,7 +482,11 @@ S3ClientWrapper::~S3ClientWrapper()
     try
     {
         ASSERT(_context != nullptr) << "Backend context is missing";
-        _context->api().remove_client(_s3_client);
+        const auto ret = static_cast<common::ResponseCode>(_context->api().release_client(_s3_client));
+        if (ret != common::ResponseCode::Success)
+        {
+            LOG(ERROR) << "The object storage plugin kept a client that was released: " << ret;
+        }
     }
     catch(...)
     {
@@ -424,8 +495,14 @@ S3ClientWrapper::~S3ClientWrapper()
 }
 
 
-void * S3ClientWrapper::create_client(const Params & params)
+void * S3ClientWrapper::create_client(const Params & params, bool write)
 {
+    if (write && !_context->api().supports_write())
+    {
+        LOG(ERROR) << "The " << _context->type().name() << " plugin does not support writing";
+        throw Exception(ResponseCode::InvalidParameterError);
+    }
+
     auto start = std::chrono::steady_clock::now();
 
     common::backend_api::ObjectClientHandle_t client;
@@ -433,10 +510,11 @@ void * S3ClientWrapper::create_client(const Params & params)
     std::vector<common::backend_api::ObjectConfigParam_t> initial_params;
     const auto config = params.to_config(initial_params);
 
-    auto ret = _context->api().create_client(_context->backend_handle(), &config, &client);
+    const auto get_client = write ? _context->api().manager_get_write_client : _context->api().manager_get_client;
+    auto ret = get_client(_context->manager_handle(), _context->backend_handle(), &config, &client);
     if (ret != ResponseCode::Success)
     {
-        LOG(ERROR) << "Failed to create S3 client for uri " << *params.uri << " and endpoint " << config.endpoint_url;
+        LOG(ERROR) << "Failed to create S3 client for uri " << *params.uri << " and endpoint " << common::backend_api::endpoint_url_for_logging(config);
         throw Exception(ret);
     }
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
@@ -467,6 +545,17 @@ common::ResponseCode S3ClientWrapper::async_read_response(std::vector<backend_ap
         event_buffer.resize(out_num_events_retrieved);
     }
     return ret;
+}
+
+common::ResponseCode S3ClientWrapper::upload_start(const char * path, size_t total_size,
+                                                   backend_api::ObjectWriteSource_t source_callback, void * source_context,
+                                                   backend_api::ObjectWriteDone_t done_callback, void * done_context)
+{
+    if (!_context->api().supports_write())
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+    return _context->api().upload_start(_s3_client, path, total_size, source_callback, source_context, done_callback, done_context);
 }
 
 common::ResponseCode S3ClientWrapper::list_files(

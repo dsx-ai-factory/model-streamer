@@ -106,7 +106,7 @@ def s3_glob(path: str, allow_pattern: Optional[List[str]] = None, s3_credentials
     """
     s3_files_module = get_s3_files_module()
     if s3_files_module is None:
-        raise ImportError("S3 files module not found. Please install the required package.")
+        raise ImportError("S3 files module not found. Install it with: pip install 'runai-model-streamer[s3]'")
     return s3_files_module.glob(path, allow_pattern, s3_credentials)
 
 def s3_pull_files(model_path: str,
@@ -116,7 +116,7 @@ def s3_pull_files(model_path: str,
                 s3_credentials : Optional[S3Credentials] = None,) -> None:
     s3_files_module = get_s3_files_module()
     if s3_files_module is None:
-        raise ImportError("S3 files module not found. Please install the required package.")
+        raise ImportError("S3 files module not found. Install it with: pip install 'runai-model-streamer[s3]'")
     return s3_files_module.pull_files(model_path, dst, allow_pattern, ignore_pattern, s3_credentials)
 
 def gcs_glob(path: str, allow_pattern: Optional[List[str]] = None) -> List[str]:
@@ -129,7 +129,7 @@ def gcs_glob(path: str, allow_pattern: Optional[List[str]] = None) -> List[str]:
     """
     gcs_files_module = get_gcs_files_module()
     if gcs_files_module is None:
-        raise ImportError("GCS files module not found. Please install the required package.")
+        raise ImportError("GCS files module not found. Install it with: pip install 'runai-model-streamer[gcs]'")
     return gcs_files_module.glob(path, allow_pattern)
 
 def gcs_pull_files(model_path: str,
@@ -139,7 +139,7 @@ def gcs_pull_files(model_path: str,
                 s3_credentials : Optional[S3Credentials] = None,) -> None:
     gcs_files_module = get_gcs_files_module()
     if gcs_files_module is None:
-        raise ImportError("GCS files module not found. Please install the required package.")
+        raise ImportError("GCS files module not found. Install it with: pip install 'runai-model-streamer[gcs]'")
     return gcs_files_module.pull_files(model_path, dst, allow_pattern, ignore_pattern)
 
 def azure_glob(path: str, allow_pattern: Optional[List[str]] = None) -> List[str]:
@@ -152,7 +152,7 @@ def azure_glob(path: str, allow_pattern: Optional[List[str]] = None) -> List[str
     """
     azure_files_module = get_azure_files_module()
     if azure_files_module is None:
-        raise ImportError("Azure files module not found. Please install the required package.")
+        raise ImportError("Azure files module not found. Install it with: pip install 'runai-model-streamer[azure]'")
     return azure_files_module.glob(path, allow_pattern)
 
 def azure_pull_files(model_path: str,
@@ -161,7 +161,7 @@ def azure_pull_files(model_path: str,
                 ignore_pattern: Optional[List[str]] = None) -> None:
     azure_files_module = get_azure_files_module()
     if azure_files_module is None:
-        raise ImportError("Azure files module not found. Please install the required package.")
+        raise ImportError("Azure files module not found. Install it with: pip install 'runai-model-streamer[azure]'")
     return azure_files_module.pull_files(model_path, dst, allow_pattern, ignore_pattern)
 
 def filter_allow(paths: List[str], patterns: List[str]) -> List[str]:
