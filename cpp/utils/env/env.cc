@@ -47,7 +47,6 @@ T parse_value(const std::string & variable, const std::string & s)
         }
     }
 
-    // int for int and bool, unsigned long for unsigned long.
     using Number = std::conditional_t<is_unsigned, unsigned long, int>;
 
     std::string::size_type idx = 0;
