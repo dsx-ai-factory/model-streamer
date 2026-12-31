@@ -82,6 +82,8 @@ def report(a, runs_of, strategy_of, model, pkgs, versions, environment, env, pro
     settings = {"repeats": a.repeats}
     if a.nproc:
         settings["nproc"] = a.nproc
+    if getattr(a, "clean_env", False):
+        settings["clean_env"] = True
     if env:
         settings["env"] = env
     if a.vllm_args:

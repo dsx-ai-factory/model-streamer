@@ -58,6 +58,8 @@ def main():
     ap.add_argument("--tests", default="", help=f"comma list of: {', '.join(TESTS)}")
     ap.add_argument("--env", action="append", default=[], metavar="K=V",
                     help="set for every measured process (repeatable)")
+    ap.add_argument("--clean-env", action="store_true",
+                    help="run measured processes with a clean environment, keeping only essentials and --env")
     ap.add_argument("--vllm-args", default="", metavar="JSON",
                     help='extra vLLM engine options for the vLLM tests, e.g. \'{"trust_remote_code": true}\'')
     ap.add_argument("--ref-dir", help="local copy of an s3:// model, for tensor names and validation "

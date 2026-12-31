@@ -197,7 +197,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(cpu["ceiling"], {"name": "disk_direct_read_parallel", "gibps": 10.0, "pct": 80.0,
                                           "nearest": "disk_direct_read_parallel"})
         self.assertEqual(cuda["ceiling"]["name"], "h2d_pinned")  # the lower of storage and host-to-GPU
-        self.assertEqual(cpu["runs"][0], {"load_s": 5.0, "gibps": 8.0, "cpu_s": 8.0, "peak_rss_gib": 4.0})
+        self.assertEqual(cpu["runs"][0], {"load_s": 5.0, "gibps": 8.0, "cpu_s": 8.0, "peak_rss_gib": 4.0,
+                                          "checks": {"page_cache": "pass", "validation": "pass"}})
         self.assertEqual(base["fs_strategy"], ["io_uring"])
         with open(os.path.splitext(self.out)[0] + ".md") as f:
             page = f.read()
@@ -465,7 +466,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 0)
         _, st, it, streamer = out["results"]
         self.assertEqual(st["runs"], [{"load_s": 40.0, "gibps": 1.0, "startup_s": 60.0, "model_load_s": 42.0,
-                                       "gpu_gib": 40.2, "kv_cache_gib": 100.0}])
+                                       "gpu_gib": 40.2, "kv_cache_gib": 100.0,
+                                       "checks": {"page_cache": "pass", "vllm_gpu_memory": "pass"}}])
         # the KV cache vLLM fits afterwards: smaller where a loader left something on the GPU
         self.assertEqual((it["kv_cache_gib"], streamer["kv_cache_gib"]), (99.4, 100.0))
         self.assertEqual((streamer["load_s"], streamer["model_load_s"], streamer["group"]), (8.0, 10.0, "vllm"))
@@ -489,7 +491,8 @@ class RunnerTest(unittest.TestCase):
         # with tensor parallelism: the slowest rank's weight loading, and the GPU memory of all ranks
         code, out = self.run_bench(gpus=8, nproc=2, repeats=1, vllm=True, tests="vllm_dist_streamer")
         self.assertEqual(out["results"][0]["runs"], [{"load_s": 9.0, "gibps": 4.44, "startup_s": 28.0,
-                                                      "model_load_s": 11.0, "gpu_gib": 40.2, "kv_cache_gib": 100.0}])
+                                                      "model_load_s": 11.0, "gpu_gib": 40.2, "kv_cache_gib": 100.0,
+                                                      "checks": {"page_cache": "pass", "vllm_gpu_memory": "pass"}}])
         self.assertTrue(all("torch.distributed.run" in c for c, _ in self.calls))
         # a rank that reported no time fails the run
         code, out = self.run_bench(launch=lambda cmd: ('RESULT {"startup_s": 1, "gib": 1, "tensors": 1, '
@@ -588,7 +591,8 @@ class RunnerTest(unittest.TestCase):
         code, out = self.run_bench(launch=lambda cmd: ("", "boom", "timed out after 3600 s"), tests="streamer_cpu")
         self.assertEqual(code, 1)
         self.assertEqual(out["results"][0], {"test": "streamer_cpu", "loader": "streamer", "group": "cpu", "ok": False,
-                                             "runs": [{"failed": "timed out after 3600 s"}] * 2})
+                                             "runs": [{"failed": "timed out after 3600 s",
+                                                       "checks": {"page_cache": "pass"}}] * 2})
         with open(os.path.splitext(self.out)[0] + ".md") as f:
             self.assertIn("| Model Streamer | failed | |\n", f.read())
 
@@ -601,6 +605,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(markdown._page_cache([out]), "not fully evicted before 1 run")
         self.assertEqual(markdown._page_cache([out, out]), "not fully evicted before 2 runs")  # counted, not merged
         out["results"][0]["runs"][0].pop("warnings")
+        out["results"][0]["runs"][0].pop("warning_codes")
         self.assertEqual(markdown._page_cache([out]), "cold before every run")
         out["model"]["path"] = "s3://b/Qwen"  # nothing is evicted or checked for an S3 model
         self.assertIsNone(markdown._page_cache([out]))
@@ -893,6 +898,134 @@ class RunnerTest(unittest.TestCase):
 
     def test_an_s3_run_without_an_s3_ceiling_is_not_scored(self):
         self.assertEqual(profile.ceilings_for("streamer_cpu", PROFILE, remote=True)[0], None)  # no S3 ceiling
+
+    def test_structured_checks_and_warning_codes_on_strict_run(self):
+        def noisy(cmd):
+            o, e, k = child_output(cmd)
+            rec = json.loads(o[7:])
+            rec.update(disk_read_gib=10.0, quiet_read_gib=2.0, threads_busy=["worker"],
+                       versions={"runai-model-streamer": "local build", "torch": "local build", "safetensors": "local build"})
+            return "RESULT " + json.dumps(rec), e, k
+
+        busy = {"gpus_in_use": {0: 4.0}, "gpu_processes": 1, "shm": 0, "locked": 0, "processes": {}}
+        left = {"gpus_in_use": {0: 4.0}, "gpu_processes": 1, "shm": 128 << 20, "locked": 0, "processes": {99: "bg"}}
+        with mock.patch.object(runner, "evict", return_value=1 << 30), \
+                mock.patch.object(runner, "machine_state", side_effect=[busy, left]), \
+                mock.patch.object(runner, "settled", return_value=left), \
+                mock.patch.dict(os.environ, {"LD_PRELOAD": "/tmp/hook.so"}, clear=False):
+            code, out = self.run_bench(launch=noisy, tests="streamer_cpu", repeats=1, strict=True)
+        self.assertEqual(code, 1)
+        run = out["results"][0]["runs"][0]
+        self.assertEqual(run["checks"], {
+            "page_cache": "fail",
+            "env_hygiene": "fail",
+            "machine_idle_before": "fail",
+            "machine_clean_after": "fail",
+            "disk_read": "fail",
+            "post_clock_quiet": "fail",
+            "local_builds": "fail",
+            "validation": "pass",
+        })
+        self.assertEqual(run["warning_codes"], [
+            "page_cache_residual",
+            "unsafe_env",
+            "gpu_memory_in_use_before",
+            "gpu_processes_before",
+            "shm_leftover",
+            "processes_leftover",
+            "low_disk_read",
+            "post_clock_disk_read",
+            "post_clock_threads_busy",
+            "local_build",
+        ])
+
+    def test_clean_strict_run_reports_all_checks_passing(self):
+        def clean_child(cmd):
+            o, e, k = child_output(cmd)
+            rec = json.loads(o[7:])
+            rec["disk_read_gib"] = 40.0
+            return "RESULT " + json.dumps(rec), e, k
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LD_PRELOAD", None)
+            os.environ.pop("PYTHONSTARTUP", None)
+            code, out = self.run_bench(launch=clean_child, tests="streamer_cpu", repeats=1, strict=True)
+        self.assertEqual(code, 0)
+        run = out["results"][0]["runs"][0]
+        self.assertNotIn("warnings", run)
+        self.assertNotIn("warning_codes", run)
+        self.assertEqual(run["checks"], {
+            "page_cache": "pass",
+            "env_hygiene": "pass",
+            "machine_idle_before": "pass",
+            "machine_clean_after": "pass",
+            "disk_read": "pass",
+            "post_clock_quiet": "pass",
+            "local_builds": "pass",
+            "validation": "pass",
+        })
+
+    def test_inherited_runai_streamer_env_is_recorded_in_settings(self):
+        base = {
+            "PATH": "/usr/bin",
+            "RUNAI_STREAMER_FS_STRATEGY": "sync_buffered",
+            "RUNAI_STREAMER_FS_QUEUE_DEPTH": "32",
+            "UNRELATED_VAR": "ignored",
+        }
+        with mock.patch.dict(os.environ, base, clear=True):
+            code, out = self.run_bench(tests="streamer_cpu", repeats=1,
+                                       env=["RUNAI_STREAMER_FS_QUEUE_DEPTH=64", "EXTRA=1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["settings"]["env"], {
+            "RUNAI_STREAMER_FS_STRATEGY": "sync_buffered",
+            "RUNAI_STREAMER_FS_QUEUE_DEPTH": "64",
+            "EXTRA": "1",
+        })
+        self.assertNotIn("clean_env", out["settings"])
+
+    def test_clean_env_strips_overrides_and_keeps_essentials(self):
+        base = {
+            "PATH": "/usr/bin",
+            "HOME": "/home/u",
+            "LD_LIBRARY_PATH": "/opt/cuda/lib64",
+            "CUDA_VISIBLE_DEVICES": "0,1",
+            "NCCL_DEBUG": "WARN",
+            "AWS_ENDPOINT_URL": "https://s3.local",
+            "PYTHONPATH": "/src/streamer",
+            "RUNAI_STREAMER_FS_STRATEGY": "sync_buffered",
+            "LD_PRELOAD": "/tmp/hook.so",
+            "PYTHONSTARTUP": "/tmp/start.py",
+            "CUSTOM_NOISE": "drop-me",
+        }
+        with mock.patch.dict(os.environ, base, clear=True):
+            code, out = self.run_bench(tests="streamer_cpu", repeats=1, clean_env=True, strict=True,
+                                       env=["RUNAI_STREAMER_FS_QUEUE_DEPTH=128"])
+        self.assertEqual(code, 0)
+        _, child_env = self.calls[0]
+        for kept in ("PATH", "HOME", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "NCCL_DEBUG",
+                     "AWS_ENDPOINT_URL", "PYTHONPATH"):
+            self.assertEqual(child_env[kept], base[kept])
+        for stripped in ("RUNAI_STREAMER_FS_STRATEGY", "LD_PRELOAD", "PYTHONSTARTUP", "CUSTOM_NOISE"):
+            self.assertNotIn(stripped, child_env)
+        self.assertEqual(child_env["RUNAI_STREAMER_FS_QUEUE_DEPTH"], "128")
+        self.assertEqual(child_env["RUNAI_STREAMER_LOG_LEVEL"], "INFO")
+        self.assertEqual(child_env["RUNAI_STREAMER_LOG_TO_STDERR"], "1")
+        self.assertTrue(out["settings"]["clean_env"])
+        self.assertEqual(out["settings"]["env"], {"RUNAI_STREAMER_FS_QUEUE_DEPTH": "128"})
+        self.assertEqual(out["results"][0]["runs"][0]["checks"]["env_hygiene"], "pass")
+
+    def test_strict_warns_on_ld_preload_and_pythonstartup(self):
+        for var, val in (("LD_PRELOAD", "/tmp/a.so"), ("PYTHONSTARTUP", "/tmp/s.py")):
+            with mock.patch.dict(os.environ, {"PATH": "/usr/bin", var: val}, clear=True):
+                code, out = self.run_bench(tests="streamer_cpu", repeats=1, strict=False)
+                self.assertEqual(code, 0)
+                self.assertNotIn("warnings", out["results"][0]["runs"][0])
+                code, out = self.run_bench(tests="streamer_cpu", repeats=1, strict=True)
+                self.assertEqual(code, 1)
+                run = out["results"][0]["runs"][0]
+                self.assertEqual(run["warnings"], [f"{var} is set in the environment"])
+                self.assertEqual(run["warning_codes"], ["unsafe_env"])
+                self.assertEqual(run["checks"]["env_hygiene"], "fail")
 
 
 if __name__ == "__main__":
