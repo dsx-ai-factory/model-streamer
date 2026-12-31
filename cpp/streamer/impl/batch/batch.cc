@@ -94,20 +94,21 @@ void Batch::execute(std::atomic<bool> & stopped, const DeviceStaging * staging)
     handle_error(response_code);
 }
 
-void Batch::handle_error(common::ResponseCode response_code)
+void Batch::handle_error(common::ResponseCode response_code, Operation operation)
 {
     // in case of an error all of the batch's unfinished tasks are failed with the same error code
     // in case of success the finished tasks were already notified
 
     if (response_code != common::ResponseCode::Success)
     {
-        if (response_code != common::ResponseCode::FinishedError)
+        const bool write = operation == Operation::Write;
+        if (response_code != common::ResponseCode::FinishedError && response_code != common::ResponseCode::WriteDiscarded)
         {
-            LOG(ERROR) << "Failed to read from file " << path << " ; error: " << response_code;
+            LOG(ERROR) << "Failed to " << (write ? "write to" : "read from") << " file " << path << " ; error: " << response_code;
         }
         else
         {
-            LOG(SPAM) << "Finished reading from file " << path;
+            LOG(SPAM) << "Finished " << (write ? "writing to" : "reading from") << " file " << path;
         }
 
         // Note:

@@ -100,8 +100,12 @@ std::set<common::backend_api::ObjectClientHandle_t> __mock_uploading;
 std::map<std::string, std::string> __mock_objects;
 size_t __mock_uploads = 0;
 size_t __mock_upload_part_size = 1024 * 1024;
+unsigned __mock_upload_part_delay_ms = 0;
 common::ResponseCode __mock_upload_failure = common::ResponseCode::Success;
 size_t __mock_upload_failure_after = static_cast<size_t>(-1);
+std::mutex __upload_gate_mutex;
+std::condition_variable __upload_gate_cv;
+bool __upload_gate_held = false;
 
 std::vector<std::pair<std::string, size_t>> __mock_files;
 common::backend_api::ResponseCode_t __mock_list_files_response = common::ResponseCode::Success;
@@ -400,7 +404,7 @@ static void join_upload_threads(std::vector<std::thread> & threads)
 static void run_upload(common::backend_api::ObjectClientHandle_t client_handle, std::string path, size_t total_size,
                        common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
                        common::backend_api::ObjectWriteDone_t done_callback, void* done_context,
-                       size_t part_size, common::ResponseCode failure, size_t failure_after)
+                       size_t part_size, unsigned part_delay_ms, common::ResponseCode failure, size_t failure_after)
 {
     std::string object;
     auto result = common::ResponseCode::Success;
@@ -413,10 +417,20 @@ static void run_upload(common::backend_api::ObjectClientHandle_t client_handle, 
             break;
         }
 
+        {
+            auto gate = std::unique_lock<std::mutex>(__upload_gate_mutex);
+            __upload_gate_cv.wait(gate, []() { return !__upload_gate_held; });
+        }
+
         const size_t left = total_size == 0 ? part_size : std::min(part_size, total_size - object.size());
         if (left == 0)
         {
             break;
+        }
+
+        if (part_delay_ms != 0)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(part_delay_ms));
         }
 
         const size_t offset = object.size();
@@ -492,7 +506,7 @@ common::backend_api::ResponseCode_t obj_upload_start(
         auto & thread = __mock_upload_threads[client_handle];
         thread = std::thread(run_upload, client_handle, std::string(path), total_size,
                              source_callback, source_context, done_callback, done_context,
-                             __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
+                             __mock_upload_part_size, __mock_upload_part_delay_ms, __mock_upload_failure, __mock_upload_failure_after);
     }
     catch (const std::exception &)
     {
@@ -503,6 +517,15 @@ common::backend_api::ResponseCode_t obj_upload_start(
     }
     ++__mock_uploads;
     return common::ResponseCode::Success;
+}
+
+void runai_mock_s3_hold_uploads(bool hold)
+{
+    {
+        const auto gate = std::unique_lock<std::mutex>(__upload_gate_mutex);
+        __upload_gate_held = hold;
+    }
+    __upload_gate_cv.notify_all();
 }
 
 int runai_mock_s3_write_clients()
@@ -521,6 +544,12 @@ void runai_mock_s3_set_upload_part_size(size_t bytes)
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
     __mock_upload_part_size = bytes;
+}
+
+void runai_mock_s3_set_upload_part_delay_ms(unsigned milliseconds)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __mock_upload_part_delay_ms = milliseconds;
 }
 
 size_t runai_mock_s3_object_size(const char* path)
@@ -968,6 +997,8 @@ void runai_mock_s3_cleanup()
     __backend_closes.store(0);
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
+    runai_mock_s3_hold_uploads(false);
+
     std::vector<std::thread> uploads;
     {
         const auto guard = std::unique_lock<std::mutex>(__mutex);
@@ -985,6 +1016,7 @@ void runai_mock_s3_cleanup()
     __mock_objects.clear();
     __mock_uploads = 0;
     __mock_upload_part_size = 1024 * 1024;
+    __mock_upload_part_delay_ms = 0;
     __mock_upload_failure = common::ResponseCode::Success;
     __mock_upload_failure_after = static_cast<size_t>(-1);
     __destroy_callback = nullptr;

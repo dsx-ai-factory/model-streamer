@@ -676,6 +676,43 @@ Positive integer, in Gbps
 
 The AWS CRT default of 10, per client
 
+### RUNAI_STREAMER_WRITE_ENABLED
+
+Allows writing objects on a streamer (`runai_file_streamer_write_open` and the calls that follow it). It is
+read once, when the streamer is created. While it is off, the write calls return `WriteDisabled` and reads
+work as before.
+
+The switch guards against writing by mistake. It is not a security boundary: the store's own permissions
+decide what an identity may write.
+
+#### Values accepted
+
+Boolean `0` or `1`
+
+#### Default value
+
+`0`
+
+### RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY
+
+How many objects can be open for writing at once on one streamer. Each open object has its own upload and
+its own client. Beyond the limit `runai_file_streamer_write_open` returns `WriteLimitReached`; an object
+counts as open until the response to its close is returned.
+
+This is also the limit on the memory that writing takes. For S3, each open object has a client whose buffers
+can grow to 4 GiB at the default `RUNAI_STREAMER_S3_WRITE_TARGET_GBPS` of 50, so eight open objects can take
+32 GiB of host memory. A target below 25 at least halves that, and the AWS CRT's own
+`AWS_CRT_S3_MEMORY_LIMIT_IN_GIB` sets the amount for every client of the process, the ones that read
+included.
+
+#### Values accepted
+
+Positive integer, at most 1024. A larger value is capped, with a warning.
+
+#### Default value
+
+`8`
+
 ### RUNAI_STREAMER_OBJ_WRITE_CHECKSUM
 
 Whether an upload carries a checksum that the store compares with the bytes it received. With it, the
@@ -731,7 +768,9 @@ Nothing above the client retries an upload: when a part fails after its retries 
 and the caller has to write the object again from its first byte. The object is then not published, unless
 the store completed the upload and its answer was lost. With the default an
 upload continues after a network interruption of about ten seconds; raise the value for longer ones. A
-larger value also delays the error when the store is gone for good.
+larger value also delays the error when the store is gone for good, and the return of
+`runai_file_streamer_end` when a commit was not answered (see
+[Writing objects to S3 from memory](usage.md#writing-objects-to-s3-from-memory)).
 
 `0` turns the retries off: a part that fails once fails the upload. This differs from
 `RUNAI_STREAMER_S3_MAX_RETRIES`, where `0` keeps the default limit of the AWS CRT.
@@ -748,7 +787,7 @@ Non-negative integer
 
 Usage depends on object storage type
 
-For S3 it caps the connections each client may open.
+For S3 it caps the connections each client may open, whether the client reads or writes.
 A resource guard, not a throughput control: the CRT already scales connections from the throughput target.
 Set it only to bound resource usage, for example against a file descriptor limit.
 
