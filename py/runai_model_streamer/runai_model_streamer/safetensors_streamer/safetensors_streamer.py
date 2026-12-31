@@ -7,8 +7,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from typing import Any, Collection, Iterator, Optional, Tuple
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Collection, Dict, FrozenSet, Iterator, List, Optional, Tuple
 from collections import Counter
+from collections.abc import Mapping
 import torch
 import glob
 import os
@@ -17,7 +20,6 @@ import shutil
 import logging
 import humanize
 from timeit import default_timer as timer
-from typing import List
 
 from runai_model_streamer.file_streamer import FileChunks
 
@@ -212,6 +214,77 @@ class ObjectStorageModel:
         return False
 
 
+@dataclass(frozen=True)
+class TensorsSelection:
+    """Which tensors to load, and which dim-0 rows of them."""
+
+    include: Optional[Collection[str]] = None
+    exclude: Optional[Collection[str]] = None
+    slices: Optional[Mapping[str, Tuple[int, int]]] = None
+
+    def __post_init__(self) -> None:
+        if self.include is not None and self.exclude is not None:
+            raise ValueError("Cannot specify both 'include' and 'exclude'")
+        # str satisfies Collection[str] structurally, so `in` would silently become substring matching.
+        if self.include is not None:
+            if isinstance(self.include, str) or len(self.include) == 0:
+                raise ValueError(
+                    "'include' must be a non-empty collection of names, not a str "
+                    "(pass None to load every tensor)"
+                )
+            object.__setattr__(self, "include", frozenset(self.include))
+        if self.exclude is not None:
+            if isinstance(self.exclude, str) or len(self.exclude) == 0:
+                raise ValueError(
+                    "'exclude' must be a non-empty collection of names, not a str "
+                    "(pass None to exclude nothing)"
+                )
+            object.__setattr__(self, "exclude", frozenset(self.exclude))
+        if self.slices is not None:
+            if not isinstance(self.slices, Mapping) or len(self.slices) == 0:
+                raise ValueError(
+                    "'slices' must be a non-empty mapping of name to (start_row, end_row)"
+                )
+            normalized_slices: Dict[str, Tuple[int, int]] = {}
+            for name, bounds in self.slices.items():
+                if not (
+                    isinstance(name, str)
+                    and isinstance(bounds, (tuple, list))
+                    and len(bounds) == 2
+                    and all(isinstance(row, int) and not isinstance(row, bool) for row in bounds)
+                    and 0 <= bounds[0] <= bounds[1]
+                ):
+                    raise ValueError(f"Invalid slice for {name!r}: {bounds!r}")
+                normalized_slices[name] = (bounds[0], bounds[1])
+            excluded_slices = sorted(
+                name for name in normalized_slices if not self.should_load(name)
+            )
+            if excluded_slices:
+                raise ValueError(
+                    f"Sliced tensor names are excluded by the active tensor filter: {excluded_slices}"
+                )
+            object.__setattr__(self, "slices", MappingProxyType(normalized_slices))
+
+    @property
+    def active_filter(self) -> Optional[FrozenSet[str]]:
+        return self.include if self.include is not None else self.exclude
+
+    @property
+    def is_unfiltered(self) -> bool:
+        return self.include is None and self.exclude is None and self.slices is None
+
+    def should_load(self, name: str) -> bool:
+        if self.include is not None:
+            return name in self.include
+        return name not in (self.exclude or ())
+
+    def get_row_range(self, name: str) -> Optional[Tuple[int, int]]:
+        """The (start_row, end_row) to load, or None for the whole tensor."""
+        if self.slices is None:
+            return None
+        return self.slices.get(name)
+
+
 class SafetensorsStreamer:
     def __init__(self) -> None:
         self.file_streamer = DistributedStreamer()
@@ -256,55 +329,25 @@ class SafetensorsStreamer:
             )
 
     @staticmethod
-    def _validate_tensor_filters(
-        tensor_names: Optional[Collection[str]],
-        exclude_tensor_names: Optional[Collection[str]],
-    ) -> None:
-        if tensor_names is not None and exclude_tensor_names is not None:
-            raise ValueError("Cannot specify both 'tensor_names' and 'exclude_tensor_names'")
-        # str satisfies Collection[str] structurally, so `in` would silently become substring matching.
-        if tensor_names is not None and (isinstance(tensor_names, str) or len(tensor_names) == 0):
-            raise ValueError(
-                "'tensor_names' must be a non-empty collection of names, not a str "
-                "(pass None to load every tensor)"
-            )
-        if exclude_tensor_names is not None and (
-            isinstance(exclude_tensor_names, str) or len(exclude_tensor_names) == 0
-        ):
-            raise ValueError(
-                "'exclude_tensor_names' must be a non-empty collection of names, not a str "
-                "(pass None to exclude nothing)"
-            )
-
-    @staticmethod
-    def _select_tensors(
-        tensors_metadata: List[safetensors_pytorch.SafetensorMetadata],
-        tensor_names: Optional[Collection[str]],
-        exclude_tensor_names: Optional[Collection[str]],
-    ) -> List[safetensors_pytorch.SafetensorMetadata]:
-        if tensor_names is not None:
-            return [tm for tm in tensors_metadata if tm.name in tensor_names]
-        return [tm for tm in tensors_metadata if tm.name not in (exclude_tensor_names or ())]
-
-    @staticmethod
-    def _validate_matched_filter_names(
-        active_filter: Collection[str],
+    def _validate_matched_names(
+        expected_names: Collection[str],
         matched_names: List[str],
+        label: str,
     ) -> None:
         # A name only counts as unknown if it matched in NONE of the files, so dedupe across all
         # of them first.
         matched_set = set(matched_names)
 
-        missing = set(active_filter) - matched_set
+        missing = set(expected_names) - matched_set
         if missing:
-            raise ValueError(f"Filtered tensor names not found in checkpoint: {sorted(missing)}")
+            raise ValueError(f"{label} not found in checkpoint: {sorted(missing)}")
 
         # Only pay for finding which names collided when the gate actually trips.
         if len(matched_set) != len(matched_names):
             counts = Counter(matched_names)
             duplicates = sorted(name for name, count in counts.items() if count > 1)
             raise ValueError(
-                f"Filtered tensor names matched tensors that appear in more than one file: {duplicates}"
+                f"{label} matched tensors that appear in more than one file: {duplicates}"
             )
 
     def stream_file(
@@ -317,6 +360,7 @@ class SafetensorsStreamer:
             owned: bool = True,
             memory_limit: Optional[int] = None,
             exclude_tensor_names: Optional[Collection[str]] = None,
+            tensor_slices: Optional[Mapping[str, Tuple[int, int]]] = None,
         ) -> None:
         # By keyword, so that adding a parameter to stream_files cannot silently shift these into the
         # wrong slots. is_distributed and owned are both bools, so a shift would still run.
@@ -329,6 +373,7 @@ class SafetensorsStreamer:
             owned=owned,
             memory_limit=memory_limit,
             exclude_tensor_names=exclude_tensor_names,
+            tensor_slices=tensor_slices,
         )
 
 
@@ -342,6 +387,7 @@ class SafetensorsStreamer:
             owned: bool = True,
             memory_limit: Optional[int] = None,
             exclude_tensor_names: Optional[Collection[str]] = None,
+            tensor_slices: Optional[Mapping[str, Tuple[int, int]]] = None,
         ) -> None:
         """Stream the tensors of one or more safetensors files.
 
@@ -358,6 +404,10 @@ class SafetensorsStreamer:
         tensor_names). An empty collection, an unknown name, or an excluded name appearing in more
         than one file raises ValueError.
 
+        tensor_slices maps tensor name -> (start_row, end_row) along dimension 0 so only that
+        contiguous row range is fetched from storage. An empty mapping, an unknown or filtered-out
+        key, or a sliced name appearing in more than one file raises ValueError.
+
         Alignment is not under this flag, and nor is a device destination without distributed
         streaming - see docs/src/usage.md.
 
@@ -365,13 +415,11 @@ class SafetensorsStreamer:
         RUNAI_STREAMER_MEMORY_LIMIT, is never divided between processes, and is floored at the
         largest tensor in the request. None keeps the environment variable or the default.
         """
-        self._validate_tensor_filters(tensor_names, exclude_tensor_names)
-
-        # Normalize once for O(1) membership below.
-        if tensor_names is not None:
-            tensor_names = frozenset(tensor_names)
-        if exclude_tensor_names is not None:
-            exclude_tensor_names = frozenset(exclude_tensor_names)
+        selection = TensorsSelection(
+            include=tensor_names,
+            exclude=exclude_tensor_names,
+            slices=tensor_slices,
+        )
 
         if is_distributed:
             # Every rank turns this list's ORDER into FileChunks ids, and the ranks then exchange
@@ -408,40 +456,61 @@ class SafetensorsStreamer:
                 f"[RunAI Streamer] Prepared headers for {len(paths)} file(s) to {device} in {prepare_elapsed:.2f}s"
             )
 
-        # Only one filter can be set and empty filters are rejected upfront.
-        active_filter = tensor_names or exclude_tensor_names
-
-        # Every name matching active_filter, WITH duplicates - tracked across all files so unknown
-        # names and cross-file duplicates are caught before streaming starts.
-        matched_filter_names: Optional[List[str]] = [] if active_filter is not None else None
+        # Every name matching active_filter or slices, WITH duplicates - tracked across all files
+        # so unknown names and cross-file duplicates are caught before streaming starts.
+        matched_filter_names: Optional[List[str]] = (
+            [] if selection.active_filter is not None else None
+        )
+        matched_slice_names: Optional[List[str]] = [] if selection.slices is not None else None
 
         for i in range(len(paths)):
             (file_offset, tensors_metadata, tensor_sizes) = safetensors_metadatas[i]
             path = paths[i]
 
-            if active_filter is None:
+            if selection.is_unfiltered:
                 self.files_to_tensors_metadata[i] = tensors_metadata
                 self.total_size += sum(tensor_sizes)
                 file_stream_requests.append(FileChunks.contiguous(i, path, file_offset, tensor_sizes))
                 continue
 
-            # Filtered tensors may have gaps between them, so compute each one's absolute file
-            # offset directly instead of the cumulative walk FileChunks.contiguous() does.
-            kept_metadata = self._select_tensors(
-                tensors_metadata, tensor_names, exclude_tensor_names
-            )
-            matched_filter_names.extend(
-                tm.name for tm in tensors_metadata if tm.name in active_filter
-            )
-            kept_offsets = [file_offset + tm.offsets.start for tm in kept_metadata]
-            kept_sizes = [tm.get_bytesize() for tm in kept_metadata]
+            if matched_filter_names is not None:
+                matched_filter_names.extend(
+                    tm.name for tm in tensors_metadata if tm.name in selection.active_filter
+                )
+
+            # Filtered or sliced tensors may have gaps between them, so compute each one's
+            # absolute file offset directly instead of the cumulative walk FileChunks.contiguous() does.
+            kept_metadata = []
+            kept_offsets = []
+            kept_sizes = []
+            for tm in tensors_metadata:
+                if not selection.should_load(tm.name):
+                    continue
+                row_range = selection.get_row_range(tm.name)
+                if row_range is not None:
+                    out_tm, rel_offset, byte_size = tm.slice_dim0(*row_range)
+                    matched_slice_names.append(tm.name)
+                    abs_offset = file_offset + rel_offset
+                else:
+                    out_tm = tm
+                    abs_offset = file_offset + tm.offsets.start
+                    byte_size = tm.get_bytesize()
+                kept_metadata.append(out_tm)
+                kept_offsets.append(abs_offset)
+                kept_sizes.append(byte_size)
 
             self.files_to_tensors_metadata[i] = kept_metadata
             self.total_size += sum(kept_sizes)
             file_stream_requests.append(FileChunks(i, path, kept_offsets, kept_sizes))
 
-        if active_filter is not None:
-            self._validate_matched_filter_names(active_filter, matched_filter_names)
+        if selection.active_filter is not None:
+            self._validate_matched_names(
+                selection.active_filter, matched_filter_names, "Filtered tensor names"
+            )
+        if selection.slices is not None:
+            self._validate_matched_names(
+                selection.slices, matched_slice_names, "Sliced tensor names"
+            )
 
         self.file_streamer.stream_files(
             file_stream_requests,
