@@ -138,12 +138,17 @@ jobs:
       - name: Start the build container
         id: container
         run: |
+          commit="${GITHUB_SHA::7}"
+          # Python writes an all-digit label as a number in the wheel's name, so its leading zeros are dropped here too.
+          if [[ "$commit" =~ ^[0-9]+$ ]]; then
+            commit=$((10#$commit))
+          fi
           docker run --detach --rm --init --pull never \
             --name gpu-wheel-build \
             --security-opt seccomp=unconfined \
             --volume "$GITHUB_WORKSPACE:/workspace" \
             --workdir /workspace \
-            --env ARCH --env COMPONENT --env PACKAGE_VERSION="0.0.0+dev.${GITHUB_SHA::7}" \
+            --env ARCH --env COMPONENT --env PACKAGE_VERSION="0.0.0+dev.$commit" \
             --entrypoint sleep \
             "$CI_IMAGE" infinity
 

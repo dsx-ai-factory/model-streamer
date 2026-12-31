@@ -188,13 +188,22 @@ class ReleaseBundleTests(unittest.TestCase):
 
     def test_invalid_development_versions_rejected(self):
         """Reject malformed development versions even when development versions are enabled."""
-        for version in ("0.0.0+dev.abc123", "0.0.0+dev.abc12345", "0.0.0+dev.xyz1234",
+        for version in ("0.0.0+dev.abc123", "0.0.0+dev.abc12345", "0.0.0+dev.xyz1234", "0.0.0+dev.0743807",
+                        "0.0.0+dev.12345678", "0.0.0+dev.", "0.0.0+dev.00",
                         "0.17.2+dev.abc1234", "0.0.0+dev.abc1234/../../output", "0.0.0+dev.abc1234\n"):
             for operation in (self.collect, self.verify):
                 with self.subTest(version=version, operation=operation.__name__):
                     result = operation(version=version, extra_args=("--allow-development-version",))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("form X.Y.Z", result.stderr)
+
+    def test_development_version_of_digits_is_a_number(self):
+        """Accept a SHA of digits only in the form Python gives it in a wheel's name: without leading zeros."""
+        for version in ("0.0.0+dev.743807", "0.0.0+dev.1234567", "0.0.0+dev.7", "0.0.0+dev.0"):
+            for operation in (self.collect, self.verify):
+                with self.subTest(version=version, operation=operation.__name__):
+                    result = operation(version=version, extra_args=("--allow-development-version",))
+                    self.assertNotIn("form X.Y.Z", result.stderr)
 
     def test_checksum_manifest_works_for_flat_downloads(self):
         """Check that SHA256SUMS verifies assets downloaded into a single directory."""

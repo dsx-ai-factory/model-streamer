@@ -358,7 +358,7 @@ eight wheels under `wheels/`, two complete C++ SDK
 archives under `cpp/`, and `SHA256SUMS`. SDK archives contain the libraries,
 public headers, license, and third-party notices. The bundler checks completeness,
 ELF architectures, matching headers/licenses, and checksums before upload.
-PR versions use `0.0.0+dev.<commit>`; release publication still requires `X.Y.Z`.
+PR versions use `0.0.0+dev.<commit>` (the first 7 characters of the commit; when they are all digits, the number they spell, without leading zeros); release publication still requires `X.Y.Z`.
 Download the bundle for Python wheels and complete C++ SDKs. Bundle assembly
 runs independently of integration tests; require the final **Test, Build & Push**
 check to pass before using a PR build.
