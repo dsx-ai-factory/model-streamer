@@ -456,9 +456,11 @@ def run_once(a, test, files, remote, env, tag, profile=None):
         r["download_s"] = round(download_s, 3)
     if cache_checked is False:
         r["page_cache_checked"] = False  # dropped, but this user cannot see whether it was
+    gpu = [x["peak_gpu_gib"] for x in ranks if x.get("peak_gpu_gib") is not None]
+    if gpu:
+        r["peak_gpu_gib"] = max(gpu)  # the fullest rank's
     if is_dist(test):
         r["rank_s"] = [x["rank_s"] for x in ranks]
-        r["peak_gpu_gib"] = max(x["peak_gpu_gib"] for x in ranks)
         if loader_of(test) == "streamer" and "[Distributed]" not in err + out:
             warnings.append("the streamer logged no [Distributed] line")
     read = ranks[0].get("disk_read_gib")

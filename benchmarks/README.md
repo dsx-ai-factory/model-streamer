@@ -351,11 +351,12 @@ comes one entry per test:
   "gibps_max": 5.3,
   "cpu_s_per_gib": 0.21,
   "peak_rss_gib": 3.4,
+  "peak_gpu_gib": 15.2,
   "fs_strategy": ["io_uring_direct"],
   "speedup": 3.61,
   "ceiling": {"name": "h2d_pinned", "gibps": 6.0, "pct": 86.8, "nearest": "h2d_pinned"},
   "runs": [
-    {"load_s": 2.931, "gibps": 5.21, "cpu_s": 3.2, "peak_rss_gib": 3.4}
+    {"load_s": 2.931, "gibps": 5.21, "cpu_s": 3.2, "peak_rss_gib": 3.4, "peak_gpu_gib": 15.2}
   ]
 }
 ```
@@ -369,12 +370,31 @@ comes one entry per test:
 - A run carries `errors` (wrong data) or `warnings` (for example a cache that
   was not cold) only when it has some. A run that gave no result is
   `{"failed": "..."}`.
-- A distributed run adds `rank_s` (each rank's time) and `peak_gpu_gib`.
-  Its `cpu_s` is summed over the ranks and `peak_rss_gib` is the largest
+- A run to one GPU or to the ranks' GPUs adds `peak_gpu_gib`: the most GPU
+  memory the load held at once. That is PyTorch's peak reserve
+  (`max_memory_reserved`, which counts the allocator's cached blocks too), or,
+  when it is more, PyTorch's reserve at the end of the load plus what the
+  GPU then had in use outside PyTorch's allocator (CUDA streams, a loader's
+  communicator, other C++ allocations). The GPU's use is counted by the CUDA
+  driver (`cudaMemGetInfo`), or by NVML through `pynvml` where the driver call
+  fails, both before and after the clock, never during it. Where neither can
+  count it, `peak_gpu_gib` is PyTorch's alone. Memory allocated outside
+  PyTorch and freed before the load ends is not seen: catching it would take
+  sampling during the load. The count is the whole GPU's, so another process
+  using the GPU during the run is in it. A run to host memory has no
+  `peak_gpu_gib`. The test's `peak_gpu_gib` is the largest over its runs, and
+  is the `gpu GiB` column of the table `bench.py` prints.
+- A distributed run adds `rank_s` (each rank's time). Its `cpu_s` is summed
+  over the ranks, and `peak_rss_gib` and `peak_gpu_gib` are the largest
   rank's.
+- A vLLM run has no `peak_gpu_gib`: the engine takes most of the GPU for its
+  KV cache. It keeps vLLM's own `gpu_gib` for the weights and `kv_cache_gib`
+  instead.
 
 With `--log-dir`, each run's log also holds the measured process's full
-record, including page faults and per-thread system time.
+record, including page faults, per-thread system time and, for a GPU run,
+`gpu_outside_torch_gib` (what the GPU held at the end outside PyTorch's
+allocator, `null` where it could not be counted).
 
 ## Layout
 

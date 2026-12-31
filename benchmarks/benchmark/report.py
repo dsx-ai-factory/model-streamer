@@ -23,6 +23,8 @@ def summarize(name, runs, model, strategies, profile, remote):
         if model["gib"] and all("cpu_s" in r for r in good):
             s.update(cpu_s_per_gib=round(statistics.median(r["cpu_s"] for r in good) / model["gib"], 2),
                      peak_rss_gib=max(r["peak_rss_gib"] for r in good))
+        if all("peak_gpu_gib" in r for r in good):
+            s["peak_gpu_gib"] = max(r["peak_gpu_gib"] for r in good)
         if all("download_s" in r for r in good):
             s["download_s"] = round(statistics.median(r["download_s"] for r in good), 2)
         for key in ("startup_s", "model_load_s", "kv_cache_gib"):
@@ -49,7 +51,7 @@ def add_speedups(results):
 def print_table(results, pkgs):
     print(f"\nstreamer: {', '.join(pkgs) or 'not loaded'}")
     print(f"{'test':31s} {'loader':22s} {'load s':>8s} {'GiB/s':>7s} {'speedup':>8s} {'% ceil':>7s} "
-          f"{'cpu s/GiB':>10s} {'rss GiB':>8s}  valid")
+          f"{'cpu s/GiB':>10s} {'rss GiB':>8s} {'gpu GiB':>8s}  valid")
     for s in results:
         if "gibps" not in s:
             print(f"{s['test']:31s} {LOADERS[s['loader']]:22s} FAILED")
@@ -58,7 +60,8 @@ def print_table(results, pkgs):
         print(f"{s['test']:31s} {LOADERS[s['loader']]:22s} {s['load_s']:8.2f} {s['gibps']:7.1f} "
               f"{(str(s['speedup']) + 'x') if 'speedup' in s else 'n/a':>8s} "
               f"{(str(round(c['pct'])) + '%') if c else 'n/a':>7s} "
-              f"{_cell(s.get('cpu_s_per_gib'), '10.2f')} {_cell(s.get('peak_rss_gib'), '8.1f')}  "
+              f"{_cell(s.get('cpu_s_per_gib'), '10.2f')} {_cell(s.get('peak_rss_gib'), '8.1f')} "
+              f"{_cell(s.get('peak_gpu_gib'), '8.1f')}  "
               f"{'yes' if s['ok'] else 'NO'}")
 
 

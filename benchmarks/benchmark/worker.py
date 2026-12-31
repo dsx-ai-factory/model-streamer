@@ -229,6 +229,44 @@ def gpu_names():
     return [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
 
 
+def gpu_used(device):
+    """Bytes in use on the GPU, by PyTorch or not, as the CUDA driver counts them, else as NVML does; None
+    where neither can tell. Either count is the whole device's: other processes on the GPU are in it."""
+    import torch
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+        return total - free
+    except Exception:
+        pass
+    try:
+        return torch.cuda.device_memory_used(device)  # NVML, through pynvml
+    except Exception:
+        return None
+
+
+def gpu_mark(device):
+    """What gpu_peak measures from, taken before the clock: PyTorch's peak is reset, and the GPU's use noted."""
+    import torch
+    torch.cuda.reset_peak_memory_stats(device)
+    return gpu_used(device), torch.cuda.memory_reserved(device)
+
+
+def gpu_peak(device, mark):
+    """What the load took on the GPU, taken after the clock: {"peak_gpu_gib": the most it held at once,
+    "gpu_outside_torch_gib": what it still held at the end outside PyTorch's allocator, or None where the
+    GPU's use cannot be told}. The peak is PyTorch's peak reserve, or its reserve at the end with what is held
+    outside it, when that is more. Memory allocated outside PyTorch and freed before the clock stops is not
+    seen: catching it would take sampling during the load."""
+    import torch
+    used0, reserved0 = mark
+    used1 = gpu_used(device)
+    reserved1 = torch.cuda.memory_reserved(device)
+    outside = None if None in (used0, used1) else max(0, (used1 - used0) - (reserved1 - reserved0))
+    peak = max(torch.cuda.max_memory_reserved(device), reserved1 + (outside or 0))
+    return {"peak_gpu_gib": round(peak / GIB, 2),
+            "gpu_outside_torch_gib": None if outside is None else round(outside / GIB, 2)}
+
+
 def streamer_pkg():
     import runai_model_streamer
     return os.path.dirname(os.path.abspath(runai_model_streamer.__file__))
@@ -279,6 +317,7 @@ def single(a):
 
     held, kept, seen, nbytes = [], {}, {}, 0
     stats = None if is_remote(a.model_dir) else disk_stats(files)
+    gpu0 = gpu_mark(torch.cuda.current_device()) if device == "cuda" else None
     ru0, th0 = resource.getrusage(resource.RUSAGE_SELF), thread_cpu()
     threads0 = set(os.listdir("/proc/self/task"))
     read0 = disk_read(stats)
@@ -292,6 +331,7 @@ def single(a):
     wall = time.perf_counter() - t0
     read1 = disk_read(stats)
     ru1, th1 = resource.getrusage(resource.RUSAGE_SELF), thread_cpu()
+    gpu = gpu_peak(torch.cuda.current_device(), gpu0) if device == "cuda" else {}
     after = quiet(threads0) if getattr(a, "strict", False) else None
 
     sys_by_thread = max(th1[t][1] - th0.get(t, (0, 0))[1] for t in th1)
@@ -307,6 +347,7 @@ def single(a):
         "errors": placement(zip(seen, held), torch.device(device, torch.cuda.current_device())
                             if device == "cuda" else torch.device(device)) + check(seen, kept, expected, where),
     }
+    result.update(gpu)
     result.update(quiet_report(after))
     print("RESULT " + json.dumps(result), flush=True)
     sys.stdout.flush()
@@ -355,6 +396,7 @@ def distributed(a):
     dist.barrier(group=engine)
     dist.barrier(group=lineup)
     torch.cuda.synchronize()
+    gpu0 = gpu_mark(local)
     ru0 = resource.getrusage(resource.RUSAGE_SELF)
     threads0 = set(os.listdir("/proc/self/task"))
     read0 = disk_read(stats)
@@ -371,6 +413,7 @@ def distributed(a):
     wall = time.perf_counter() - t0
     read1 = disk_read(stats)
     ru1 = resource.getrusage(resource.RUSAGE_SELF)
+    gpu = gpu_peak(local, gpu0)
     after = None
     if getattr(a, "strict", False):
         after = quiet(threads0)  # on every rank, so that no rank is validating (reading the files) meanwhile
@@ -384,8 +427,7 @@ def distributed(a):
          "disk_read_gib": None if read0 is None else round((read1 - read0) / GIB, 2),
          "cpu_s": round(ru1.ru_utime + ru1.ru_stime - ru0.ru_utime - ru0.ru_stime, 2),
          "peak_rss_gib": round(ru1.ru_maxrss / (1 << 20), 2),
-         "peak_gpu_gib": round(torch.cuda.max_memory_allocated() / GIB, 2),
-         "pkg": streamer_pkg() if loader == "streamer" else None, "versions": versions(), "gpus": gpu_names(),
+         **gpu, "pkg": streamer_pkg() if loader == "streamer" else None, "versions": versions(), "gpus": gpu_names(),
          "errors": errors, **quiet_report(after)}
     out = [None] * world
     dist.all_gather_object(out, r)
