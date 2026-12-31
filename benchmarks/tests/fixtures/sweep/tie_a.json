@@ -1,0 +1,1 @@
+{"model":{"gib":40.0,"path":"/models/test"},"results":[{"cpu_s_per_gib":0.5,"fs_strategy":["direct"],"gibps":10.0,"gibps_max":10.2,"gibps_min":9.8,"group":"cpu","load_s":4.0,"loader":"streamer","ok":true,"peak_rss_gib":4.0,"runs":[{"cpu_s":20.0,"gibps":10.0,"load_s":4.0,"peak_rss_gib":4.0}],"test":"streamer_cpu"}],"settings":{"env":{"FS_QUEUE_DEPTH":"32"}}}
