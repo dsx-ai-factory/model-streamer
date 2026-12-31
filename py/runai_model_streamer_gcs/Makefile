@@ -7,6 +7,7 @@ PLATFORM := manylinux_2_28_${ARCH}
 PACKAGE_VERSION ?= 0.0.0
 
 .PHONY: build test install_dev_dep clean
+.DEFAULT_GOAL := build
 
 install_dev_dep:
 	pip3 install google-cloud-storage google-auth
