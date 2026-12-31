@@ -94,6 +94,8 @@ class CudaSource:
         import torch
         self.size = size
         self.tensor = torch.randint(0, 256, (size,), dtype=torch.uint8, device=f"cuda:{ordinal}")
+        # The streamer reads on a stream of its own, which does not wait for the fill queued on PyTorch's.
+        torch.cuda.synchronize(ordinal)
         self.address = self.tensor.data_ptr()
         self.device = Device(1, ordinal)
 

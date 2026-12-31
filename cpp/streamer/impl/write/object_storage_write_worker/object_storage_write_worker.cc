@@ -264,14 +264,24 @@ common::ResponseCode ObjectStorageWriteWorker::copy(char * dst, const char * src
         return ret;
     }
 
+    // The driver ends a copy into ordinary memory, which dst is, before the call returns. The waits cover one that does not.
     ret = device->device->event_record(device->event.get(), device->stream);
     if (ret != common::ResponseCode::Success)
     {
-        // The copy is on the stream with no event to mark it, and dst is the plugin's again once this returns.
-        device->device->stream_synchronize(device->stream);
+        // The copy is on the stream with no event to mark it, so the whole stream is waited for.
+        if (device->device->stream_synchronize(device->stream) != common::ResponseCode::Success)
+        {
+            return common::ResponseCode::DeviceDriverError;
+        }
         return ret;
     }
-    return device->device->event_synchronize(device->event.get());
+
+    // DeviceDriverError tells the caller that its source may still be read, as it does for the destination of a read.
+    if (device->device->event_synchronize(device->event.get()) != common::ResponseCode::Success)
+    {
+        return common::ResponseCode::DeviceDriverError;
+    }
+    return common::ResponseCode::Success;
 }
 
 void ObjectStorageWriteWorker::close(const WriteWorkload & workload)

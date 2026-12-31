@@ -325,8 +325,11 @@ int runai_file_streamer_write_open(
 // response per range. An object of the call may have missed its ranges: its commit fails, so discard it.
 //
 // SOURCE DEVICE - one per call, as for reads. For RUNAI_FILE_STREAMER_DEVICE_CUDA the sources are device
-// pointers of that device, and the bytes are copied from the device straight into the upload. A copy that
-// fails answers its range with a device error and fails the object.
+// pointers of that device, and the bytes are copied from the device straight into the upload. The copy
+// runs on a stream of the streamer's own, which does not wait for the caller's streams: work the caller
+// queued on a source must have ended before the call. A copy that fails answers its range with a device
+// error and fails the object. DeviceDriverError may mean a copy is still reading the source: do not free
+// or change it.
 int runai_file_streamer_write_request(
     void * streamer,
     RunaiFileStreamerSubmissionId * out_submission_id /* return parameter */,

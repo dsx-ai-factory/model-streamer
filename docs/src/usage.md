@@ -697,6 +697,8 @@ for (int i = 0; i < 3; ++i)
 The last argument of `runai_file_streamer_write_request` says where the sources are: host memory, or one
 CUDA device (`RUNAI_FILE_STREAMER_DEVICE_CUDA` and its ordinal), in which case the sources are device
 pointers and the bytes are copied from the device straight into the upload. One call names one device.
+The copy does not wait for work queued on the caller's own CUDA streams, so wait for that work before the
+call (in PyTorch, `torch.cuda.synchronize`).
 
 Several objects can be open at once, up to `RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY` (default 8), and one
 `runai_file_streamer_write_request` can carry ranges for several of them. The identity needs

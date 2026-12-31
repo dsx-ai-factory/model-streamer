@@ -247,10 +247,10 @@ TEST_F(WriteWorkerDeviceTest, CopyThatCannotBeWaitedForFailsTheUpload)
     gpu->fail_event_synchronize = true;
 
     write(1, data, {{0, 2000}}, common::Device::cuda(0));
-    EXPECT_EQ(answers(1, 1).at(0), Code::DeviceTransferError);
+    EXPECT_EQ(answers(1, 1).at(0), Code::DeviceDriverError) << "the source may still be read";
 
     close(2, true);
-    EXPECT_EQ(answers(2, 1).at(0), Code::DeviceTransferError);
+    EXPECT_EQ(answers(2, 1).at(0), Code::DeviceDriverError);
     EXPECT_EQ(stored_size(), NOT_STORED);
 }
 
@@ -268,6 +268,22 @@ TEST_F(WriteWorkerDeviceTest, CopyWithoutAnEventFailsTheUploadAfterTheStreamIsDr
 
     close(2, true);
     EXPECT_EQ(answers(2, 1).at(0), Code::DeviceTransferError);
+    EXPECT_EQ(stored_size(), NOT_STORED);
+}
+
+TEST_F(WriteWorkerDeviceTest, CopyWithoutAnEventOnAStreamThatCannotBeDrainedFailsTheUpload)
+{
+    const auto data = utils::random::buffer(2000);
+    total_size = data.size();
+    const auto gpu = device(0);
+    gpu->fail_event_record = true;
+    gpu->fail_stream_synchronize = true;
+
+    write(1, data, {{0, 2000}}, common::Device::cuda(0));
+    EXPECT_EQ(answers(1, 1).at(0), Code::DeviceDriverError) << "the source may still be read";
+
+    close(2, true);
+    EXPECT_EQ(answers(2, 1).at(0), Code::DeviceDriverError);
     EXPECT_EQ(stored_size(), NOT_STORED);
 }
 
