@@ -1343,6 +1343,46 @@ class TestACaughtReadFailureLeavesTheBuildBehind(unittest.TestCase):
         barrier.assert_not_called()
         self.streamer.release_group.assert_called_once_with(poisoned=True)
 
+    def outer_streamer(self):
+        """The whole streamer around the pending build, with storage that refuses the read."""
+        outer = DistributedStreamer()
+        outer.distributed_streamer = self.streamer
+        outer.file_streamer = self.streamer.file_streamer
+        outer.file_streamer.stream_files.side_effect = ValueError("the read was refused")
+        outer.params = builder_params("gloo")
+        outer.params.my_global_rank = 0
+        outer.params.groups_by_ranks = [[0, 1]]
+        outer.params.num_processes_on_node = 2
+        outer.params.set_params = MagicMock()
+        outer.start_group = MagicMock()
+        outer.set_is_distributed = lambda is_distributed, device: setattr(outer, "is_distributed", True)
+        return outer
+
+    def fail_to_start(self, outer):
+        requests = [FileChunks.contiguous(0, "model", 0, [8, 8])]
+        with patch("torch.distributed.get_rank", return_value=0), \
+                self.assertRaisesRegex(ValueError, "the read was refused"):
+            outer.stream_files(requests, None, "cpu", True)
+        self.assertIs(self.streamer.builder, self.build)
+
+    def test_the_exit_abandons_an_unfinished_build_when_the_stream_never_started(self):
+        with patch("torch.distributed.barrier"), self.outer_streamer() as outer:
+            self.fail_to_start(outer)
+        self.assertFalse(self.build.done(), "the exit waited for the build")
+        self.assertEqual(module._abandoned_builds, [self.build])
+        self.assertIsNone(self.streamer.distribution_group)
+
+    def test_the_exit_still_takes_a_finished_build_when_the_stream_never_started(self):
+        with patch("torch.distributed.barrier") as barrier:
+            with self.outer_streamer() as outer:
+                self.fail_to_start(outer)
+                self.hold.set()
+                self.build.wait()
+        self.assertEqual(self.streamer.distribution_group, "built")
+        self.assertEqual(module._abandoned_builds, [])
+        barrier.assert_not_called()
+        self.streamer.release_group.assert_called_once_with(poisoned=True)
+
 
 class TestHowManySlotsAreCopied(unittest.TestCase):
     """DEFAULT_OVERLAP_HOLD minus the ring slot, capped by device_ring_budget."""

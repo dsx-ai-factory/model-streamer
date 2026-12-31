@@ -884,6 +884,8 @@ class DistributedStreamer:
                                                        memory_limit=memory_limit,
                                                        overlap=True)
             except Exception as error:
+                # The exit gets no exception to go by when the caller catches this inside the with block.
+                self.distributed_streamer.is_error = True
                 builder = self.distributed_streamer.builder
                 failure = builder.failure() if builder is not None else None
                 if failure is None:
