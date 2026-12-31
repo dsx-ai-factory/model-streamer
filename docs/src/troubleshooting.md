@@ -102,25 +102,24 @@ storage, so the log says which.
 | `http_status` and exception | Cause | What to check |
 |---|---|---|
 | `404` `NoSuchKey` or `NoSuchBucket` | The bucket or key in the path does not exist at the endpoint the streamer used. | The path, and the endpoint: at `DEBUG` the line `Using environment variable endpoint <url>` shows which one was used. |
-| `403` `InvalidAccessKeyId`, `SignatureDoesNotMatch` or `AccessDenied` | The credentials are wrong or missing, or valid credentials lack permission. `AccessDenied` is what SeaweedFS answered when no credentials were set; AWS also returns it when an IAM policy or the bucket policy denies the read. | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary credentials from STS, as environment variables of the process that streams (#28). If the credentials are only reachable through boto3, for example an SSO or `credential_process` profile, set `RUNAI_STREAMER_NO_BOTO3_SESSION=0` (see [S3 authentication](usage.md#s3-authentication)). If the same credentials can authenticate, check that the principal's IAM policy allows `s3:GetObject` on the objects and `s3:ListBucket` on the bucket, and that the bucket policy does not deny either. Without `s3:ListBucket`, AWS answers a missing key with `403` instead of `404`, and listing a directory fails. |
-| `403` from AWS when you meant another store | The requests went to AWS instead of your endpoint. | Set `AWS_ENDPOINT_URL`, or `AWS_ENDPOINT_URL_S3` when other AWS services must keep their own endpoint. In #39 the trace showed `Endpoint rules engine evaluated the endpoint: https://s3.us-east-1.amazonaws.com/...`; search the trace for `evaluated the endpoint`. The variable used in #39, `RUNAI_STREAMER_S3_ENDPOINT`, is no longer read. In #46 a global `AWS_ENDPOINT_URL` also redirected the STS call that gets web-identity credentials; `AWS_ENDPOINT_URL_S3` alone avoids that. |
+| `403` `InvalidAccessKeyId`, `SignatureDoesNotMatch` or `AccessDenied` | The credentials are wrong or missing, or valid credentials lack permission. `AccessDenied` is what SeaweedFS answered when no credentials were set; AWS also returns it when an IAM policy or the bucket policy denies the read. | Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN` for temporary credentials from STS, as environment variables of the process that streams. If the credentials are only reachable through boto3, for example an SSO or `credential_process` profile, set `RUNAI_STREAMER_NO_BOTO3_SESSION=0` (see [S3 authentication](usage.md#s3-authentication)). If the same credentials can authenticate, check that the principal's IAM policy allows `s3:GetObject` on the objects and `s3:ListBucket` on the bucket, and that the bucket policy does not deny either. Without `s3:ListBucket`, AWS answers a missing key with `403` instead of `404`, and listing a directory fails. |
+| `403` from AWS when you meant another store | The requests went to AWS instead of your endpoint. | Set `AWS_ENDPOINT_URL`, or `AWS_ENDPOINT_URL_S3` when other AWS services must keep their own endpoint. To see where requests went, search the trace for `evaluated the endpoint`, as in `Endpoint rules engine evaluated the endpoint: https://s3.us-east-1.amazonaws.com/...`. The older `RUNAI_STREAMER_S3_ENDPOINT` variable is no longer read. A global `AWS_ENDPOINT_URL` also redirects the STS call that gets web-identity credentials; `AWS_ENDPOINT_URL_S3` alone avoids that. |
 | `-1` with `socket connection refused` | Nothing listens at the endpoint's host and port. | The endpoint URL, its port, and `http` against `https`. |
-| `400` | The store rejected the request. In #46 and #69 the trace showed `Incoming response status: 400 (Bad Request)` and the cause was not found; the maintainers pointed at the storage backend. | Run with `RUNAI_STREAMER_S3_TRACE=1` and read the request and response in the trace. For an S3-compatible store, try the other addressing style: `RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0` sends path-style requests and `1`, the default, virtual-hosted ones (see [S3 compatible storage](usage.md#streaming-from-s3-compatible-storage)). In #81 the suggestion was to leave it at the default for a store whose own examples use virtual-hosted requests. |
+| `400` | The store rejected the request. The trace shows `Incoming response status: 400 (Bad Request)`; the cause is usually in the storage backend. | Run with `RUNAI_STREAMER_S3_TRACE=1` and read the request and response in the trace. For an S3-compatible store, try the other addressing style: `RUNAI_STREAMER_S3_USE_VIRTUAL_ADDRESSING=0` sends path-style requests and `1`, the default, virtual-hosted ones (see [S3 compatible storage](usage.md#streaming-from-s3-compatible-storage)). Leave it at the default for a store whose own examples use virtual-hosted requests. |
 | Timeouts, `5xx`, `408` and `429` | A transient failure that the AWS SDK's own retries did not get past. | Set [`RUNAI_STREAMER_S3_TIMEOUT`](env-vars.md#runai_streamer_s3_timeout) above `0` (default `0`) to retry the failed chunk for up to that many seconds. With it set, these failures are logged at `DEBUG` with `retryable=true`, including the last one, so at the default level only the `Failed to read from file` line shows. |
 
-Other causes found in closed "File access error" issues:
+Other causes of "File access error":
 
-- **CA bundle.** In #46 the store used a private certificate authority, set as `ca_bundle` in `~/.aws/config`. The
-  streamer reads `AWS_CA_BUNDLE`, and the `ca_bundle` setting of the active profile when `AWS_CA_BUNDLE` is unset. A
+- **CA bundle.** A store with a private certificate authority needs its CA bundle, for example as `ca_bundle` in
+  `~/.aws/config`. The streamer reads `AWS_CA_BUNDLE`, and the `ca_bundle` setting of the active profile when `AWS_CA_BUNDLE` is unset. A
   path that does not exist fails with `CA bundle file not found` and the log line `CA cert file not found: <path>`.
-- **Connections closed by the store** (#55). An S3-compatible server (VersityGW) ran with HTTP keep-alive turned off,
-  and the AWS SDK treated the closed connections as errors. Turning keep-alive on in the server fixed it. The same
-  report found a server (s3proxy) that does not compute ETags for files served from disk.
-- **Range header.** In #81 the store answered a range request with a `Content-Range` header the AWS SDK does not
-  accept (`bytes=0-7/...` instead of `bytes 0-7/...`), reported as aws/aws-sdk-cpp#3490. The store fixed it. A range
-  bug in the streamer was fixed in #82 at the same time.
+- **Connections closed by the store.** An S3-compatible server running with HTTP keep-alive turned off closes
+  connections the AWS SDK treats as errors. Turn keep-alive on in the server. Some servers also do not compute ETags
+  for files served from disk.
+- **Range header.** A store that answers a range request with a `Content-Range` header the AWS SDK does not accept
+  (`bytes=0-7/...` instead of `bytes 0-7/...`) fails the read. The fix is in the store.
 
-These causes come from older versions. Check each setting against [the environment variables](env-vars.md).
+Check each setting against [the environment variables](env-vars.md).
 
 ### Every native message
 
@@ -177,30 +176,28 @@ These come from the Python package before or after the native read, not from the
 
 ### Memory
 
-**Process memory stays high while tensors are held** (#45). Under the default `owned=True` a tensor the streamer
+**Process memory stays high while tensors are held.** Under the default `owned=True` a tensor the streamer
 yielded belongs to the caller, and the memory behind it is freed when the caller drops it, not when the streamer
 closes. Holding the tensors of a whole model therefore keeps the model in host memory. `RUNAI_STREAMER_MEMORY_LIMIT`
 bounds only the buffers the streamer has not yet handed over. See [CPU Memory Capping](usage.md#cpu-memory-capping)
 and [RUNAI_STREAMER_MEMORY_LIMIT](env-vars.md#runai_streamer_memory_limit), which also covers the limit under
 distributed streaming and in containers.
 
-**Memory above `RUNAI_STREAMER_MEMORY_LIMIT` when reading object storage** (#68). The limit covers the streamer's
-buffers. In #68 the maintainers explained that the S3 SDK clients and libcurl use memory of their own, which grows
-with the number of clients and is not limited by the streamer; lowering
-[`RUNAI_STREAMER_OBJ_CONCURRENCY`](env-vars.md#runai_streamer_obj_concurrency) lowers it. This was not measured again
-for this page.
+**Memory above `RUNAI_STREAMER_MEMORY_LIMIT` when reading object storage.** The limit covers the streamer's
+buffers. The S3 SDK clients and libcurl use memory of their own, which grows with the number of clients and is not
+limited by the streamer; lowering [`RUNAI_STREAMER_OBJ_CONCURRENCY`](env-vars.md#runai_streamer_obj_concurrency)
+lowers it.
 
 ### Slower than the benchmarks
 
-#13, #31 and #67 asked why a load was slower than the published numbers. The answers in those issues:
+If a load is slower than the published numbers:
 
 - The [benchmarks](benchmarks.md) list the hardware, storage and settings used; compare them with yours, in particular
-  the network bandwidth to object storage (#13).
-- Pass all the files of a model to one `stream_files()` call, which reads them in parallel (#67, see
+  the network bandwidth to object storage.
+- Pass all the files of a model to one `stream_files()` call, which reads them in parallel (see
   [Streaming from multiple files](usage.md#streaming-from-multiple-files)).
 - When many processes load the same model from object storage, use
-  [distributed streaming](usage.md#distributed-streaming) so each one reads only a part and the parts are shared
-  (#31).
+  [distributed streaming](usage.md#distributed-streaming) so each one reads only a part and the parts are shared.
 - The number of concurrent reads is set by [`RUNAI_STREAMER_FS_QUEUE_DEPTH`](env-vars.md#runai_streamer_fs_queue_depth)
   for a file system and [`RUNAI_STREAMER_OBJ_CONCURRENCY`](env-vars.md#runai_streamer_obj_concurrency) for object
   storage.
