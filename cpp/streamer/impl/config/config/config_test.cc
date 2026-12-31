@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -14,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/s3_wrapper/s3_wrapper.h"
@@ -238,6 +240,35 @@ TEST_F(Creation, Zero_Concurrency)
 {
     utils::temp::Env size_("RUNAI_STREAMER_CONCURRENCY", 0);
     EXPECT_THROW(Config(), std::exception);
+}
+
+// A variable that does not parse fails the Config with a message naming the variable and its value.
+TEST_F(Creation, A_Malformed_Variable_Is_Named_In_The_Error)
+{
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        { "RUNAI_STREAMER_CONCURRENCY", "abc" },
+        { "RUNAI_STREAMER_CONCURRENCY", "-1" },
+        { "RUNAI_STREAMER_OBJ_CONCURRENCY", "8x" },
+        { "RUNAI_STREAMER_CHUNK_BYTESIZE", "1MB" },
+        { "RUNAI_STREAMER_FS_REGISTER_BUFFERS", "true" },
+        { "RUNAI_STREAMER_FS_DIRECT_ASYNC", "off" },
+    };
+
+    for (const auto & [name, value] : cases)
+    {
+        utils::temp::Env env(name, value);
+
+        try
+        {
+            Config config;
+            ADD_FAILURE() << name << "=" << value << " was accepted";
+        }
+        catch (const std::exception & e)
+        {
+            EXPECT_NE(std::string(e.what()).find(name + "=" + value + " is"), std::string::npos)
+                << "message: " << e.what();
+        }
+    }
 }
 
 // The queue depth is PARSED, not read as a number, so a per-type value survives into Config.

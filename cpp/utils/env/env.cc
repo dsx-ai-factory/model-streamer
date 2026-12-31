@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -8,7 +9,10 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <limits>
 #include <stdexcept>
+#include <string>
+#include <type_traits>
 
 #include "utils/logging/logging.h"
 
@@ -19,31 +23,69 @@ namespace runai::llm::streamer::utils
 namespace
 {
 
-// std::stoul accepts a NEGATIVE string and wraps it.
+// One parser for every numeric type the environment is read as: int, unsigned long and bool.
 //
-// Measured: "-1" gives 18446744073709551615, and it reports the whole string consumed - so the length
-// check below cannot tell it from a deliberate huge number. Every caller of these overloads wants a
-// count, and no count is negative.
-//
-// Rejected, not defaulted. A wrong value that is quietly replaced is a typo nobody finds.
-// RUNAI_STREAMER_CONCURRENCY=-1 would ask for UINT_MAX threads, and a negative process group size
-// divides Azure concurrency down to one. This throws the same exception "abc" already throws, so
-// runai_file_streamer_start answers InvalidParameterError and the message names the variable.
-unsigned long parse_unsigned(const std::string & variable, const std::string & s)
+// Every failure throws std::invalid_argument naming the variable and the value, so
+// runai_file_streamer_start answers InvalidParameterError and its log says which setting was wrong.
+// Rejected, not defaulted: a wrong value that is quietly replaced is a typo nobody finds.
+template <typename T>
+T parse_value(const std::string & variable, const std::string & s)
 {
-    const auto first = s.find_first_not_of(" \t\n\v\f\r");
+    constexpr bool is_bool = std::is_same_v<T, bool>;
+    constexpr bool is_unsigned = std::is_same_v<T, unsigned long>;
+    const std::string expected = is_bool ? "a boolean (1 or 0)" : "an integer";
 
-    if (first != std::string::npos && s[first] == '-')
+    if constexpr (is_unsigned)
     {
-        throw std::invalid_argument(variable + "=" + s + " is negative, and must be a count");
+        // std::stoul accepts a NEGATIVE string and wraps it, and reports the whole string consumed:
+        // "-1" gives 18446744073709551615, which the length check below cannot tell from a deliberate
+        // huge number. Every unsigned value read here is a count, and no count is negative.
+        const auto first = s.find_first_not_of(" \t\n\v\f\r");
+        if (first != std::string::npos && s[first] == '-')
+        {
+            throw std::invalid_argument(variable + "=" + s + " is negative, and must be a count");
+        }
     }
 
-    std::string::size_type idx;
-    const unsigned long value = std::stoul(s, /* out */ &idx);
+    using Number = std::conditional_t<is_unsigned, unsigned long, int>;
 
-    ASSERT(idx == s.size()) << "Failed parsing string '" << s << "' as an integer";
+    std::string::size_type idx = 0;
+    Number number = 0;
 
-    return value;
+    try
+    {
+        if constexpr (is_unsigned)
+        {
+            number = std::stoul(s, /* out */ &idx);
+        }
+        else
+        {
+            number = std::stoi(s, /* out */ &idx);
+        }
+    }
+    catch (const std::out_of_range &)
+    {
+        if constexpr (is_bool)
+        {
+            throw std::invalid_argument(variable + "=" + s + " is not " + expected);
+        }
+        else
+        {
+            throw std::invalid_argument(variable + "=" + s + " is out of range (at most " +
+                                        std::to_string(std::numeric_limits<T>::max()) + ")");
+        }
+    }
+    catch (const std::invalid_argument &)
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not " + expected);
+    }
+
+    if (idx != s.size() || (is_bool && number != 0 && number != 1))
+    {
+        throw std::invalid_argument(variable + "=" + s + " is not " + expected);
+    }
+
+    return static_cast<T>(number);
 }
 
 } // namespace
@@ -71,10 +113,7 @@ bool try_getenv<int>(const std::string & variable, /* out */ int & i)
         return false;
     }
 
-    std::string::size_type idx;
-    i = std::stoi(s, /* out */ &idx);
-
-    ASSERT(idx == s.size()) << "Failed parsing string '" << s << "' as an integer";
+    i = parse_value<int>(variable, s);
 
     return true;
 }
@@ -88,7 +127,7 @@ bool try_getenv<unsigned long>(const std::string & variable, /* out */ unsigned 
         return false;
     }
 
-    i = parse_unsigned(variable, s);
+    i = parse_value<unsigned long>(variable, s);
 
     return true;
 }
@@ -96,13 +135,13 @@ bool try_getenv<unsigned long>(const std::string & variable, /* out */ unsigned 
 template <>
 bool try_getenv<bool>(const std::string & variable, /* out */ bool & b)
 {
-    int i;
-    if (!try_getenv<int>(variable, /* out */ i))
+    std::string s;
+    if (!try_getenv<std::string>(variable, /* out */ s))
     {
         return false;
     }
 
-    /* out */ b = static_cast<bool>(i);
+    /* out */ b = parse_value<bool>(variable, s);
     return true;
 }
 
@@ -129,25 +168,19 @@ std::string getenv<std::string>(const std::string & variable)
 template <>
 int getenv<int>(const std::string & variable)
 {
-    std::string::size_type idx;
-    const auto s = getenv<std::string>(variable);
-    int i = std::stoi(s, /* out */ &idx);
-
-    ASSERT(idx == s.size()) << "Failed parsing string '" << s << "' as an integer";
-
-    return i;
+    return parse_value<int>(variable, getenv<std::string>(variable));
 }
 
 template <>
 unsigned long getenv<unsigned long>(const std::string & variable)
 {
-    return parse_unsigned(variable, getenv<std::string>(variable));
+    return parse_value<unsigned long>(variable, getenv<std::string>(variable));
 }
 
 template <>
 bool getenv<bool>(const std::string & variable)
 {
-    return static_cast<bool>(getenv<int>(variable));
+    return parse_value<bool>(variable, getenv<std::string>(variable));
 }
 
 template <>
@@ -160,12 +193,7 @@ int getenv<int>(const std::string & variable, int def)
         return def;
     }
 
-    std::string::size_type idx;
-    int i = std::stoi(raw, /* out */ &idx);
-
-    ASSERT(idx == raw.size()) << "Failed parsing string '" << raw << "' as an integer";
-
-    return i;
+    return parse_value<int>(variable, raw);
 }
 
 template <>
@@ -178,13 +206,15 @@ unsigned long getenv<unsigned long>(const std::string & variable, unsigned long 
         return def;
     }
 
-    return parse_unsigned(variable, raw);
+    return parse_value<unsigned long>(variable, raw);
 }
 
 template <>
 bool getenv<bool>(const std::string & variable, bool def)
 {
-    return static_cast<bool>(getenv<int>(variable, static_cast<int>(def)));
+    bool b = def;
+    try_getenv<bool>(variable, /* out */ b);
+    return b;
 }
 
 template <>

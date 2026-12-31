@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <stdexcept>
+#include <string>
 
 #include "posix_io/alignment/alignment.h"
 
@@ -24,6 +26,18 @@ namespace runai::llm::streamer::impl
 namespace
 {
 
+// A zero read from the environment is rejected here, where the variable is known. The ASSERTs in the
+// constructor catch it too, but by then nothing says which variable or value it came from.
+unsigned long nonzero(unsigned long value, const char * variable)
+{
+    if (value == 0)
+    {
+        throw std::invalid_argument(std::string(variable) + "=0 is not allowed, and must be a positive number");
+    }
+
+    return value;
+}
+
 // Object storage: the specific variable when set, then the legacy one, then the default. Resolved on
 // PRESENCE - getenv with a default cannot tell "unset" from "set to the default", so the legacy
 // variable could never take precedence over a default of its own.
@@ -32,11 +46,13 @@ unsigned resolve_obj_concurrency()
     unsigned long configured = 0;
     if (utils::try_getenv("RUNAI_STREAMER_OBJ_CONCURRENCY", configured))
     {
-        return Config::to_concurrency(configured, "RUNAI_STREAMER_OBJ_CONCURRENCY");
+        return Config::to_concurrency(nonzero(configured, "RUNAI_STREAMER_OBJ_CONCURRENCY"),
+                                      "RUNAI_STREAMER_OBJ_CONCURRENCY");
     }
 
-    return Config::to_concurrency(utils::getenv<unsigned long>("RUNAI_STREAMER_CONCURRENCY",
-                                                               Config::default_s3_concurrency),
+    return Config::to_concurrency(nonzero(utils::getenv<unsigned long>("RUNAI_STREAMER_CONCURRENCY",
+                                                                       Config::default_s3_concurrency),
+                                          "RUNAI_STREAMER_CONCURRENCY"),
                                   "RUNAI_STREAMER_CONCURRENCY");
 }
 
@@ -279,7 +295,8 @@ Config::FsSettings Config::resolve_fs_settings()
     unsigned long legacy = 0;
     if (utils::try_getenv("RUNAI_STREAMER_CONCURRENCY", legacy))
     {
-        const auto concurrency = to_concurrency(legacy, "RUNAI_STREAMER_CONCURRENCY");
+        const auto concurrency = to_concurrency(nonzero(legacy, "RUNAI_STREAMER_CONCURRENCY"),
+                                                "RUNAI_STREAMER_CONCURRENCY");
 
         LOG(DEBUG) << "File system settings from RUNAI_STREAMER_CONCURRENCY=" << legacy
                    << ", because RUNAI_STREAMER_FS_QUEUE_DEPTH is unset";
@@ -297,10 +314,14 @@ Config::Config(bool enforce_minimum /* = true */) :
 Config::Config(FsSettings fs, bool enforce_minimum) :
     Config(fs.concurrency,
            resolve_obj_concurrency(),
-           utils::getenv<size_t>("RUNAI_STREAMER_CHUNK_BYTESIZE", common::s3::S3ClientWrapper::default_chunk_bytesize),
-           utils::getenv<size_t>("RUNAI_STREAMER_CHUNK_BYTESIZE", min_fs_sync_read_block_bytesize),
+           nonzero(utils::getenv<size_t>("RUNAI_STREAMER_CHUNK_BYTESIZE",
+                                         common::s3::S3ClientWrapper::default_chunk_bytesize),
+                   "RUNAI_STREAMER_CHUNK_BYTESIZE"),
+           nonzero(utils::getenv<size_t>("RUNAI_STREAMER_CHUNK_BYTESIZE", min_fs_sync_read_block_bytesize),
+                   "RUNAI_STREAMER_CHUNK_BYTESIZE"),
            enforce_minimum,
-           utils::getenv<size_t>("RUNAI_STREAMER_FS_CHUNK_BYTESIZE", default_fs_async_chunk_bytesize),
+           nonzero(utils::getenv<size_t>("RUNAI_STREAMER_FS_CHUNK_BYTESIZE", default_fs_async_chunk_bytesize),
+                   "RUNAI_STREAMER_FS_CHUNK_BYTESIZE"),
            std::move(fs.depth),
            utils::getenv<std::string>("RUNAI_STREAMER_FS_STRATEGY", default_fs_strategy_candidates),
            utils::getenv<unsigned long>("RUNAI_STREAMER_S3_TIMEOUT", 0UL),

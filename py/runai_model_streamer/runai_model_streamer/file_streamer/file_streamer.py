@@ -14,7 +14,7 @@ from runai_model_streamer.libstreamer.libstreamer import (
     runai_set_credentials,
     runai_request,
     runai_response,
-    runai_response_str,
+    RunaiStreamerLibraryException,
     runai_list_files,
 )
 from runai_model_streamer.libstreamer import RUNAI_FILE_STREAMER_DEVICE_CPU
@@ -740,9 +740,7 @@ class FileStreamer:
                 # any per-sub-range error fails the whole stream (fail-fast); the finally below then
                 # drains every live submission, not just this one
                 if ret != SUCCESS_ERROR_CODE:
-                    raise ValueError(
-                        f"Could not receive response from libstreamer due to: {runai_response_str(ret)}"
-                    )
+                    raise RunaiStreamerLibraryException("Could not receive response from libstreamer due to", ret)
 
                 file_id, range_index, range_buffer = self.requests_iterator.get_global_file_and_range(
                     request, file_relative_index, range_relative_index
@@ -896,9 +894,7 @@ class FileStreamer:
                     self.reported_done.add(submission_id)
 
                 if ret != SUCCESS_ERROR_CODE:
-                    raise ValueError(
-                        f"Could not receive response from libstreamer due to: {runai_response_str(ret)}"
-                    )
+                    raise RunaiStreamerLibraryException("Could not receive response from libstreamer due to", ret)
 
                 received[submission_id] = received.get(submission_id, 0) + 1
                 if received[submission_id] == request.num_ranges:

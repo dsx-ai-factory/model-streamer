@@ -15,6 +15,8 @@
 #include <vector>
 #include <chrono>
 #include <set>
+#include <thread>
+#include <utility>
 
 #include "common/response_code/response_code.h"
 #include "common/submission/submission_id.h"
@@ -272,6 +274,41 @@ TEST(Creation, Invalid_Parameter)
         auto res = runai_file_streamer_start(&streamer);
         EXPECT_EQ(res, static_cast<int>(common::ResponseCode::InvalidParameterError));
         EXPECT_EQ(streamer, nullptr);
+    }
+}
+
+// A rejected configuration is logged with the variable and value that caused it.
+TEST(Creation, Invalid_Parameter_Is_Logged)
+{
+    // The logging switches are read per thread when the thread starts, so start runs on a new thread.
+    utils::temp::Env to_stderr("RUNAI_STREAMER_LOG_TO_STDERR", "1");
+    utils::temp::Env level("RUNAI_STREAMER_LOG_LEVEL", "ERROR");
+
+    // Both take precedence over RUNAI_STREAMER_CONCURRENCY, which is then never read.
+    utils::temp::UnsetEnv fs_queue_depth("RUNAI_STREAMER_FS_QUEUE_DEPTH");
+    utils::temp::UnsetEnv obj_concurrency("RUNAI_STREAMER_OBJ_CONCURRENCY");
+
+    for (const auto & [name, value] : std::vector<std::pair<std::string, std::string>>{
+             { "RUNAI_STREAMER_CONCURRENCY", "abc" },
+             { "RUNAI_STREAMER_CONCURRENCY", "-1" },
+             { "RUNAI_STREAMER_CONCURRENCY", "0" },
+             { "RUNAI_STREAMER_OBJ_CONCURRENCY", "0" },
+             { "RUNAI_STREAMER_CHUNK_BYTESIZE", "0" },
+             { "RUNAI_STREAMER_FS_CHUNK_BYTESIZE", "0" },
+             { "RUNAI_STREAMER_CONCURRENCY", "99999999999999999999" },
+             { "RUNAI_STREAMER_FS_REGISTER_BUFFERS", "true" } })
+    {
+        utils::temp::Env env(name, value);
+        void * streamer = nullptr;
+        int res = -1;
+
+        ::testing::internal::CaptureStderr();
+        std::thread([&] { res = runai_file_streamer_start(&streamer); }).join();
+        const auto log = ::testing::internal::GetCapturedStderr();
+
+        EXPECT_EQ(res, static_cast<int>(common::ResponseCode::InvalidParameterError));
+        EXPECT_EQ(streamer, nullptr);
+        EXPECT_NE(log.find(name + "=" + value), std::string::npos) << "log: " << log;
     }
 }
 

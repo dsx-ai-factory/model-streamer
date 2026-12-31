@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Sandeep Vijayarao
 # SPDX-License-Identifier: Apache-2.0
 
 from runai_model_streamer.libstreamer import (
@@ -12,6 +13,11 @@ from typing import Callable, Dict, List, Optional, Tuple
 import ctypes
 import logging
 
+from runai_model_streamer.log_level.log_level import (
+    RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME,
+    RUNAI_STREAMER_LOG_TO_STDERR_ENV_VAR_NAME,
+)
+
 log = logging.getLogger(__name__)
 
 from runai_model_streamer.s3_utils.s3_utils import (
@@ -23,6 +29,7 @@ FINISHED_ERROR_CODE = 1
 # common::ResponseCode::FileAccessError / TimedOut (see cpp/common/response_code/response_code.h)
 FILE_ACCESS_ERROR_CODE = 2
 TIMED_OUT_ERROR_CODE = 16
+
 
 # Widths of the C types the range arrays are converted to (unsigned num_ranges, size_t offsets/sizes,
 # void* destinations). ctypes wraps out-of-range values silently, so runai_request range-checks against
@@ -62,18 +69,14 @@ def runai_set_credentials(
     keys_arr, values_arr, num_params = _credentials_param_arrays(s3_credentials)
     error_code = dll.fn_runai_set_credentials(streamer, keys_arr, values_arr, num_params)
     if error_code != SUCCESS_ERROR_CODE:
-        raise ValueError(
-            f"Could not set credentials in libstreamer due to: {runai_response_str(error_code)}"
-        )
+        raise RunaiStreamerLibraryException("Could not set credentials in libstreamer due to", error_code)
 
 def runai_start() -> t_streamer:
     streamer = t_streamer(0)
     error_code = dll.fn_runai_start(ctypes.byref(streamer))
     if error_code != SUCCESS_ERROR_CODE:
         # Changed from Exception to ValueError
-        raise ValueError(
-            f"Could not open streamer in libstreamer due to: {runai_response_str(error_code)}"
-        )
+        raise RunaiStreamerLibraryException("Could not open streamer in libstreamer due to", error_code)
     return streamer
 
 
@@ -211,9 +214,7 @@ def runai_request(
         RunaiFileStreamerDevice(device_type, device_id),
     )
     if error_code != SUCCESS_ERROR_CODE:
-        raise ValueError(
-            f"Could not send runai_request to libstreamer due to: {runai_response_str(error_code)}"
-        )
+        raise RunaiStreamerLibraryException("Could not send runai_request to libstreamer due to", error_code)
     return submission_id.value
 
 
@@ -256,8 +257,40 @@ def runai_response(
     )
 
 
+# Appended to failures reported by the native library: its message names the error class only, and
+# the storage backend's own error (exception, message, HTTP status) is in the native log.
+NATIVE_LOG_HINT = (
+    f"set {RUNAI_STREAMER_LOG_TO_STDERR_ENV_VAR_NAME}=1 and {RUNAI_STREAMER_LOG_LEVEL_ENV_VAR_NAME}=DEBUG "
+    "to see the underlying error in the streamer log"
+)
+
+
 def runai_response_str(response_code: int) -> str:
-    return dll.fn_runai_response_str(response_code)
+    message = dll.fn_runai_response_str(response_code)
+    return message.decode("utf-8", errors="replace") if isinstance(message, bytes) else message
+
+
+def runai_failure_reason(response_code: int) -> str:
+    """The native message for a failed call, with a pointer to the native log."""
+    return f"{runai_response_str(response_code)} ({NATIVE_LOG_HINT})"
+
+
+class RunaiStreamerLibraryException(ValueError):
+    """A call into the native streamer library failed.
+
+    response_code is the RunaiFileStreamerResponseCode the library returned
+    (cpp/streamer/api/streamer/response_code.h), and the message is `prefix`, then the library's
+    message for that code and a pointer to the native log. A ValueError, so handlers that catch
+    ValueError still catch it."""
+
+    def __init__(self, prefix: str, response_code: int):
+        super().__init__(f"{prefix}: {runai_failure_reason(response_code)}")
+        self._prefix = prefix
+        self.response_code = response_code
+
+    def __reduce__(self):
+        # The prefix, not the message: the message would get the reason a second time.
+        return (type(self), (self._prefix, self.response_code))
 
 
 def runai_fs_readers_per_mount(streamer, paths: List[str]) -> int:
@@ -283,9 +316,8 @@ def runai_fs_readers_per_mount(streamer, paths: List[str]) -> int:
     # condition of the world; here the only codes are a handle or a pointer this binding got wrong,
     # and a malformed setting is already refused where the streamer starts.
     if error_code != 0:
-        raise ValueError(
-            f"Could not read the readers per mount from libstreamer due to: "
-            f"{runai_response_str(error_code)}")
+        raise RunaiStreamerLibraryException(
+            "Could not read the readers per mount from libstreamer due to", error_code)
 
     # Success while writing nothing is a broken promise: the library answers at least one on every
     # path. Substituting a value here would hide that, and a zero sizes a ring of nothing.
@@ -383,6 +415,4 @@ def runai_list_files(
     if callback_error:
         raise callback_error[0]
     if error_code != SUCCESS_ERROR_CODE:
-        raise ValueError(
-            f"runai_list_files failed: {runai_response_str(error_code)}"
-        )
+        raise RunaiStreamerLibraryException("runai_list_files failed", error_code)
