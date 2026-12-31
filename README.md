@@ -73,6 +73,8 @@ See the [documentation overview](docs/README.md) for the data flow and supported
 application framework, and [benchmarks](docs/src/benchmarks.md) for measurements
 and their test conditions.
 
+If a load fails, start from the error message in [Troubleshooting](docs/src/troubleshooting.md).
+
 ## Usage
 Install the package
 ```bash
