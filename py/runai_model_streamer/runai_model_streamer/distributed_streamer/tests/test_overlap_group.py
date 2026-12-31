@@ -1097,7 +1097,7 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
         streamer = self.streamer(fills, copies=3, builder=FakeBuilder(polls_left=10))
         with self.patched(), \
                 patch.object(module, "aligned_device_buffer",
-                             side_effect=torch.cuda.OutOfMemoryError("no room")):
+                             side_effect=torch.OutOfMemoryError("no room")):
             self.tensors(streamer)
 
         self.assertEqual(self.handed_over(), [0, 1])
