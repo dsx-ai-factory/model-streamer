@@ -334,6 +334,8 @@ outside those three trees, including common, POSIX I/O, and utility tests.
 The core job on each architecture also runs `make ci-test-python`, installing only
 its core wheel and Python test dependencies before running unit and distributed
 tests. Python feedback therefore does not wait for the cloud backend builds.
+The S3, GCS, and Azure jobs run `make ci-test-python` too: each installs the SDK
+of its backend and runs the unit tests of its own Python package.
 
 After both component build matrices succeed, two integration jobs download their
 matching wheels and run `make ci-test-integration` on native AMD64 and ARM64

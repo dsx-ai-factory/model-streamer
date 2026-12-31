@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "common/response/response.h"
@@ -148,7 +149,10 @@ ResponseCode_t obj_manager_get_client(
     ObjectClientHandle_t* out_client_handle
 );
 
-/** Returns a borrowed client to its owning manager for reuse. */
+/**
+ * Returns a borrowed client to its owning manager for reuse. BusyError for a client whose upload has not
+ * ended: the client stays borrowed, and the caller calls this again after the done_callback of that upload.
+ */
 ResponseCode_t obj_release_client(ObjectClientHandle_t client_handle);
 
 /**
@@ -195,11 +199,67 @@ ResponseCode_t obj_wait_for_completions(
 /**
  * Stops this manager and its clients, waking completion waiters and refusing new borrows.
  * Cancellation is best effort; completions may still arrive for reads already in flight.
+ * An upload that is running is not ended: its caller ends it by returning OBJECT_WRITE_FAILED from
+ * source_callback. obj_upload_start returns FinishedError after the stop.
  */
 ResponseCode_t obj_manager_stop(ObjectManagerHandle_t manager);
 
 /** Destroys an idle manager; BusyError leaves it intact while clients are borrowed or being created. */
 ResponseCode_t obj_destroy_manager(ObjectManagerHandle_t manager);
+
+// --- Features ---
+// The entry points below come in groups, one for each feature. A plugin supports a feature when it has
+// every entry point of the group; a plugin that lacks any of them is loaded without the feature.
+
+// --- Feature: write (obj_manager_get_write_client, obj_upload_start) ---
+
+// Copies the next bytes of the object, in order, into destination and returns how many it copied.
+// It may block until it has length bytes. Fewer than length ends an object whose size was not given, and
+// fails the upload of one whose size was given. OBJECT_WRITE_FAILED aborts the upload. An upload that
+// is aborted stores nothing. Called on a thread of the plugin.
+using ObjectWriteSource_t = size_t (*)(void* source_context, char* destination, size_t length);
+constexpr size_t OBJECT_WRITE_FAILED = static_cast<size_t>(-1);
+
+// Called once when the upload ended, on a thread of the plugin: Success when the object is stored. After
+// a failure the object is not stored, unless the store completed the upload and its answer was lost.
+// RetryableFileAccessError when sending the same object again may succeed, as after a failure of the network
+// or of the store. FileAccessError when it would fail again: the store refused the request, or the source
+// of the upload failed or gave fewer bytes than total_size.
+using ObjectWriteDone_t = void (*)(void* done_context, ResponseCode_t result);
+
+/**
+ * Like obj_manager_get_client, for a client that uploads. A manager never hands such a client
+ * to obj_manager_get_client. Released with obj_release_client, and only after the done_callback of an
+ * upload it has started.
+ */
+ResponseCode_t obj_manager_get_write_client(
+    ObjectManagerHandle_t manager,
+    ObjectBackendHandle_t backend_handle,
+    const ObjectClientConfig_t* client_initial_config,
+    ObjectClientHandle_t* out_client_handle
+);
+
+/**
+ * Starts the upload of one object and returns. A client runs one upload at a time: BusyError
+ * until the done_callback of the upload before.
+ * - client_handle - a client from obj_manager_get_write_client
+ * - path - full URI of the object
+ * - total_size - size of the object in bytes, or 0 when it is not known. An object of unknown size is
+ *   uploaded in parts of a fixed size, and fails late when it needs more parts than the store allows
+ *   (S3: 10,000 parts of RUNAI_STREAMER_S3_WRITE_PART_SIZE).
+ * - source_callback - called for the bytes of the object, never after done_callback
+ * - done_callback - called once if this returns success, possibly before it returns; not called otherwise
+ * The object is not visible before the upload is complete.
+ */
+ResponseCode_t obj_upload_start(
+    ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    ObjectWriteSource_t source_callback,
+    void* source_context,
+    ObjectWriteDone_t done_callback,
+    void* done_context
+);
 
 // --- File Listing ---
 

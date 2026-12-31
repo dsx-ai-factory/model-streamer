@@ -14,6 +14,7 @@
 #include <aws/core/http/Scheme.h>
 #include <aws/s3-crt/model/GetObjectRequest.h>
 #include <aws/s3-crt/model/ListObjectsV2Request.h>
+#include <aws/s3-crt/model/PutObjectRequest.h>
 
 #include <cstring>
 #include <algorithm>
@@ -23,6 +24,7 @@
 
 #include "common/backend_api/object_storage/object_storage.h"
 #include "s3/client/client.h"
+#include "s3/source_stream/source_stream.h"
 
 #include "common/exception/exception.h"
 
@@ -115,7 +117,8 @@ bool parse_use_virtual_addressing(const char * value)
     throw common::Exception(common::ResponseCode::InvalidParameterError);
 }
 
-S3ClientBase::S3ClientBase(const common::backend_api::ObjectClientConfig_t & config) :
+S3ClientBase::S3ClientBase(const common::backend_api::ObjectClientConfig_t & config, bool write) :
+    common::IClient(write),
     _endpoint(convert(config.endpoint_url)),
     _chunk_bytesize(config.default_storage_chunk_size)
 {
@@ -201,11 +204,12 @@ bool S3ClientBase::verify_credentials(const common::backend_api::ObjectClientCon
             _use_virtual_addressing == other._use_virtual_addressing);
 }
 
-S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config) :
-    S3ClientBase(config),
+S3Client::S3Client(const common::backend_api::ObjectClientConfig_t & config, bool write) :
+    S3ClientBase(config, write),
     _stop(false),
     _application_retries_enabled(utils::getenv<unsigned long>("RUNAI_STREAMER_S3_TIMEOUT", 0UL) > 0),
     _zero_copy(utils::getenv<bool>("RUNAI_STREAMER_S3_ZERO_COPY", true)),
+    _client_config(write),
     _responder(nullptr)
 {
     if (!_zero_copy)
@@ -420,6 +424,82 @@ common::backend_api::ResponseCode_t S3Client::async_read(const char* path,
     });
 
     return _stop ? common::ResponseCode::FinishedError : common::ResponseCode::Success;
+}
+
+common::ResponseCode S3Client::upload_start(const char* path, size_t total_size,
+                                            common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
+                                            common::backend_api::ObjectWriteDone_t done_callback, void* done_context)
+{
+    if (!write_client() || path == nullptr || source_callback == nullptr || done_callback == nullptr)
+    {
+        return common::ResponseCode::InvalidParameterError;
+    }
+
+    if (_stop)
+    {
+        return common::ResponseCode::FinishedError;
+    }
+
+    const auto uri = common::s3::StorageUri(path);
+
+    Aws::S3Crt::Model::PutObjectRequest request;
+    request.SetBucket(Aws::String(uri.bucket));
+    request.SetKey(Aws::String(uri.path));
+    if (total_size != 0)
+    {
+        request.SetContentLength(static_cast<long long>(total_size));
+    }
+    const auto body = Aws::MakeShared<SourceStream>("RunaiUpload", source_callback, source_context, total_size);
+    request.SetBody(body);
+    if (_client_config.write_checksum != Aws::S3Crt::Model::ChecksumAlgorithm::NOT_SET)
+    {
+        request.SetChecksumAlgorithm(_client_config.write_checksum);
+    }
+
+    const auto handler =
+        [done_callback, done_context, body, uploading = _uploading, name = std::string(path)](const Aws::S3Crt::S3CrtClient *,
+                                                                 const Aws::S3Crt::Model::PutObjectRequest &,
+                                                                 const Aws::S3Crt::Model::PutObjectOutcome & outcome,
+                                                                 const std::shared_ptr<const Aws::Client::AsyncCallerContext> &)
+        {
+            auto result = common::ResponseCode::Success;
+            if (!outcome.IsSuccess())
+            {
+                const auto & err = outcome.GetError();
+                const int http_status = static_cast<int>(err.GetResponseCode());
+                const int error_type = static_cast<int>(err.GetErrorType());
+
+                // An upload that its own source failed fails again when it is sent again, whatever the client reports.
+                const bool source_failed = body->buffer.failed();
+                const bool retryable = !source_failed && application_retryable_error(err.ShouldRetry(), http_status, error_type);
+                LOG(ERROR) << "Failed to upload " << name << " " << err.GetExceptionName() << ": " << err.GetMessage()
+                           << " (http_status=" << http_status << ", error_type=" << error_type
+                           << ", source_failed=" << (source_failed ? "true" : "false")
+                           << ", retryable=" << (retryable ? "true" : "false") << ")";
+                result = retryable ? common::ResponseCode::RetryableFileAccessError : common::ResponseCode::FileAccessError;
+            }
+            // Before the callback: its receiver may start the client's next upload from it.
+            uploading->store(false);
+            done_callback(done_context, result);
+        };
+
+    if (_uploading->exchange(true))
+    {
+        LOG(ERROR) << "Cannot upload " << path << ": the client has an upload that has not ended";
+        return common::ResponseCode::BusyError;
+    }
+
+    try
+    {
+        _client->PutObjectAsync(request, handler);
+    }
+    catch (...)
+    {
+        _uploading->store(false);
+        throw;
+    }
+
+    return common::ResponseCode::Success;
 }
 
 void S3Client::stop()

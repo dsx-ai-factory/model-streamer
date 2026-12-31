@@ -17,8 +17,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <thread>
 
 #include "common/s3_credentials/s3_credentials.h"
 
@@ -89,6 +91,17 @@ std::atomic<size_t> __mock_max_events_per_wait{0};
 // tolerates the sentinel rather than treating handle 0 as an unknown completion.
 std::atomic<bool> __mock_append_finished_sentinel{false};
 common::backend_api::ObjectShutdownPolicy_t __shutdown_policy = common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT;
+
+std::set<common::backend_api::ObjectClientHandle_t> __mock_write_clients;
+std::map<common::backend_api::ObjectClientHandle_t, std::thread> __mock_upload_threads;
+// Upload threads left for a later teardown, because the call that would join them came from their own done callback.
+std::vector<std::thread> __mock_chained_upload_threads;
+std::set<common::backend_api::ObjectClientHandle_t> __mock_uploading;
+std::map<std::string, std::string> __mock_objects;
+size_t __mock_uploads = 0;
+size_t __mock_upload_part_size = 1024 * 1024;
+common::ResponseCode __mock_upload_failure = common::ResponseCode::Success;
+size_t __mock_upload_failure_after = static_cast<size_t>(-1);
 
 std::vector<std::pair<std::string, size_t>> __mock_files;
 common::backend_api::ResponseCode_t __mock_list_files_response = common::ResponseCode::Success;
@@ -246,11 +259,12 @@ void runai_mock_s3_stop()
     __gate_cv.notify_all();
 }
 
-common::backend_api::ResponseCode_t obj_manager_get_client(
+static common::backend_api::ResponseCode_t get_client(
     common::backend_api::ObjectManagerHandle_t manager,
     common::backend_api::ObjectBackendHandle_t backend_handle,
     const common::backend_api::ObjectClientConfig_t* client_initial_config,
-    common::backend_api::ObjectClientHandle_t* out_client_handle)
+    common::backend_api::ObjectClientHandle_t* out_client_handle,
+    bool write)
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
 
@@ -271,7 +285,10 @@ common::backend_api::ResponseCode_t obj_manager_get_client(
     {
         return common::ResponseCode::FinishedError;
     }
-    __backend_windows.at(reinterpret_cast<uintptr_t>(backend_handle)) = __mock_max_inflight_bytes.load();
+    if (!write)
+    {
+        __backend_windows.at(reinterpret_cast<uintptr_t>(backend_handle)) = __mock_max_inflight_bytes.load();
+    }
 
     // capture the credentials/config this client is created with, so tests can verify they arrived from
     // runai_file_streamer_set_credentials through the C++ layer to the plugin. Copy the strings (the config array is the
@@ -295,7 +312,8 @@ common::backend_api::ResponseCode_t obj_manager_get_client(
 
     for (auto client : __mock_unused)
     {
-        if (__client_managers.at(client) == owner && __client_configs.at(client) == __mock_last_client_config)
+        if (__client_managers.at(client) == owner && __client_configs.at(client) == __mock_last_client_config &&
+            (__mock_write_clients.count(client) != 0) == write)
         {
             __mock_unused.erase(client);
             __mock_client_requests[client] = {};
@@ -310,6 +328,10 @@ common::backend_api::ResponseCode_t obj_manager_get_client(
     } while (__mock_clients.count(*out_client_handle) || __mock_unused.count(*out_client_handle));
 
     __mock_clients.insert(*out_client_handle);
+    if (write)
+    {
+        __mock_write_clients.insert(*out_client_handle);
+    }
     __client_managers[*out_client_handle] = owner;
     __client_configs[*out_client_handle] = __mock_last_client_config;
 
@@ -325,6 +347,209 @@ common::backend_api::ResponseCode_t obj_manager_get_client(
     return common::ResponseCode::Success;
 }
 
+common::backend_api::ResponseCode_t obj_manager_get_client(
+    common::backend_api::ObjectManagerHandle_t manager,
+    common::backend_api::ObjectBackendHandle_t backend_handle,
+    const common::backend_api::ObjectClientConfig_t* client_initial_config,
+    common::backend_api::ObjectClientHandle_t* out_client_handle)
+{
+    return get_client(manager, backend_handle, client_initial_config, out_client_handle, false);
+}
+
+common::backend_api::ResponseCode_t obj_manager_get_write_client(
+    common::backend_api::ObjectManagerHandle_t manager,
+    common::backend_api::ObjectBackendHandle_t backend_handle,
+    const common::backend_api::ObjectClientConfig_t* client_initial_config,
+    common::backend_api::ObjectClientHandle_t* out_client_handle)
+{
+    return get_client(manager, backend_handle, client_initial_config, out_client_handle, true);
+}
+
+// The thread of a client's last upload, taken out of the map so that it is joined without the mock lock.
+static std::thread take_upload_thread(common::backend_api::ObjectClientHandle_t client_handle)
+{
+    std::thread thread;
+    const auto found = __mock_upload_threads.find(client_handle);
+    if (found != __mock_upload_threads.end())
+    {
+        thread = std::move(found->second);
+        __mock_upload_threads.erase(found);
+    }
+    return thread;
+}
+
+// Joins the threads, without the mock lock. The calling thread is kept for a later teardown: it cannot join itself.
+static void join_upload_threads(std::vector<std::thread> & threads)
+{
+    for (auto & thread : threads)
+    {
+        if (!thread.joinable())
+        {
+            continue;
+        }
+        if (thread.get_id() != std::this_thread::get_id())
+        {
+            thread.join();
+            continue;
+        }
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+        __mock_chained_upload_threads.push_back(std::move(thread));
+    }
+}
+
+static void run_upload(common::backend_api::ObjectClientHandle_t client_handle, std::string path, size_t total_size,
+                       common::backend_api::ObjectWriteSource_t source_callback, void* source_context,
+                       common::backend_api::ObjectWriteDone_t done_callback, void* done_context,
+                       size_t part_size, common::ResponseCode failure, size_t failure_after)
+{
+    std::string object;
+    auto result = common::ResponseCode::Success;
+    bool ended = false;
+    while (!ended)
+    {
+        if (failure != common::ResponseCode::Success && object.size() >= failure_after)
+        {
+            result = failure;
+            break;
+        }
+
+        const size_t left = total_size == 0 ? part_size : std::min(part_size, total_size - object.size());
+        if (left == 0)
+        {
+            break;
+        }
+
+        const size_t offset = object.size();
+        object.resize(offset + left);
+        const size_t copied = source_callback(source_context, &object[offset], left);
+        if (copied == common::backend_api::OBJECT_WRITE_FAILED || copied > left)
+        {
+            result = common::ResponseCode::FileAccessError;
+            break;
+        }
+        object.resize(offset + copied);
+        ended = copied < left;
+    }
+
+    if (result == common::ResponseCode::Success && failure != common::ResponseCode::Success)
+    {
+        result = failure;
+    }
+    if (result == common::ResponseCode::Success && total_size != 0 && object.size() != total_size)
+    {
+        result = common::ResponseCode::FileAccessError;
+    }
+
+    {
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+        if (result == common::ResponseCode::Success)
+        {
+            __mock_objects[path] = std::move(object);
+        }
+        __mock_uploading.erase(client_handle);
+    }
+    done_callback(done_context, result);
+}
+
+common::backend_api::ResponseCode_t obj_upload_start(
+    common::backend_api::ObjectClientHandle_t client_handle,
+    const char* path,
+    size_t total_size,
+    common::backend_api::ObjectWriteSource_t source_callback,
+    void* source_context,
+    common::backend_api::ObjectWriteDone_t done_callback,
+    void* done_context)
+{
+    std::thread previous;
+    {
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+
+        if (!__mock_write_clients.count(client_handle) || __mock_unused.count(client_handle) ||
+            path == nullptr || source_callback == nullptr || done_callback == nullptr)
+        {
+            LOG(ERROR) << "Mock client " << client_handle << " is not a borrowed write client, or an argument is null";
+            return common::ResponseCode::InvalidParameterError;
+        }
+
+        if (__forced_stop || __client_managers.at(client_handle)->stopped)
+        {
+            return common::ResponseCode::FinishedError;
+        }
+        if (!__mock_uploading.insert(client_handle).second)
+        {
+            return common::ResponseCode::BusyError;
+        }
+        previous = take_upload_thread(client_handle);
+    }
+    std::vector<std::thread> ended;
+    ended.push_back(std::move(previous));
+    join_upload_threads(ended);
+
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    try
+    {
+        // The entry first: a thread that is running must not be dropped by a failure to make its entry.
+        auto & thread = __mock_upload_threads[client_handle];
+        thread = std::thread(run_upload, client_handle, std::string(path), total_size,
+                             source_callback, source_context, done_callback, done_context,
+                             __mock_upload_part_size, __mock_upload_failure, __mock_upload_failure_after);
+    }
+    catch (const std::exception &)
+    {
+        // No upload runs, so no done callback will free the client.
+        __mock_upload_threads.erase(client_handle);
+        __mock_uploading.erase(client_handle);
+        return common::ResponseCode::UnknownError;
+    }
+    ++__mock_uploads;
+    return common::ResponseCode::Success;
+}
+
+int runai_mock_s3_write_clients()
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    return __mock_write_clients.size();
+}
+
+size_t runai_mock_s3_uploads()
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    return __mock_uploads;
+}
+
+void runai_mock_s3_set_upload_part_size(size_t bytes)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __mock_upload_part_size = bytes;
+}
+
+size_t runai_mock_s3_object_size(const char* path)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    const auto found = __mock_objects.find(path);
+    return found == __mock_objects.end() ? static_cast<size_t>(-1) : found->second.size();
+}
+
+size_t runai_mock_s3_read_object(const char* path, char* destination, size_t capacity)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    const auto found = __mock_objects.find(path);
+    if (found == __mock_objects.end())
+    {
+        return 0;
+    }
+    const size_t count = std::min(capacity, found->second.size());
+    std::memcpy(destination, found->second.data(), count);
+    return count;
+}
+
+void runai_mock_s3_fail_uploads(common::backend_api::ResponseCode_t response_code, size_t after_bytes)
+{
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __mock_upload_failure = response_code;
+    __mock_upload_failure_after = after_bytes;
+}
+
 common::backend_api::ResponseCode_t obj_release_client(common::backend_api::ObjectClientHandle_t client_handle)
 {
     const auto guard = std::unique_lock<std::mutex>(__mutex);
@@ -333,6 +558,10 @@ common::backend_api::ResponseCode_t obj_release_client(common::backend_api::Obje
     {
         ASSERT(client_handle) << "No client";
         ASSERT(__mock_client_requests.find(client_handle) != __mock_client_requests.end()) << "Client " << client_handle << " not found";
+        if (__mock_uploading.count(client_handle) != 0)
+        {
+            return common::ResponseCode::BusyError;
+        }
         for (auto request : __mock_client_requests.at(client_handle))
         {
             __mock_failing_requests.erase({client_handle, request});
@@ -555,8 +784,23 @@ void runai_mock_s3_set_destroy_callback(void (*callback)())
 
 common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::ObjectManagerHandle_t manager)
 {
-    const auto guard = std::unique_lock<std::mutex>(__mutex);
     auto owner = static_cast<MockManager *>(manager);
+
+    std::vector<std::thread> uploads;
+    {
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+        uploads.swap(__mock_chained_upload_threads);
+        for (const auto & [client, client_manager] : __client_managers)
+        {
+            if (client_manager == owner && __mock_unused.count(client) != 0)
+            {
+                uploads.push_back(take_upload_thread(client));
+            }
+        }
+    }
+    join_upload_threads(uploads);
+
+    const auto guard = std::unique_lock<std::mutex>(__mutex);
     for (const auto & [client, client_manager] : __client_managers)
     {
         if (client_manager == owner && __mock_unused.count(client) == 0)
@@ -576,6 +820,7 @@ common::backend_api::ResponseCode_t obj_destroy_manager(common::backend_api::Obj
             auto client = it->first;
             ASSERT(__mock_unused.count(client) != 0);
             __mock_clients.erase(client);
+            __mock_write_clients.erase(client);
             __mock_unused.erase(client);
             __mock_client_requests.erase(client);
             __client_configs.erase(client);
@@ -723,7 +968,25 @@ void runai_mock_s3_cleanup()
     __backend_closes.store(0);
     runai_s3_mock_set_backend_shutdown_policy(common::backend_api::OBJECT_SHUTDOWN_POLICY_ON_PROCESS_EXIT);
 
+    std::vector<std::thread> uploads;
+    {
+        const auto guard = std::unique_lock<std::mutex>(__mutex);
+        uploads.swap(__mock_chained_upload_threads);
+        for (auto & [client, upload] : __mock_upload_threads)
+        {
+            uploads.push_back(std::move(upload));
+        }
+        __mock_upload_threads.clear();
+    }
+    join_upload_threads(uploads);
+
     const auto guard = std::unique_lock<std::mutex>(__mutex);
+    __mock_uploading.clear();
+    __mock_objects.clear();
+    __mock_uploads = 0;
+    __mock_upload_part_size = 1024 * 1024;
+    __mock_upload_failure = common::ResponseCode::Success;
+    __mock_upload_failure_after = static_cast<size_t>(-1);
     __destroy_callback = nullptr;
     __open_backend_handles.clear();
     __backend_windows.clear();

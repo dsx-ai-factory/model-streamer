@@ -13,6 +13,9 @@ build:
 
 test:
 	make -C runai_model_streamer test
+	make -C runai_model_streamer_gcs test
+	make -C runai_model_streamer_s3 test
+	make -C runai_model_streamer_azure test
 
 clean:
 	make -C runai_model_streamer clean
