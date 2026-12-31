@@ -28,6 +28,11 @@ double inflight_window_margin()
     return 1.5;
 }
 
+const char* endpoint_url_for_logging(const ObjectClientConfig_t & config)
+{
+    return config.endpoint_url != nullptr ? config.endpoint_url : "(default)";
+}
+
 std::ostream & operator<<(std::ostream & os, const ObjectConfigParam_t & param)
 {
     os << param.key << " : " << param.value;
@@ -36,7 +41,7 @@ std::ostream & operator<<(std::ostream & os, const ObjectConfigParam_t & param)
 
 std::ostream & operator<<(std::ostream & os, const ObjectClientConfig_t & config)
 {
-    os << "endpoint_url: " << config.endpoint_url << ", num_initial_params: " << config.num_initial_params << ", initial_params: ";
+    os << "endpoint_url: " << endpoint_url_for_logging(config) << ", num_initial_params: " << config.num_initial_params << ", initial_params: ";
     for (unsigned i = 0; i < config.num_initial_params; ++i)
     {
         os << " " << config.initial_params[i] << ", ";

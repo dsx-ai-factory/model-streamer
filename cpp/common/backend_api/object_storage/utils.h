@@ -11,6 +11,10 @@
 namespace runai::llm::streamer::common::backend_api
 {
 
+// endpoint_url is null when no endpoint is configured; streaming a null const char*
+// is undefined behavior, so log this instead of the raw pointer.
+const char* endpoint_url_for_logging(const ObjectClientConfig_t & config);
+
 std::ostream & operator<<(std::ostream & os, const ObjectConfigParam_t & param);
 
 std::ostream & operator<<(std::ostream & os, const ObjectClientConfig_t & config);
