@@ -35,6 +35,17 @@ common::ResponseCode MockDevice::bind_thread()
     return fail_bind_thread ? common::ResponseCode::DeviceDriverError : common::ResponseCode::Success;
 }
 
+bool MockDevice::local_cpus(cpu_set_t & cpus) const
+{
+    ++local_cpus_calls;
+    if (!has_local_cpus)
+    {
+        return false;
+    }
+    cpus = local_cpu_set;
+    return true;
+}
+
 common::ResponseCode MockDevice::get_attribute(Attribute, int & value) const
 {
     value = 0;

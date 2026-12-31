@@ -7,6 +7,7 @@
 
 #include <utility>
 
+#include "device/device_affinity.h"
 #include "utils/logging/logging.h"
 
 namespace runai::llm::streamer::impl
@@ -36,6 +37,8 @@ void StreamWaiter::wait_for(Entry && entry)
         code = _device->bind_thread();
         if (code == common::ResponseCode::Success)
         {
+            // Once, with the context: this thread only ever waits on this device's copies.
+            device::bind_thread_near(*_device);
             _thread_bound = true;
         }
         else if (!_bind_failure_logged)

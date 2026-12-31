@@ -7,8 +7,12 @@
 
 #include <unistd.h>
 
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <string>
+#include <utility>
 
 #include "utils/env/env.h"
 #include "utils/logging/logging.h"
@@ -37,6 +41,55 @@ size_t page_size()
 
 } // namespace
 
+bool parse_cpu_list(const std::string & text, cpu_set_t & cpus)
+{
+    // The kernel's list format: "0-47,96-143". Anything else is not a topology this can use.
+    CPU_ZERO(&cpus);
+    size_t pos = 0;
+    bool any = false;
+    while (pos < text.size())
+    {
+        char * end = nullptr;
+        const long first = std::strtol(text.c_str() + pos, &end, 10);
+        if (end == text.c_str() + pos || first < 0)
+        {
+            return false;
+        }
+        long last = first;
+        pos = static_cast<size_t>(end - text.c_str());
+        if (pos < text.size() && text[pos] == '-')
+        {
+            ++pos;
+            last = std::strtol(text.c_str() + pos, &end, 10);
+            if (end == text.c_str() + pos || last < first)
+            {
+                return false;
+            }
+            pos = static_cast<size_t>(end - text.c_str());
+        }
+        for (long cpu = first; cpu <= last && cpu < CPU_SETSIZE; ++cpu)
+        {
+            CPU_SET(static_cast<int>(cpu), &cpus);
+            any = true;
+        }
+        if (pos < text.size() && text[pos] == ',')
+        {
+            ++pos;
+            if (pos == text.size())
+            {
+                return false;
+            }
+            continue;
+        }
+        while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos])))
+        {
+            ++pos;
+        }
+        return pos == text.size() && any;
+    }
+    return any;
+}
+
 PinnedMode pinned_mode()
 {
     const std::string mode = utils::getenv<std::string>("RUNAI_STREAMER_PINNED_MEMORY_MODE", std::string("allocate"));
@@ -51,11 +104,12 @@ PinnedMode pinned_mode()
     return PinnedMode::Allocate;
 }
 
-CudaDevice::CudaDevice(const CudaLib & lib, CUdevice device, CUcontext context, PinnedMode mode) :
+CudaDevice::CudaDevice(const CudaLib & lib, CUdevice device, CUcontext context, PinnedMode mode, std::string sysfs_pci_root) :
     _lib(lib),
     _device(device),
     _context(context),
-    _pinned_mode(mode)
+    _pinned_mode(mode),
+    _sysfs_pci_root(std::move(sysfs_pci_root))
 {
 }
 
@@ -69,6 +123,53 @@ common::ResponseCode CudaDevice::bind_thread()
     return _lib.report(_lib.cuCtxSetCurrent(_context), "cuCtxSetCurrent", common::ResponseCode::DeviceDriverError);
 }
 
+bool CudaDevice::local_cpus(cpu_set_t & cpus) const
+{
+    std::call_once(_local_cpus_once, [this]() {
+        CPU_ZERO(&_local_cpus);
+        _has_local_cpus = query_local_cpus(_local_cpus);
+    });
+    if (!_has_local_cpus)
+    {
+        return false;
+    }
+    cpus = _local_cpus;
+    return true;
+}
+
+bool CudaDevice::query_local_cpus(cpu_set_t & cpus) const
+{
+    int domain = 0;
+    int bus = 0;
+    int slot = 0;
+    if (get_attribute(Attribute::PciDomainId, domain) != common::ResponseCode::Success ||
+        get_attribute(Attribute::PciBusId, bus) != common::ResponseCode::Success ||
+        get_attribute(Attribute::PciDeviceId, slot) != common::ResponseCode::Success)
+    {
+        return false;
+    }
+
+    // The name sysfs gives a PCI function: domain:bus:slot.function. The GPU itself is function 0.
+    char name[32] = {};
+    std::snprintf(name, sizeof(name), "%04x:%02x:%02x.0", static_cast<unsigned>(domain), static_cast<unsigned>(bus), static_cast<unsigned>(slot));
+
+    std::ifstream file(_sysfs_pci_root + "/" + name + "/local_cpulist");
+    std::string list;
+    if (!file || !std::getline(file, list))
+    {
+        return false;
+    }
+
+    cpu_set_t parsed;
+    if (!parse_cpu_list(list, parsed))
+    {
+        return false;
+    }
+
+    cpus = parsed;
+    return true;
+}
+
 common::ResponseCode CudaDevice::get_attribute(Attribute attribute, int & value) const
 {
     CUdevice_attribute name = CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING;
@@ -79,6 +180,15 @@ common::ResponseCode CudaDevice::get_attribute(Attribute attribute, int & value)
             break;
         case Attribute::PageableAccessUsesHostPageTables:
             name = CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES;
+            break;
+        case Attribute::PciDomainId:
+            name = CU_DEVICE_ATTRIBUTE_PCI_DOMAIN_ID;
+            break;
+        case Attribute::PciBusId:
+            name = CU_DEVICE_ATTRIBUTE_PCI_BUS_ID;
+            break;
+        case Attribute::PciDeviceId:
+            name = CU_DEVICE_ATTRIBUTE_PCI_DEVICE_ID;
             break;
     }
     return _lib.report(_lib.cuDeviceGetAttribute(&value, name, _device), "cuDeviceGetAttribute", common::ResponseCode::DeviceDriverError);

@@ -29,6 +29,7 @@ runai_cc_test(
     deps = [
         ":cuda",
         "//utils/temp/env",
+        "//utils/temp/file",
     ],
     # The failure paths log; without a sink the LOG arguments are never built, so the code that
     # formats them is untested.

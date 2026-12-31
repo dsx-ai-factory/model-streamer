@@ -7,6 +7,7 @@
 
 #include <utility>
 
+#include "device/device_affinity.h"
 #include "utils/logging/logging.h"
 
 namespace runai::llm::streamer::impl
@@ -59,6 +60,10 @@ common::ResponseCode FileSystemWorker::staging_for(const Workload & workload, De
         {
             return code;
         }
+
+        // Before the pool pins anything: pinned memory lands on the node of the thread that
+        // allocates it, so this thread has to be near the device first.
+        device::bind_thread_near(*device);
 
         StagingPool::Params params;
         params.buffer_bytesize = _block_bytesize;
