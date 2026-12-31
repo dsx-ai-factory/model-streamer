@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
 # SPDX-License-Identifier: Apache-2.0
 
 """Tests for the parts of the dependency collector that need no network and no container.
@@ -218,7 +219,11 @@ class ScriptTest(unittest.TestCase):
         self.assertIn(".devcontainer/scripts/install-cuda-headers.sh", files)
         found = {(e["name"], e["version"]) for e in static_sources.downloads(util.REPO, compute_hashes=False)}
         self.assertIn(("cuda_cudart", "12.8.57"), found)
-        self.assertIn("azurite", inputs.npm_roots(util.REPO))
+        self.assertIn(("node", "24.24.0"), found)
+        self.assertEqual(inputs.npm_roots(util.REPO)["azurite"]["declared_by"],
+                         [".devcontainer/scripts/azurite/package.json"])
+        self.assertEqual(inputs.npm_roots(util.REPO)["azurite"]["lockfile"],
+                         ".devcontainer/scripts/azurite/package-lock.json")
 
     def test_every_url_ship_key_names_a_download_of_this_repository(self):
         names = {"url:" + e["name"] for e in static_sources.downloads(util.REPO, compute_hashes=False)}
@@ -358,7 +363,7 @@ class InputsTest(unittest.TestCase):
         roots = inputs.apt_roots(util.REPO)
         self.assertIn("python3", roots)
         self.assertIn("vim", roots)
-        self.assertEqual(roots["nodejs"]["categories"], ["test"])
+        self.assertNotIn("nodejs", roots)  # Node.js is a pinned archive download, not an apt package
 
     def test_makefile_installs_are_test_packages(self):
         test = inputs.pip_groups(util.REPO)["test"]

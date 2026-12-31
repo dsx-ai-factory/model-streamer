@@ -75,6 +75,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
 
 # Local storage services used by the integration tests.
 COPY .devcontainer/scripts/install-test-services.sh /tmp/install-test-services.sh
+COPY .devcontainer/scripts/azurite/package.json .devcontainer/scripts/azurite/package-lock.json /opt/azurite/
 RUN bash /tmp/install-test-services.sh "$TARGETARCH"
 
 # CUDA headers only, for compile-time type checking of the driver API. No runtime and no

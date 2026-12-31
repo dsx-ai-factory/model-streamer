@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
 # SPDX-License-Identifier: Apache-2.0
 
 """What the build and the tests ask for, read from the repository files. Nothing here uses the
@@ -154,6 +155,16 @@ def npm_roots(repo):
         for line, packages in dockerfile.npm_packages(read(repo, path), path):
             for package in packages:
                 roots[package] = {"categories": categories_for("npm", package), "declared_by": ["%s:%d" % (path, line)]}
+    # Pinned test services declare their packages in a package.json beside the install
+    # script and install them with `npm ci` from the committed lockfile.
+    for manifest in sorted(glob.glob(os.path.join(repo, SCRIPTS, "*", "package.json"))):
+        path = os.path.relpath(manifest, repo)
+        lockfile = os.path.join(os.path.dirname(path), "package-lock.json")
+        for package in json.loads(read(repo, path)).get("dependencies", {}):
+            roots.setdefault(package, {"categories": categories_for("npm", package), "declared_by": []})
+            roots[package]["declared_by"].append(path)
+            if os.path.exists(os.path.join(repo, lockfile)):
+                roots[package]["lockfile"] = lockfile
     return roots
 
 
