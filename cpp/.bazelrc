@@ -14,8 +14,12 @@ build --force_pic
 ## Overridable: `bazel build -c dbg` still wins, because a command-line flag beats an rc file.
 build --compilation_mode=opt
 
-# Dependencies come from MODULE.bazel (Bzlmod) only; Bazel 8 does not read WORKSPACE.
-# No lockfile is kept: versions are fixed by MODULE.bazel and the registry.
+# Dependencies come from MODULE.bazel (Bzlmod) only. Bazel 8 still defaults
+# --enable_workspace to true (Bazel 9 flips it), so keep legacy WORKSPACE
+# loading off explicitly. No lockfile is kept: versions are fixed by
+# MODULE.bazel and the registry.
+common --enable_bzlmod
+common --noenable_workspace
 common --lockfile_mode=off
 
 # URL rewrites for registry sources that moved (libaio); see the file.
