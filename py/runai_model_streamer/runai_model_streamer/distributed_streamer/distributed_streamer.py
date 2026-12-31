@@ -751,9 +751,11 @@ class DistributedStreamer:
         # the JOB - there is nothing here for the ranks to agree at runtime.
         if self.is_distributed and can_measure_device_memory(device) and backend_name in ("nccl", "xccl"):
             try:
-                inner = self.distributed_streamer
+                # The arms post different collectives, so the choice cannot rest on this rank's builder,
+                # which may not have started. A lost job has no discovery group: that arm then raises
+                # without posting anything.
                 free_memory = (self.agree_free_memory_before_the_group(device)
-                               if inner.builder is not None or (inner.holds_group() and _has_discovery_group())
+                               if _has_discovery_group() or _distribution_is_lost()
                                else self.get_min_device_free_memory(device))
             except Exception:
                 # ONLY a recorded loss of distribution falls back here - the group could not be
@@ -789,8 +791,10 @@ class DistributedStreamer:
                 # released would ask for a new group alone on the next read, and block there until the
                 # timeout. __exit__ releases it, where every rank does so together.
 
-    def start_group(self, device: str) -> None:
-        """Start building the distribution group on a background thread unless already building or held."""
+    def start_group(self, device: str, layout_is_set: bool = False) -> None:
+        """Start building the distribution group on a background thread unless already building or held.
+
+        layout_is_set says the caller has just run set_params, which discovers the ranks itself."""
         inner = self.distributed_streamer
         if inner.builder is not None and inner.builder.job is not _caches_for_this_job():
             inner.abandon_builder()
@@ -798,7 +802,8 @@ class DistributedStreamer:
             return
         device = host_or_device(device)
         try:
-            self.params.set_layout(True)
+            if not layout_is_set:
+                self.params.set_layout(True)
             backend = self._distribution_backend(device)
         except Exception:
             logger.debug("[RunAI Streamer][Distributed] not building the group ahead", exc_info=True)
@@ -855,7 +860,7 @@ class DistributedStreamer:
 
         # check if distributed streaming can be used
         if is_distributed:
-            self.start_group(device)
+            self.start_group(device, layout_is_set=True)
         self.set_is_distributed(is_distributed, device)
 
         if not self.is_distributed:
@@ -1718,7 +1723,13 @@ class _distributedStreamer:
         paths is caught here rather than in a collective its peers never post.
 
         ONE COLLECTIVE PER STREAM, carrying the value and its negation so a single MAX answers both
-        ends."""
+        ends.
+
+        NOT BEFORE THE GROUP IS HELD, so stream_files runs it only without overlap and join_group runs
+        it otherwise. It compares the members of the distribution group, and slot sizes may differ
+        between node groups, so the discovery group could answer only by gathering and slicing. The
+        slots handed over before join_group are this rank's own reads, given to its own caller and
+        broadcast only after this check, so no peer reads a slot it has not covered."""
         if self.distribution_group is None:
             return
 
@@ -2075,6 +2086,7 @@ class _distributedStreamer:
             )
             return None
         copied.copy_(filled.memory)
+        # The event marks this copy, not a broadcast; on another stream the ring would not wait for it.
         done = self.slot_is_free(send_stream)
         # Synchronize before releasing so the ring slot can be refilled immediately.
         if done is not None:
@@ -2373,7 +2385,14 @@ _GROUP_STATE = ("distribution_group", "group_job", "distribution_backend", "grou
 
 
 class _GroupBuilder:
-    """Builds the distribution group on a private _distributedStreamer so the worker does not mutate the caller's instance."""
+    """Builds the distribution group on a private _distributedStreamer so the worker does not mutate the caller's instance.
+
+    THE BUILD HAS NO DEADLINE OF ITS OWN: a device communicator waits for its peers before any work is
+    enqueued, and the group timeout covers only enqueued work, so adopt() can wait forever. What bounds
+    the common case, a peer lost after discovery, is the free-memory vote on the gloo discovery group,
+    which times out and abandons the build. A timeout here could only be taken by every rank together:
+    a rank that gave up alone would leave its peers waiting for a bootstrap that never completes.
+    """
 
     def __init__(self, params: _distributedStreamerParams, device: torch.device) -> None:
         self._streamer = _distributedStreamer(None)
@@ -2406,6 +2425,10 @@ class _GroupBuilder:
             abandoned = self._abandoned
         if abandoned:
             self._retire()
+
+    @property
+    def backend(self) -> str:
+        return self._params.distribution_backend
 
     def done(self) -> bool:
         return not self._thread.is_alive()

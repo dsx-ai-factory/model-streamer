@@ -196,6 +196,36 @@ class TestTheDecisionLeavesTheGroupToTheBuilder(unittest.TestCase):
         job1.events.create_group.assert_not_called()
 
 
+    def test_a_rank_whose_builder_did_not_start_still_agrees_over_the_discovery_group(self):
+        """Its peers did start theirs, so a reduction on the distribution group would strand them all."""
+        job = Job([self.required + 5, self.required], my_rank=0, groups_by_ranks=[[0, 1]])
+        streamer = job.streamer()
+        with job.patched():
+            streamer.set_is_distributed(True, "cuda:0")
+        self.assertTrue(streamer.is_distributed)
+        job.events.all_gather.assert_called_once_with(job.discovery, "cpu")
+        job.events.create_group.assert_not_called()
+
+    def test_a_loss_while_deciding_falls_back_without_creating_a_group(self):
+        """A build can fail between the check for a loss and the vote, taking the discovery group with it."""
+        job = Job([self.required, self.required], my_rank=0, groups_by_ranks=[[0, 1]])
+        streamer = job.streamer()
+        lost = []
+
+        def fail_now(device):
+            lost.append(True)
+            module._group_cache.pop(("discovery",))
+            return True
+
+        with job.patched(), \
+                patch.object(module, "can_measure_device_memory", side_effect=fail_now), \
+                patch.object(module, "_distribution_is_lost", side_effect=lambda: bool(lost)):
+            streamer.set_is_distributed(True, "cuda:0")
+        self.assertFalse(streamer.is_distributed)
+        job.events.all_gather.assert_not_called()
+        job.events.create_group.assert_not_called()
+
+
 class TestJoinGroup(unittest.TestCase):
     def streamer(self):
         streamer = _distributedStreamer(MagicMock())
@@ -225,6 +255,14 @@ class TestJoinGroup(unittest.TestCase):
             streamer.join_group(_distributedStreamerParams())
         streamer.file_streamer.drain_live_submissions.assert_called_once_with()
         self.assertEqual([name for name, _, _ in self.events.mock_calls], ["create_group"])
+
+    def test_a_group_that_matches_the_plan_has_its_slot_size_agreed(self):
+        streamer = self.streamer()
+        with self.patched():
+            streamer.join_group(_distributedStreamerParams())
+        self.assertEqual([name for name, _, _ in self.events.mock_calls], ["create_group", "agree"])
+        streamer.file_streamer.drain_live_submissions.assert_not_called()
+        self.assertFalse(streamer.is_error)
 
     def test_a_failed_join_marks_the_stream_failed(self):
         streamer = self.streamer()
@@ -304,6 +342,15 @@ class TestTheGroupBuilder(unittest.TestCase):
         self.assertIs(target.distribution_group, self.group)
         self.assertEqual(target.group_job, "job")
         self.assertIsNone(builder._streamer.distribution_group, "the group has one holder")
+
+    def test_a_gloo_build_runs_no_warm_up(self):
+        target = _distributedStreamer(MagicMock())
+        with self.patched():
+            builder = _GroupBuilder(builder_params("gloo"), torch.device("cpu"))
+            builder.adopt(target)
+        self.assertEqual(self.events, ["create_group"])
+        self.assertEqual(builder.backend, "gloo")
+        self.assertIs(target.distribution_group, self.group)
 
     def test_adopt_hands_over_the_group_marks_distribution_lost_and_raises_warmup_error(self):
         target = _distributedStreamer(MagicMock())
@@ -709,6 +756,11 @@ class TestStartGroup(unittest.TestCase):
             self.streamer.start_group("cuda")
         module._GroupBuilder.assert_called_once()
 
+    def test_it_does_not_repeat_a_discovery_the_caller_has_just_run(self):
+        self.streamer.start_group("cuda", layout_is_set=True)
+        self.streamer.params.set_layout.assert_not_called()
+        module._GroupBuilder.assert_called_once()
+
     def test_a_pending_builder_from_an_earlier_job_is_abandoned_and_rebuilt_for_this_job(self):
         self.streamer.start_group("cuda")
         stale = self.streamer.distributed_streamer.builder
@@ -760,6 +812,7 @@ class TestTheOuterStream(unittest.TestCase):
         streamer, events = self.streamer()
         streamer.stream_files([], None, "cpu", True)
         self.assertEqual(self.names(events), ["start_group", "decide", "distributed_read"])
+        events.start_group.assert_called_once_with("cpu", layout_is_set=True)
         events.decide.assert_called_once_with()
         self.assertTrue(events.distributed_read.call_args.kwargs["overlap"])
         self.assertEqual(streamer._plain_request, ([], None, "cpu", True, None, None))
@@ -1050,6 +1103,40 @@ class TestOwnSlotsKeepComingWhileTheGroupIsBuilt(unittest.TestCase):
         self.assertEqual(self.handed_over(), [0, 1])
         self.assertEqual(self.events[2:], ["join", ("predicted", (fills[0],), (fills[0],))])
         self.assertEqual(self.source.ahead, [])
+
+    def test_the_copy_is_marked_on_the_send_stream_and_finished_before_the_ring_refills(self):
+        order = []
+
+        class Event:
+            def record(self, stream=None):
+                order.append(("record", stream))
+
+            def synchronize(self):
+                order.append("synchronize")
+
+        support = MagicMock()
+        support.new_event = Event
+        support.current_stream.return_value = "send stream"
+        fills = [early_fill(0), early_fill(2)]
+        streamer = self.streamer(fills, copies=1, builder=FakeBuilder(polls_left=10))
+        release_ahead = self.source.release_ahead
+
+        def released(filled, done=None):
+            order.append("release_ahead")
+            release_ahead(filled, done)
+
+        self.source.release_ahead = released
+        with self.patched(), patch.object(module, "device_support", return_value=support):
+            self.tensors(streamer)
+        self.assertEqual(order[:3], [("record", "send stream"), "synchronize", "release_ahead"])
+
+    def test_a_copy_on_another_stream_than_the_send_is_refused(self):
+        support = MagicMock()
+        support.current_stream.return_value = "another stream"
+        streamer = self.streamer([], copies=1, builder=None)
+        with patch.object(module, "device_support", return_value=support), \
+                self.assertRaisesRegex(ValueError, "moved to another stream"):
+            streamer.copy_out(early_fill(), "send stream")
 
     def test_in_place_caller_mutation_with_owned_false_preserves_copied_and_held_slots(self):
         fills = [early_fill(0), early_fill(2)]

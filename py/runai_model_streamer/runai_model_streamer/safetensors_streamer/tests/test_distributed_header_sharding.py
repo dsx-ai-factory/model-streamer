@@ -194,6 +194,27 @@ class TestDistributedHeaderSharding(unittest.TestCase):
         self.assertEqual(fs_fallback.memory_limits, [0] * 4)
         self.assertEqual([m.tensors_metadata[0].name for m in metas], ["w0", "w1", "w2", "w3"])
 
+    def test_only_a_gloo_build_is_waited_for_before_the_exchange(self):
+        """A gloo build votes on the discovery group the headers are gathered on; a device build does not."""
+        headers = _make_fake_headers(2)
+        paths = list(headers)
+
+        for backend, expected in (("gloo", ["wait", "gather"]), ("nccl", ["gather"])):
+            with self.subTest(backend=backend):
+                events = []
+
+                def gather(output, payload, group=None):
+                    events.append("gather")
+                    raw = headers[paths[1]]
+                    output[:] = [payload, {1: (len(raw), raw)}]
+
+                fs = _FakeHeaderFS(headers)
+                fs.distributed_streamer.builder = SimpleNamespace(
+                    backend=backend, wait=lambda: events.append("wait"))
+                with _distributed(gather):
+                    sp.SafetensorsMetadata.from_files(fs, paths, None)
+                self.assertEqual(events, expected)
+
     def test_fewer_files_than_ranks_skips_header_exchange(self):
         headers = _make_fake_headers(2)
         paths = list(headers)

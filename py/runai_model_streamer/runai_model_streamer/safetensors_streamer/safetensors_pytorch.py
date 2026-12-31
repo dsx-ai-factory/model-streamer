@@ -338,7 +338,8 @@ class SafetensorsMetadata:
 
         worker = fs.distributed_streamer
         builder = getattr(worker, "builder", None)
-        if builder is not None and builder._params.distribution_backend in (None, "gloo"):
+        # A gloo build votes on this same discovery group, and two threads would interleave their collectives.
+        if builder is not None and builder.backend == "gloo":
             builder.wait()
         reusing_group = worker.distribution_group is not None and worker.group_job is dist.group.WORLD
         gathered: List[Any] = [None] * world_size
