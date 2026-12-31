@@ -3,6 +3,7 @@
 
 load(":gcp_repo_test.bzl", "gcp_repo_test_suite")
 load(":headers_only.bzl", "headers_only")
+load("@rules_cc//cc:defs.bzl", "cc_library")
 
 gcp_repo_test_suite(name = "gcp_repo_tests")
 

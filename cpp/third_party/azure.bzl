@@ -3,8 +3,10 @@
 
 """Bazel Skylib module with definitions for building Azure SDK."""
 
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
 def azure_library(name, arch):
-    native.cc_library(
+    cc_library(
         name = name,
         hdrs = native.glob(["%s-azure/include/**/*.*" % arch]),
         includes = [

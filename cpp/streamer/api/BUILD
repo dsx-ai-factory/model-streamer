@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load("//:rules.bzl", "runai_cc_auto_library")
+load("@rules_cc//cc:defs.bzl", "cc_test")
 
 # The headers that ship in the SDK tarball, laid out exactly as they are installed: this directory is
 # the tarball's include/ tree, so packaging copies it rather than rewriting it.
