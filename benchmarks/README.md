@@ -389,6 +389,7 @@ record, including page faults and per-thread system time.
 | `benchmark/files.py` | The model's files and their state in the page cache |
 | `benchmark/profile.py` | Finds or makes the machine profile and scores a test against it |
 | `benchmark/report.py` | Summary per test, the table and the results file |
+| `benchmark/rank.py` | Rank sweep points from their results files, best first |
 | `benchmark/markdown.py` | Results as a Markdown report |
 | `calibration/` | Measures the machine's ceilings, one module per stage: `memory`, `disk`, `gpu`, `s3`, and `host` for the machine's description |
 | `requirements.txt` | The packages the benchmark loads with |

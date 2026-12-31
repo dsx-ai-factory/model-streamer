@@ -1,0 +1,1 @@
+{"model":{"gib":40.0,"path":"/models/test"},"results":[{"group":"cpu","loader":"streamer","ok":false,"runs":[{"failed":"bad fs strategy"}],"test":"streamer_cpu"}],"settings":{"env":{"FS_QUEUE_DEPTH":"64"}}}
