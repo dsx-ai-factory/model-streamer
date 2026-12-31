@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <type_traits>
 
+#include "common/backend_api/object_storage/utils.h"
 #include "common/s3_wrapper/s3_wrapper.h"
 #include "common/s3_credentials/s3_credentials.h"
 #include "common/exception/exception.h"
@@ -513,7 +514,7 @@ void * S3ClientWrapper::create_client(const Params & params, bool write)
     auto ret = get_client(_context->manager_handle(), _context->backend_handle(), &config, &client);
     if (ret != ResponseCode::Success)
     {
-        LOG(ERROR) << "Failed to create S3 client for uri " << *params.uri << " and endpoint " << config.endpoint_url;
+        LOG(ERROR) << "Failed to create S3 client for uri " << *params.uri << " and endpoint " << common::backend_api::endpoint_url_for_logging(config);
         throw Exception(ret);
     }
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);

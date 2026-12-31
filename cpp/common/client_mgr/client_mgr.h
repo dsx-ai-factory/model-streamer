@@ -18,6 +18,7 @@
 
 #include "common/exception/exception.h"
 #include "common/backend_api/object_storage/object_storage.h"
+#include "common/backend_api/object_storage/utils.h"
 #include "utils/logging/logging.h"
 #include "utils/scope_guard/scope_guard.h"
 
@@ -166,7 +167,7 @@ T* ClientMgr<T, ClientType>::borrow(const common::backend_api::ObjectClientConfi
         ++_creating_clients;
     }
 
-    LOG(DEBUG) << "Creating client for endpoint " << config.endpoint_url;
+    LOG(DEBUG) << "Creating client for endpoint " << backend_api::endpoint_url_for_logging(config);
     auto client = create();
 
     const auto guard = std::unique_lock<std::mutex>(_mutex);
