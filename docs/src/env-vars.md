@@ -683,6 +683,8 @@ Usage depends on object storage type
 For S3 it caps the connections each client may open.
 A resource guard, not a throughput control: the CRT already scales connections from the throughput target.
 Set it only to bound resource usage, for example against a file descriptor limit.
+A value below what the CRT would choose (25 at the default target of 10 Gbps) can reduce throughput. A higher
+value has no effect.
 
 For GCS it sets the per-client thread count directly.
 
