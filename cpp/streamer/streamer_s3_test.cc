@@ -610,6 +610,7 @@ TEST_F(StreamerTest, Increase_Insufficient_Fd_Limit)
                             internal_sizes.data());
         }
         EXPECT_EQ(res, static_cast<int>(common::ResponseCode::Success));
+        EXPECT_EQ(utils::get_cur_file_descriptors(), std::min<rlim_t>(concurrency * 256, utils::get_max_file_descriptors()));
 
         runai_file_streamer_end(streamer);
         EXPECT_EQ(verify_mock(), 0);

@@ -26,6 +26,11 @@ Controls how much object-storage work runs at once.
 Each unit is one client. For S3 a client targets 10 gigabits per second, so a concurrency of 8 targets
 80 across the process.
 
+Each client holds open file descriptors: one for each connection, and more on hosts with more CPU cores. On the
+first object storage read, Model Streamer raises the soft limit of the process on open files to 256 for each
+unit if it is lower, and restores it when the streamer ends. It cannot go above the hard limit (`ulimit -Hn`):
+a lower hard limit is used with a warning, and below 64 for each unit the read fails.
+
 When this variable is unset, `RUNAI_STREAMER_CONCURRENCY` supplies the value if it is set.
 
 #### Values accepted
@@ -704,6 +709,10 @@ can grow to 4 GiB at the default `RUNAI_STREAMER_S3_WRITE_TARGET_GBPS` of 50, so
 32 GiB of host memory. A target below 25 at least halves that, and the AWS CRT's own
 `AWS_CRT_S3_MEMORY_LIMIT_IN_GIB` sets the amount for every client of the process, the ones that read
 included.
+
+The first open for writing also raises the soft limit of the process on open files, to 1024 for each object
+that can be open plus what `RUNAI_STREAMER_OBJ_CONCURRENCY` asks for reads: 10240 at the defaults. If the hard
+limit is lower, it is used instead, with a warning.
 
 #### Values accepted
 

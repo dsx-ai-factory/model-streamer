@@ -44,6 +44,37 @@
 namespace runai::llm::streamer::impl
 {
 
+namespace
+{
+
+// A client holds a descriptor for each connection, and also some for each event loop of its own. The number
+// of loops grows with the cores of the host, so these leave room for hosts with many cores.
+constexpr rlim_t fds_per_read_client = 256;
+constexpr rlim_t fds_per_write_client = 1024;
+
+// Reading is refused when the hard limit is below this for each client.
+constexpr rlim_t min_fds_per_read_client = 64;
+
+rlim_t read_fds(const Config & config)
+{
+    return config.s3_concurrency * fds_per_read_client;
+}
+
+// Raises the soft limit up to the hard limit, and never lowers it. Returns nullptr if it is high enough.
+std::unique_ptr<utils::FdLimitSetter> raise_fd_limit(rlim_t desired)
+{
+    const auto current = utils::get_cur_file_descriptors();
+    if (current >= desired)
+    {
+        LOG(DEBUG) << "Process file descriptors limit is " << current << ", at least the " << desired << " that object storage may need";
+        return nullptr;
+    }
+    LOG(INFO) << "Raising the file descriptors soft limit from " << current << " towards " << desired;
+    return std::make_unique<utils::FdLimitSetter>(desired);
+}
+
+} // namespace
+
 Streamer::Streamer() : Streamer(Config())
 {}
 
@@ -613,6 +644,12 @@ common::ResponseCode Streamer::write_open(const std::string & path, size_t total
     handle_s3(0, path);
     _backend_slot->get_or_create(uri);
 
+    // Clients that read count too: they keep their descriptors while idle, and reads may follow.
+    std::call_once(_write_fd_limit_flag, [this]()
+    {
+        _write_fd_limit = raise_fd_limit(read_fds(*_config) + _config->obj_write_concurrency * fds_per_write_client);
+    });
+
     if (const auto ret = _write_sessions.open(path, total_size, out_handle); ret != common::ResponseCode::Success)
     {
         return ret;
@@ -1042,20 +1079,14 @@ common::s3::S3ClientWrapper::Params Streamer::handle_s3(unsigned file_index, con
         // (InsufficientFdLimit) the flag stays unset, so a later submission retries.
         std::call_once(_s3_stream_init_flag, [this]()
         {
-            // adjust fd limit acording to concurrency
-            auto fd_limit = utils::get_cur_file_descriptors();
-            LOG(DEBUG) << "Process file descriptors limit is " << fd_limit << " and concurrency level is " << _config->s3_concurrency;
-            const auto desired_fd_limit = _config->s3_concurrency * 64;
-            if (fd_limit < desired_fd_limit)
+            const rlim_t required_fds = static_cast<rlim_t>(_config->s3_concurrency) * min_fds_per_read_client;
+            const auto max_fds = utils::get_max_file_descriptors();
+            if (max_fds < required_fds)
             {
-                if (desired_fd_limit > utils::get_max_file_descriptors())
-                {
-                    LOG(ERROR) << "Insufficient file descriptors limit " << fd_limit << " for concurrency level " << _config->s3_concurrency << " ; increase fd limit to " << desired_fd_limit << " or higher, depending on your application fd usage";
-                    throw common::Exception(common::ResponseCode::InsufficientFdLimit);
-                }
-                LOG(INFO) << "Increasing fd soft limit to " << desired_fd_limit << " for concurrency level " << _config->s3_concurrency;
-                _fd_limit = std::make_unique<utils::FdLimitSetter>(desired_fd_limit);
+                LOG(ERROR) << "Insufficient file descriptors hard limit " << max_fds << " for concurrency level " << _config->s3_concurrency << " ; increase it to " << read_fds(*_config) << " or higher, depending on your application fd usage";
+                throw common::Exception(common::ResponseCode::InsufficientFdLimit);
             }
+            _fd_limit = raise_fd_limit(read_fds(*_config));
             _s3_stop = std::make_unique<S3Stop>(_backend_slot);
         });
 

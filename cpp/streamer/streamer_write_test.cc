@@ -24,6 +24,7 @@
 
 #include "utils/dylib/dylib.h"
 #include "utils/fail_allocation/fail_allocation.h"
+#include "utils/fdlimit/fdlimit.h"
 #include "utils/random/random.h"
 #include "utils/temp/env/env.h"
 
@@ -625,6 +626,45 @@ TEST_F(StreamerWriteTest, OpenOnAnotherStoreThanTheStreamersIsRefused)
     SubmissionId close_id = 0;
     ASSERT_EQ(close(handle, false, &close_id), Code::Success);
     expect_close(close_id, Code::Success);
+}
+
+TEST_F(StreamerWriteTest, FirstOpenRaisesTheFdLimitForReadsAndWrites)
+{
+    end();
+    const rlim_t low = 600;
+    const utils::FdLimitSetter fd_limit(low);
+    {
+        utils::temp::Env reads("RUNAI_STREAMER_OBJ_CONCURRENCY", "2");
+        utils::temp::Env writes("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", "3");
+        start();
+    }
+    EXPECT_EQ(utils::get_cur_file_descriptors(), low);
+
+    const auto expected = std::min<rlim_t>(2 * 256 + 3 * 1024, utils::get_max_file_descriptors());
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        open(new_path(), 0);
+        EXPECT_EQ(utils::get_cur_file_descriptors(), expected);
+    }
+
+    end();
+    EXPECT_EQ(utils::get_cur_file_descriptors(), low);
+}
+
+TEST_F(StreamerWriteTest, OpenDoesNotLowerTheFdLimit)
+{
+    end();
+    const utils::FdLimitSetter fd_limit(utils::get_max_file_descriptors());
+    const auto high = utils::get_cur_file_descriptors();
+    {
+        utils::temp::Env reads("RUNAI_STREAMER_OBJ_CONCURRENCY", "1");
+        utils::temp::Env writes("RUNAI_STREAMER_OBJ_WRITE_CONCURRENCY", "1");
+        start();
+    }
+
+    open(new_path(), 0);
+    EXPECT_EQ(utils::get_cur_file_descriptors(), high);
+    end();
 }
 
 TEST_F(StreamerWriteTest, OpenLimitCountsUntilTheCloseResponse)
