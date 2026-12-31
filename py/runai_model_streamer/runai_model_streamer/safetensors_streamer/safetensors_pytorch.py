@@ -411,6 +411,11 @@ class SafetensorMetadata:
         self.dtype = safetensorMetadata[SAFETENSORS_DTYPE_KEY]
         self.offsets = Offsets(safetensorMetadata[SAFETENSORS_DATA_OFFSETS_KEY])
 
+        # Worked out once: each is asked for again on every tensor the load hands out.
+        self._storage_shape: Optional[Tuple[int, ...]] = None
+        self._item_count: Optional[int] = None
+        self._element_size: Optional[int] = None
+
         self._validate_shape_consistency()
 
     def _values_per_element(self) -> int:
@@ -424,9 +429,17 @@ class SafetensorMetadata:
 
         Stricter than the safetensors reference, which only requires the total bit count to be a multiple
         of 8: shape [2, 3] passes there, but torch has no shape for 1.5 elements along the last axis."""
+        return list(self.storage_shape())
+
+    def storage_shape(self) -> Tuple[int, ...]:
+        """get_storage_shape, as a tuple that is computed once and shared."""
+        if self._storage_shape is not None:
+            return self._storage_shape
+
         values = self._values_per_element()
         if values == 1:
-            return list(self.shape)
+            self._storage_shape = tuple(self.shape)
+            return self._storage_shape
 
         if not self.shape or self.shape[-1] % values != 0:
             raise ValueError(
@@ -434,7 +447,8 @@ class SafetensorMetadata:
                 f"the last axis, so shape {self.shape} cannot be represented as a torch tensor "
                 f"(the last dimension must be a multiple of {values})."
             )
-        return list(self.shape[:-1]) + [self.shape[-1] // values]
+        self._storage_shape = tuple(self.shape[:-1]) + (self.shape[-1] // values,)
+        return self._storage_shape
 
     def _validate_shape_consistency(self):
         # 1. Calculate total number of torch elements - the packed shape, not the logical one
@@ -459,13 +473,17 @@ class SafetensorMetadata:
         return self.offsets.get_diff()
 
     def get_item_count(self) -> int:
-        count = 1
-        for dim in self.get_storage_shape():
-            count *= dim
-        return count
+        if self._item_count is None:
+            count = 1
+            for dim in self.storage_shape():
+                count *= dim
+            self._item_count = count
+        return self._item_count
 
     def get_element_size(self) -> int:
-        return element_size_of(self.get_torch_dtype())
+        if self._element_size is None:
+            self._element_size = element_size_of(self.get_torch_dtype())
+        return self._element_size
 
     def get_torch_dtype(self) -> torch.dtype:
         # Handle unknown/unsupported dtypes
@@ -532,7 +550,7 @@ def requires_alignment_copy(buffer: Any, tensor_metadata: SafetensorMetadata) ->
 def create_torch_tensor(
     buffer: Any, tensor_metadata: SafetensorMetadata
 ) -> torch.Tensor:
-    storage_shape = tensor_metadata.get_storage_shape()
+    storage_shape = tensor_metadata.storage_shape()
 
     if tensor_metadata.get_item_count() == 0:
         # No data to view, but the buffer is on the requested device. Allocate there too, so an empty
