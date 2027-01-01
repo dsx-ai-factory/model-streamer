@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import sys
 from setuptools import setup, find_packages
 from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
 
@@ -39,7 +40,12 @@ def assert_lib_exists():
             raise FileNotFoundError(f"{lib_path} not found. Aborting build.")
 
 
-assert_lib_exists()
+# Only a wheel build needs the native library; reading metadata (the editable
+# install in `make install_dev_dep`) must work before it is built, and an
+# editable install must not copy the library through data_files either.
+BUILDING_WHEEL = "bdist_wheel" in sys.argv
+if BUILDING_WHEEL:
+    assert_lib_exists()
 setup(
     name="runai-model-streamer-azure",
     version=VERSION,
@@ -48,6 +54,6 @@ setup(
     license_files=("LICENSE", "NOTICE", "SOURCE_OFFER.txt"),
     packages=find_packages(),
     install_requires=["azure-storage-blob", "azure-identity"],
-    data_files=[("/runai_model_streamer/libstreamer/lib/", [LIB])],
+    data_files=[("/runai_model_streamer/libstreamer/lib/", [LIB])] if BUILDING_WHEEL else [],
     cmdclass={"bdist_wheel": bdist_wheel},
 )

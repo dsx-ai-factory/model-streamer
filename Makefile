@@ -110,8 +110,11 @@ ci-test-python:
 ifeq ($(COMPONENT),streamer)
 	$(MAKE) -C py/runai_model_streamer install
 	# Distributed tests use the installed real library; unit tests override it with the mock.
+	# DEV_DEP= because install above already ran install_dev_dep, before installing the
+	# wheel: running it again here would install the package editable over the wheel and
+	# delete the libstreamer.so that STREAMER_LIBRARY points at.
 	library="$$(python3 -c 'from runai_model_streamer.libstreamer import DEFAULT_STREAMER_LIBRARY; print(DEFAULT_STREAMER_LIBRARY)')" && \
-		STREAMER_LIBRARY="$$library" $(MAKE) -C py/runai_model_streamer test
+		STREAMER_LIBRARY="$$library" $(MAKE) -C py/runai_model_streamer test DEV_DEP=
 else
 	$(MAKE) -C py/$(CI_PACKAGE_DIR) test
 endif

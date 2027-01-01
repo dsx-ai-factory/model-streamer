@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import sys
 from setuptools import setup, find_packages
 from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
 
@@ -42,7 +43,8 @@ def assert_lib_exists():
             raise FileNotFoundError(f"{lib_path} not found. Aborting build.")
 
 
-assert_lib_exists()
+if "bdist_wheel" in sys.argv:
+    assert_lib_exists()
 setup(
     name="runai-model-streamer",
     version=VERSION,
@@ -56,6 +58,10 @@ setup(
         "s3": [f"runai_model_streamer_s3=={VERSION}"],
         "gcs": [f"runai_model_streamer_gcs=={VERSION}"],
         "azure": [f"runai_model_streamer_azure=={VERSION}"],
+        # What the Python unit tests need beyond the runtime requirements.
+        # `make install_dev_dep` installs this extra; it is the one place
+        # these test dependencies are declared.
+        "test": ["numpy==1.24.4", "safetensors==0.5.3", "humanize==4.9.0"],
     },
     cmdclass={"bdist_wheel": bdist_wheel},
 )
