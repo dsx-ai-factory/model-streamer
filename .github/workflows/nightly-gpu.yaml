@@ -35,12 +35,12 @@ on:
           - '2'
           - '1'
       vllm_image:
-        description: The vLLM image of the engine-compatibility job. Latest by default, on purpose; the resolved digest is recorded in the run summary, and a tag or digest can be pinned here to bisect a red run.
+        description: The vLLM image of the engine-compatibility job. Latest by default, on purpose; pin a tag here to bisect a red run.
         required: false
         default: vllm/vllm-openai:latest
         type: string
       sglang_image:
-        description: The SGLang image of the engine-compatibility job. Latest by default, on purpose; the resolved digest is recorded in the run summary, and a tag or digest can be pinned here to bisect a red run.
+        description: The SGLang image of the engine-compatibility job. Latest by default, on purpose; pin a tag here to bisect a red run.
         required: false
         default: lmsysorg/sglang:latest
         type: string
@@ -140,25 +140,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The tag names the published baseline; the digest is what this run builds with, so a
-      # republished tag cannot change the image under a run that already resolved it.
-      - name: Resolve the development image digest
-        run: |
-          set -euo pipefail
-          manifest=$(docker buildx imagetools inspect "$CI_IMAGE" --format '{{json .Manifest}}')
-          digest=$(jq -er '
-            select(.mediaType == "application/vnd.oci.image.index.v1+json" or
-                   .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json")
-            | select([.manifests[] | select(.platform.os == "linux") | .platform.architecture]
-                     | index("amd64") != null and index("arm64") != null)
-            | .digest | strings | select(length == 71 and test("^sha256:[0-9a-f]{64}$"))
-          ' <<< "$manifest")
-          resolved="${CI_IMAGE%:*}@$digest"
-          echo "CI_IMAGE_RESOLVED=$resolved" >> "$GITHUB_ENV"
-          printf 'Development image: `%s`\n' "$resolved" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Pull the development image
-        run: docker pull "$CI_IMAGE_RESOLVED"
+        run: docker pull "$CI_IMAGE"
 
       - name: Start the build container
         id: container
@@ -170,7 +153,7 @@ jobs:
             --workdir /workspace \
             --env ARCH --env COMPONENT --env PACKAGE_VERSION="0.0.0+dev.${GITHUB_SHA::7}" \
             --entrypoint sleep \
-            "$CI_IMAGE_RESOLVED" infinity
+            "$CI_IMAGE" infinity
 
       - name: Build libstreamer
         run: docker exec gpu-wheel-build make ci-build-cpp
@@ -400,21 +383,6 @@ jobs:
           name: gpu-test-wheel
           path: ${{ runner.temp }}/wheel
 
-      # The default engine image floats on purpose, so the nightly tests the newest engine.
-      # Resolve it to a digest before use and record it, so a red run can be reproduced with
-      # the exact image it ran, and a tag moved mid-run cannot change it.
-      - name: Resolve the engine image digest
-        run: |
-          set -euo pipefail
-          docker pull "$ENGINE_IMAGE"
-          resolved=$(docker image inspect --format '{{index .RepoDigests 0}}' "$ENGINE_IMAGE")
-          case "$resolved" in
-            *@sha256:*) ;;
-            *) echo "::error::Cannot resolve a digest for $ENGINE_IMAGE" >&2; exit 1 ;;
-          esac
-          echo "ENGINE_IMAGE_RESOLVED=$resolved" >> "$GITHUB_ENV"
-          printf 'Engine image: `%s`\n' "$resolved" >> "$GITHUB_STEP_SUMMARY"
-
       # One workflow step per check from here on, each a docker exec into the container this step starts (the
       # build-wheel job's pattern), so a red run names the failed check in the job's step list. Every step tees into
       # one log for the artifact and the summary; bash with pipefail, so that a step's exit status is the script's
@@ -423,7 +391,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p test-results/engine-compatibility
-          tests/engine_compatibility/run.sh --engine "${{ matrix.engine }}" --image "$ENGINE_IMAGE_RESOLVED" \
+          tests/engine_compatibility/run.sh --engine "${{ matrix.engine }}" --image "$ENGINE_IMAGE" \
             --wheel-dir "$RUNNER_TEMP/wheel" --serve --start 2>&1 | tee "test-results/engine-compatibility/${{ matrix.engine }}.log"
           tests/engine_compatibility/run.sh --engine "${{ matrix.engine }}" --step environment \
             2>&1 | tee -a "test-results/engine-compatibility/${{ matrix.engine }}.log"

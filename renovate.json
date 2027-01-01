@@ -13,7 +13,8 @@
     ".devcontainer/**",
     "py/**",
     "benchmarks/**",
-    ".github/workflows/**"
+    ".github/workflows/**",
+    "tests/gpu/**"
   ],
   "packageRules": [
     {
