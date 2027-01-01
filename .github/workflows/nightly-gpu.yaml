@@ -2,7 +2,9 @@ name: Nightly GPU tests
 
 # Started by nightly-gpu-scheduler.yaml on the schedule, or by hand. Every run of this workflow
 # runs the GPU tests; whether a scheduled night runs at all is the scheduler's decision.
-run-name: Nightly GPU tests${{ inputs.scheduled && ' (scheduled)' || '' }}
+# Only a full run counts as scheduled: a rows filter, a reduced matrix or suite list, or one GPU
+# leaves rows untested, so such a run must not become the scheduler's baseline.
+run-name: Nightly GPU tests${{ inputs.scheduled && !inputs.rows && inputs.matrix == 'full' && inputs.suites == 'streaming,object_storage' && inputs.gpus == '2' && ' (scheduled)' || '' }}
 
 on:
   workflow_dispatch:
@@ -17,6 +19,10 @@ on:
         required: false
         default: true
         type: boolean
+      expected_commit:
+        description: Set by nightly-gpu-scheduler.yaml to the commit it compared. The run fails if the branch has moved since, so the baseline never advances past a commit the scheduler did not decide about. Leave it empty for a manual run.
+        required: false
+        type: string
       matrix:
         description: Which rows the newest-torch leg runs, see tests/gpu/suites/streaming/matrix.py (the oldest-torch leg always runs core).
         required: false
@@ -75,6 +81,17 @@ jobs:
       ARCH: x86_64
       COMPONENT: streamer
     steps:
+      # The other jobs need this one, so failing here fails the run before anything passes.
+      - name: Check the dispatched commit
+        if: ${{ inputs.expected_commit != '' }}
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          if [ "$EXPECTED_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::The branch moved after the scheduler compared $EXPECTED_COMMIT; this run tests $GITHUB_SHA, which the scheduler did not decide about. The next schedule retries."
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:

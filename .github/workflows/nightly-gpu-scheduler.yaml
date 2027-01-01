@@ -39,17 +39,46 @@ jobs:
                    --limit 50 --json headSha,event,displayTitle \
                    --jq '[.[] | select(.event == "schedule" or .displayTitle == "Nightly GPU tests (scheduled)")][0].headSha // ""')
           echo "last successful scheduled run: ${last:-none}; now: $GITHUB_SHA"
+          # A devcontainer change is exercised only once the published image carries it, and a
+          # passing run advances the baseline past that change. Dispatch therefore waits until
+          # the publication started by the newest such change since the baseline has succeeded:
+          # a run that pulled the old image must not count as testing the new one.
+          image_ready() {
+            if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null; then
+              range="$last..$GITHUB_SHA"
+            else
+              range="$GITHUB_SHA"
+            fi
+            changed=$(git log -1 --format=%ct "$range" -- .devcontainer \
+                        .github/workflows/devcontainer.yml .github/workflows/build-devcontainer.yml \
+                        .github/workflows/publish-devcontainer.yml)
+            [ -z "$changed" ] && return 0
+            latest=$(gh run list --workflow build-devcontainer.yml --branch "$GITHUB_REF_NAME" \
+                       --limit 1 --json status,conclusion,createdAt \
+                       --jq '.[0] | [.status, .conclusion // "", .createdAt] | @tsv')
+            IFS="$(printf '\t')" read -r status conclusion created <<EOF2
+          $latest
+          EOF2
+            created_epoch=$(date -u -d "$created" +%s 2>/dev/null || echo 0)
+            if [ "$status" = completed ] && [ "$conclusion" = success ] && [ "$created_epoch" -ge "$changed" ]; then
+              return 0
+            fi
+            echo "Deferred: the devcontainer image for the change at $(date -u -d "@$changed" +%FT%TZ) is not published yet (latest publication: ${status:-none} ${conclusion:-} ${created:-}). The next schedule retries." \
+              >> "$GITHUB_STEP_SUMMARY"
+            return 1
+          }
           # No earlier run, or its commit is gone (a force push): run, with the self-check.
           if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+            image_ready || exit 0
             echo "No usable last successful scheduled run, so the GPU tests run with the self-check." >> "$GITHUB_STEP_SUMMARY"
-            gh workflow run nightly-gpu.yaml --ref "$GITHUB_REF_NAME" -f scheduled=true -f self_check=true
+            gh workflow run nightly-gpu.yaml --ref "$GITHUB_REF_NAME" -f scheduled=true -f self_check=true \
+              -f expected_commit="$GITHUB_SHA"
             exit 0
           fi
-          # What the GPU tests exercise, documentation aside. The devcontainer counts: a change to it
-          # is only exercised once the published image carries it, and comparing against the last
-          # passed commit keeps that change in the diff until a run with the new image passes, so a
-          # run that used the old image is followed by another night that can use the new one.
-          relevant=$(git diff --name-only "$last" "$GITHUB_SHA" -- cpp py tests/gpu .devcontainer \
+          # What the GPU tests exercise, documentation aside: the code, the wheel build (the
+          # Makefile), both test suites and the devcontainer image the wheel is built in.
+          relevant=$(git diff --name-only "$last" "$GITHUB_SHA" -- cpp py Makefile tests/gpu \
+                       tests/engine_compatibility .devcontainer \
                        .github/workflows/nightly-gpu.yaml .github/workflows/nightly-gpu-scheduler.yaml \
                        ':(exclude)*.md')
           if [ -z "$relevant" ]; then
@@ -73,6 +102,11 @@ jobs:
             echo "the test harness changed since $last, so the self-check runs:"; echo "$harness"
             self_check=true
           fi
+          image_ready || exit 0
           echo "Starting the GPU tests at $GITHUB_SHA (self-check: $self_check); last successful scheduled run: $last." \
             >> "$GITHUB_STEP_SUMMARY"
-          gh workflow run nightly-gpu.yaml --ref "$GITHUB_REF_NAME" -f scheduled=true -f self_check="$self_check"
+          # expected_commit binds the run to the commit compared here: if the branch moves before
+          # the dispatch lands, the GPU run fails instead of passing a newer commit whose harness
+          # change never got its self-check decision, and the next schedule retries.
+          gh workflow run nightly-gpu.yaml --ref "$GITHUB_REF_NAME" -f scheduled=true -f self_check="$self_check" \
+            -f expected_commit="$GITHUB_SHA"
