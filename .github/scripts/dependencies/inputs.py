@@ -82,15 +82,35 @@ def devcontainer_features(repo):
     return json.loads(text).get("features", {})
 
 
-def setup_requirements(path):
-    """The install_requires list of a setup.py, read without running it."""
+def _setup_keyword(path, name):
+    """The syntax tree of one keyword argument of the setup() call in a setup.py, or None."""
     with open(path) as f:
         tree = ast.parse(f.read())
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "setup":
             for keyword in node.keywords:
-                if keyword.arg == "install_requires":
-                    return list(ast.literal_eval(keyword.value))
+                if keyword.arg == name:
+                    return keyword.value
+    return None
+
+
+def setup_requirements(path):
+    """The install_requires list of a setup.py, read without running it."""
+    value = _setup_keyword(path, "install_requires")
+    return list(ast.literal_eval(value)) if value is not None else []
+
+
+def setup_extra_requirements(path, extra):
+    """The requirements of one extras_require extra of a setup.py, read without running it.
+    Entries that are not plain strings (our own plugin packages, named with the version)
+    are not external requirements and are left out."""
+    value = _setup_keyword(path, "extras_require")
+    if not isinstance(value, ast.Dict):
+        return []
+    for key, requirements in zip(value.keys, value.values):
+        if isinstance(key, ast.Constant) and key.value == extra:
+            return [entry.value for entry in requirements.elts
+                    if isinstance(entry, ast.Constant) and isinstance(entry.value, str)]
     return []
 
 
@@ -116,17 +136,16 @@ def pip_groups(repo):
     for setup in sorted(glob.glob(os.path.join(repo, "py", "*", "setup.py"))):
         for spec in setup_requirements(setup):
             add("run", spec, os.path.relpath(setup, repo))
+        # The test extra is where a package declares what its tests need beyond
+        # the runtime requirements; `make install_dev_dep` installs it.
+        for spec in setup_extra_requirements(setup, "test"):
+            add("test", spec, os.path.relpath(setup, repo))
     for path in build_files(repo):
         for line, requirements in dockerfile.pip_packages(read(repo, path), path):
             for spec in requirements:
                 name = re.split(r"[<>=!~\[; ]", spec, 1)[0]
                 for category in categories_for("pip", name):
                     add(category, spec, "%s:%d" % (path, line))
-    for requirements in sorted(glob.glob(os.path.join(repo, "py", "*", "requirements*"))):
-        for line in read(repo, requirements).splitlines():
-            spec = line.split("#")[0].strip()
-            if spec:
-                add("test", spec, os.path.relpath(requirements, repo))
     for makefile in sorted(glob.glob(os.path.join(repo, "py", "*", "Makefile"))):
         # The requirement may be quoted: `pip download "torch>=2.6"` keeps the shell from
         # taking `>` as a redirection. The quotes are not part of the requirement.
@@ -137,8 +156,15 @@ def pip_groups(repo):
         for command in re.findall(r"pip3? install\s+([^&\\\n]*)", read(repo, makefile)):
             skip = False
             for token in command.split():
+                token = token.strip("\"'")  # `".[test]"` is quoted for the shell, not a name
                 if skip or token.startswith("-r"):
                     skip = token == "-r"  # the name after -r is a requirements file, listed elsewhere
+                elif token == ".":
+                    # Installing the package itself for its tests: what pip installs
+                    # is the install_requires declared in its setup.py.
+                    setup = os.path.join(os.path.dirname(makefile), "setup.py")
+                    for spec in setup_requirements(setup):
+                        add("test", spec, os.path.relpath(makefile, repo))
                 elif not token.startswith(("-", ".", "$")) and "/" not in token:  # a package name, not a path or a wheel of ours
                     add("test", token, os.path.relpath(makefile, repo))
     for pyproject in sorted(glob.glob(os.path.join(repo, "py", "*", "pyproject.toml"))):

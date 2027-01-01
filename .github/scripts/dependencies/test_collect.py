@@ -369,7 +369,10 @@ class InputsTest(unittest.TestCase):
     def test_pip_groups(self):
         groups = inputs.pip_groups(util.REPO)
         self.assertTrue(any(spec.startswith("boto3") for spec in groups["run"]["specs"]))
-        self.assertIn("numpy==1.24.4", groups["test"]["specs"])
+        self.assertIn("numpy==1.24.4", groups["test"]["specs"])  # the test extra in setup.py
+        self.assertIn("safetensors==0.5.3", groups["test"]["specs"])
+        self.assertEqual(groups["test"]["declared_by"]["safetensors"],
+                         ["py/runai_model_streamer/setup.py"])
         self.assertIn("torch>=2.6", groups["test"]["specs"])  # quoted in the Makefile; the quotes must not survive
         self.assertTrue(groups["test"]["extra_index_urls"])
         self.assertEqual(groups["run"]["declared_by"]["azure-identity"], ["py/runai_model_streamer_azure/setup.py"])

@@ -10,7 +10,10 @@ PACKAGE_VERSION ?= 0.0.0
 .DEFAULT_GOAL := build
 
 install_dev_dep:
-	pip3 install azure-storage-blob azure-identity
+	# Install from this package's own metadata (install_requires in setup.py),
+	# so the dependencies are declared in one place. Editable, so no wheel
+	# (and no native library) is needed to get them.
+	pip3 install -e .
 
 build:
 	python3 setup.py bdist_wheel --plat-name ${PLATFORM}

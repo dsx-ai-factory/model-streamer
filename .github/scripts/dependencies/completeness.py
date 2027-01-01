@@ -27,7 +27,6 @@ READ_BY_THE_COLLECTOR = [
     ".github/workflows/*",
     "py/*/setup.py",
     "py/*/pyproject.toml",
-    "py/*/requirements*",
     "py/*/Makefile",
     "tests/compose*.y*ml",
     "tests/*/compose*.y*ml",

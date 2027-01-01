@@ -16,6 +16,14 @@ STREAMER_REAL_LIB = ../../cpp/bazel-bin/streamer/libstreamer.so
 # fails at once, which looks like a product fault and is not one.
 FS_STRATEGY ?= sync_buffered
 
+# The test targets depend on this to get their dependencies installed first. It is a
+# variable so a caller that has already installed them can pass DEV_DEP= (empty) and
+# skip it: install_dev_dep installs this package editable, which replaces an installed
+# wheel of the same package and deletes the native library inside it. CI installs the
+# wheel and points STREAMER_LIBRARY at that library for test-dist, so it must not run
+# install_dev_dep again after the wheel is in place (see ci-test-python).
+DEV_DEP ?= install_dev_dep
+
 .PHONY: install_dev_dep build mock real test test-unit test-unit-real test-unit-real-installed test-dist clean
 
 # The floor is not a version choice - pip takes the newest CPU wheel for the running
@@ -25,7 +33,7 @@ FS_STRATEGY ?= sync_buffered
 install_dev_dep:
 	python3 -m pip download "torch>=2.6" --index-url https://download.pytorch.org/whl/cpu --no-deps --dest ./dst && \
 	python3 -m pip install ./dst/torch-*.whl && \
-	python3 -m pip install -r requirements.dev && \
+	python3 -m pip install -e ".[test]" && \
 	rm -rf ./dst
 
 build:
@@ -37,7 +45,7 @@ mock:
 real:
 	make -C ../../cpp build
 
-test-unit: mock install_dev_dep
+test-unit: mock $(DEV_DEP)
 	STREAMER_LIBRARY=$(STREAMER_MOCK_LIB) python3 -m unittest discover -b runai_model_streamer
 
 # The same tests against the REAL library instead of the mock.
@@ -51,7 +59,7 @@ test-unit: mock install_dev_dep
 # and a green from it says nothing about io_uring, about O_DIRECT, or about how a read failure is
 # reported. A bug where zero-sized ranges on a missing file returned Success was invisible to the
 # whole suite until these tests ran against the real library.
-test-unit-real: real install_dev_dep
+test-unit-real: real $(DEV_DEP)
 
 # CI supplies STREAMER_REAL_LIB from its installed wheel and has already installed
 # development dependencies via ci-install. Run the identical tests without rebuilding.
@@ -62,7 +70,7 @@ test-unit-real test-unit-real-installed:
 # RUNAI_STREAMER_DIST_TIMEOUT bounds the streamer's own collectives (default 600s): these tests
 # move only kilobytes to a few megabytes, so a broadcast still waiting after two minutes is a rank
 # that never posted it. Tests that exercise the timeout itself override the value with patch.dict.
-test-dist: mock install_dev_dep
+test-dist: mock $(DEV_DEP)
 	RUNAI_STREAMER_DIST_TIMEOUT=120 torchrun --nproc_per_node 2 run_dist_tests.py
 
 # Every Python file must at least PARSE. The distributed tests need torchrun and two GPUs, so

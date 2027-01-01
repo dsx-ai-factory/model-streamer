@@ -1,5 +1,5 @@
 {
- "_comment": "Judgment calls the files themselves cannot tell. `default` applies to any name not listed. Where the declaring file already says (setup.py install_requires = run, requirements.dev = test), this file is not used.",
+ "_comment": "Judgment calls the files themselves cannot tell. `default` applies to any name not listed. Where the declaring file already says (setup.py install_requires = run, the test extra = test), this file is not used.",
  "apt": {
   "default": ["build"],
   "python3": ["build", "test"],
