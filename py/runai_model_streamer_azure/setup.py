@@ -41,8 +41,10 @@ def assert_lib_exists():
 
 
 # Only a wheel build needs the native library; reading metadata (the editable
-# install in `make install_dev_dep`) must work before it is built.
-if "bdist_wheel" in sys.argv:
+# install in `make install_dev_dep`) must work before it is built, and an
+# editable install must not copy the library through data_files either.
+BUILDING_WHEEL = "bdist_wheel" in sys.argv
+if BUILDING_WHEEL:
     assert_lib_exists()
 setup(
     name="runai-model-streamer-azure",
@@ -52,6 +54,6 @@ setup(
     license_files=("LICENSE", "NOTICE", "SOURCE_OFFER.txt"),
     packages=find_packages(),
     install_requires=["azure-storage-blob", "azure-identity"],
-    data_files=[("/runai_model_streamer/libstreamer/lib/", [LIB])],
+    data_files=[("/runai_model_streamer/libstreamer/lib/", [LIB])] if BUILDING_WHEEL else [],
     cmdclass={"bdist_wheel": bdist_wheel},
 )
