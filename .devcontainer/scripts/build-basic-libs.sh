@@ -25,6 +25,7 @@ esac
 
 build_openssl() {
     curl -fsSL -o openssl-${OPENSSL_VERSION}.tar.gz https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz
+    echo "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-${OPENSSL_VERSION}.tar.gz" | sha256sum -c -
     tar zxf openssl-${OPENSSL_VERSION}.tar.gz
     cd openssl-${OPENSSL_VERSION}
 
@@ -40,6 +41,7 @@ build_openssl() {
 
 build_curl() {
     curl -fsSL -o curl-${CURL_DOTTED}.tar.gz https://github.com/curl/curl/releases/download/curl-${CURL_VERSION}/curl-${CURL_DOTTED}.tar.gz
+    echo "879678355aba249bff88332d297dae28c606dbd435720faa52d166c2abf15ef4  curl-${CURL_DOTTED}.tar.gz" | sha256sum -c -
     tar zxf curl-${CURL_DOTTED}.tar.gz
     cd curl-${CURL_DOTTED}
 
@@ -57,6 +59,7 @@ build_curl() {
 
 build_zlib() {
     curl -fsSL -o zlib-${ZLIB_VERSION}.tar.gz https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz
+    echo "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584  zlib-${ZLIB_VERSION}.tar.gz" | sha256sum -c -
     tar zxf zlib-${ZLIB_VERSION}.tar.gz
     cd zlib-${ZLIB_VERSION}
 
@@ -74,6 +77,7 @@ build_zlib() {
 # a few blocks up only because its configure applies --enable-optimize itself; libxml2 does not.
 build_libxml2() {
     curl -fsSL -o libxml2-${LIBXML2_VERSION}.tar.xz https://download.gnome.org/sources/libxml2/${LIBXML2_SERIES}/libxml2-${LIBXML2_VERSION}.tar.xz
+    echo "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821  libxml2-${LIBXML2_VERSION}.tar.xz" | sha256sum -c -
     tar xf libxml2-${LIBXML2_VERSION}.tar.xz
     cd libxml2-${LIBXML2_VERSION}
 
