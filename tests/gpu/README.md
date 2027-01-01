@@ -41,21 +41,25 @@ tests/gpu/
 
 ## Where it runs
 
-The `Nightly GPU tests` workflow (`.github/workflows/nightly-gpu.yaml`) runs at 00:17 UTC on every second day of the month
-(1st, 3rd, ... 31st: the 31st is followed by the 1st), whether or not anything changed. With `workflow_dispatch` it can be run on demand:
+The `Nightly GPU scheduler` workflow (`.github/workflows/nightly-gpu-scheduler.yaml`) runs at 00:17 UTC on every second
+day of the month (1st, 3rd, ... 31st: the 31st is followed by the 1st). It starts the `Nightly GPU tests` workflow
+(`.github/workflows/nightly-gpu.yaml`) only when something the tests exercise changed since the last successful
+scheduled run; on a night with no such change it starts nothing and its summary says so, so a run of the GPU workflow
+always means the GPUs were used. With `workflow_dispatch` the GPU workflow can also be run on demand:
 `gh workflow run nightly-gpu.yaml --ref <branch> [-f matrix=core] [-f seed=N] [-f rows=PREFIX,...] [-f gpus=1]
 [-f suites=streaming,object_storage]` (`matrix` and `rows` are the streaming suite's; `suites` defaults to `streaming`, and
 a run that asks for `object_storage` also builds the S3 plugin and starts the SeaweedFS service, in the newest-torch leg).
 A `rows` filter that matches no row of the newest-torch leg fails it, as a typo would;
 the oldest-torch leg has only the core rows and passes, saying that it has nothing to run (`GPU_ALLOW_EMPTY_ROWS`). `gpus=1`
-(default 2, and always 2 on the schedule) runs on one GPU of the runner and leaves out what needs two, which the log and
+(default 2, and always 2 on a scheduled run) runs on one GPU of the runner and leaves out what needs two, which the log and
 the summary say.
 
 The wheel is built in the repository's published development image (`devcontainer:latest`), which only changes after a
 change of `.devcontainer/` merges and the image is published. A run that happens before the publish builds with the old
 image, and the next night builds with the new one.
 
-The README of the repository shows a badge with the result of the latest scheduled run.
+The README of the repository shows a badge with the result of the latest run. A scheduled run is named
+`Nightly GPU tests (scheduled)`, which tells it from a manual run in the run list.
 
 1. **`build-wheel`** (a CPU runner) builds `libstreamer.so` and the wheel of the streamer from the commit under test,
    in the repository's development image, and uploads the wheel (and, for a run that asks for the `object_storage` suite,
