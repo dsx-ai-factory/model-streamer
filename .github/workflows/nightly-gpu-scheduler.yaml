@@ -1,0 +1,78 @@
+name: Nightly GPU scheduler
+
+# Decides whether the nightly GPU tests run, outside the run it decides about: a run of
+# nightly-gpu.yaml exists only when the GPU tests actually run, so its status badge and the date of
+# its last successful run describe GPU runs and nothing else. A night with no relevant change since
+# the last successful scheduled run starts no GPU run, and this workflow's summary says so.
+on:
+  schedule:
+    - cron: '17 0 */2 * *'   # every second day of the month (1st, 3rd, ... 31st), at 00:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: nightly-gpu-scheduler-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Start the GPU tests when something relevant changed since the last successful scheduled run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The last successful scheduled run: runs started by this scheduler carry the run name
+          # "Nightly GPU tests (scheduled)"; runs from before the split have the schedule event.
+          # A manual run, including one with a rows filter, matches neither and never counts.
+          last=$(gh run list --workflow nightly-gpu.yaml --branch "$GITHUB_REF_NAME" --status success \
+                   --limit 50 --json headSha,event,displayTitle \
+                   --jq '[.[] | select(.event == "schedule" or .displayTitle == "Nightly GPU tests (scheduled)")][0].headSha // ""')
+          echo "last successful scheduled run: ${last:-none}; now: $GITHUB_SHA"
+          # No earlier run, or its commit is gone (a force push): run, with the self-check.
+          if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
+            echo "No usable last successful scheduled run, so the GPU tests run with the self-check." >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run nightly-gpu.yaml --ref "$GITHUB_REF_NAME" -f scheduled=true -f self_check=true
+            exit 0
+          fi
+          # What the GPU tests exercise, documentation aside. The devcontainer counts: a change to it
+          # is only exercised once the published image carries it, and comparing against the last
+          # passed commit keeps that change in the diff until a run with the new image passes, so a
+          # run that used the old image is followed by another night that can use the new one.
+          relevant=$(git diff --name-only "$last" "$GITHUB_SHA" -- cpp py tests/gpu .devcontainer \
+                       .github/workflows/nightly-gpu.yaml .github/workflows/nightly-gpu-scheduler.yaml \
+                       ':(exclude)*.md')
+          if [ -z "$relevant" ]; then
+            echo "Skipped: nothing the GPU tests exercise changed since the last successful scheduled run at $last." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Changed since $last:"; echo "$relevant"
+          # The self-check of the test's own checks (faults injected on purpose, see
+          # tests/gpu/tests_entrypoint.sh) runs when the test harness changed since that run: the
+          # test of the streaming suite, what it checks with (the bytes and CRC32 of a tensor, the
+          # shapes, the drills, the rows, the generator), and what runs it (the harness).
+          harness=$(git diff --name-only "$last" "$GITHUB_SHA" -- tests/gpu/suites/streaming/test_synthetic_models.py \
+                      tests/gpu/suites/streaming/drills.py tests/gpu/suites/streaming/gen_models.py \
+                      tests/gpu/suites/streaming/matrix.py tests/gpu/suites/streaming/real_model.py \
+                      tests/gpu/suites/streaming/suite.sh tests/gpu/harness/gpu_harness tests/gpu/harness/common.sh \
+                      tests/gpu/harness/suites.sh tests/gpu/tests_entrypoint.sh tests/gpu/run.sh tests/gpu/compose.yaml \
+                      .github/workflows/nightly-gpu.yaml)
+          self_check=false
+          if [ -n "$harness" ]; then
+            echo "the test harness changed since $last, so the self-check runs:"; echo "$harness"
+            self_check=true
+          fi
+          echo "Starting the GPU tests at $GITHUB_SHA (self-check: $self_check); last successful scheduled run: $last." \
+            >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run nightly-gpu.yaml --ref "$GITHUB_REF_NAME" -f scheduled=true -f self_check="$self_check"

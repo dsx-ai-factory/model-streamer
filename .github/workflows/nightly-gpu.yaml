@@ -1,10 +1,22 @@
 name: Nightly GPU tests
 
+# Started by nightly-gpu-scheduler.yaml on the schedule, or by hand. Every run of this workflow
+# runs the GPU tests; whether a scheduled night runs at all is the scheduler's decision.
+run-name: Nightly GPU tests${{ inputs.scheduled && ' (scheduled)' || '' }}
+
 on:
-  schedule:
-    - cron: '17 0 */2 * *'   # every second day of the month (1st, 3rd, ... 31st), at 00:17 UTC
   workflow_dispatch:
     inputs:
+      scheduled:
+        description: Set by nightly-gpu-scheduler.yaml when it starts a scheduled run. The run name carries it, so the scheduler and the badge can tell a scheduled run from a manual one. Leave it off for a manual run.
+        required: false
+        default: false
+        type: boolean
+      self_check:
+        description: End the newest-torch leg with the self-check of the test's own checks. The scheduler sets it when the test harness changed since the last successful scheduled run.
+        required: false
+        default: true
+        type: boolean
       matrix:
         description: Which rows the newest-torch leg runs, see tests/gpu/suites/streaming/matrix.py (the oldest-torch leg always runs core).
         required: false
@@ -48,65 +60,15 @@ on:
 permissions:
   contents: read
   packages: read
-  actions: read
 
 concurrency:
   group: nightly-gpu-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  # Decides whether the run ends with the self-check. Every run runs the GPU tests, scheduled or manual.
-  changes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      self_check: ${{ steps.decide.outputs.self_check }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Decide whether the test harness changed since the last scheduled run
-        id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-        run: |
-          # self_check: whether the run ends with the self-check of the test's own checks (faults injected on purpose, see
-          # tests/gpu/tests_entrypoint.sh). It runs on every manual run, and on a scheduled run when the test harness changed.
-          if [ "$EVENT" != schedule ]; then
-            echo "self_check=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          last=$(gh run list --workflow nightly-gpu.yaml --event schedule --status success --limit 1 \
-                   --json headSha --jq '.[0].headSha // ""')
-          echo "last successful scheduled run: ${last:-none}; now: $GITHUB_SHA"
-          # No earlier run, or its commit is gone (a force push): with the self-check.
-          if [ -z "$last" ] || ! git cat-file -e "$last^{commit}" 2>/dev/null; then
-            echo "self_check=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The code that the self-check exercises: the test of the streaming suite, what it checks with (the bytes and CRC32
-          # of a tensor, the shapes, the drills, the rows, the generator), and what runs it (the harness).
-          harness=$(git diff --name-only "$last" "$GITHUB_SHA" -- tests/gpu/suites/streaming/test_synthetic_models.py \
-                      tests/gpu/suites/streaming/drills.py tests/gpu/suites/streaming/gen_models.py \
-                      tests/gpu/suites/streaming/matrix.py tests/gpu/suites/streaming/real_model.py \
-                      tests/gpu/suites/streaming/suite.sh tests/gpu/harness/gpu_harness tests/gpu/harness/common.sh \
-                      tests/gpu/harness/suites.sh tests/gpu/tests_entrypoint.sh tests/gpu/run.sh tests/gpu/compose.yaml \
-                      .github/workflows/nightly-gpu.yaml)
-          if [ -n "$harness" ]; then
-            echo "the test harness changed since $last, so the self-check runs:"; echo "$harness"
-            echo "self_check=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "self_check=false" >> "$GITHUB_OUTPUT"
-          fi
-
   # The wheel of the streamer, built from the commit under test in the repository's development image, on a CPU runner.
   # The GPU jobs install it into a clean CUDA container, the way a user installs the package.
   build-wheel:
-    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -184,7 +146,7 @@ jobs:
   # supports (torch>=2.0) with the core rows. The versions in between are not run.
   gpu-tests:
     name: GPU tests (${{ matrix.name }})
-    needs: [changes, build-wheel]
+    needs: [build-wheel]
     runs-on:
       group: nv-gpu-amd64-t4-2gpu
       labels: linux-amd64-gpu-t4-latest-2
@@ -264,16 +226,16 @@ jobs:
         env:
           GPU_SEED: ${{ inputs.seed || github.run_id }}
           # The suites of the run: a manual run may ask for more, and only the newest-torch leg runs them (the oldest-torch
-          # leg is about the torch of the streaming suite). inputs is empty on the schedule trigger (no manual dispatch),
-          # so the scheduled run falls back to the same default as a plain manual run: streaming and object_storage.
+          # leg is about the torch of the streaming suite). The scheduler passes no suites, so a scheduled run gets the
+          # same default as a plain manual run: streaming and object_storage.
           SUITES: ${{ matrix.newest && (inputs.suites || 'streaming,object_storage') || 'streaming' }}
           MATRIX: ${{ matrix.newest && (inputs.matrix || matrix.rows) || matrix.rows }}
           ROWS: ${{ inputs.rows }}
-          SELF_CHECK: ${{ matrix.newest && needs.changes.outputs.self_check || 'false' }}
+          SELF_CHECK: ${{ matrix.newest && inputs.self_check || 'false' }}
           TORCH_SPEC: ${{ matrix.torch_spec }}
           NUMPY_SPEC: ${{ matrix.numpy_spec }}
-          # Two GPUs unless a manual run asks for one (a scheduled run has no inputs, so it is always two). Always given, so
-          # that a runner with fewer GPUs fails the job instead of running a subset.
+          # Two GPUs unless a manual run asks for one (the scheduler passes no gpus, so a scheduled run is always two).
+          # Always given, so that a runner with fewer GPUs fails the job instead of running a subset.
           GPUS: ${{ inputs.gpus || '2' }}
           # Passed through compose to the container, as they are
           GPU_EXPECT_NEWEST_TORCH: ${{ matrix.newest }}
