@@ -57,13 +57,17 @@ concurrency:
 jobs:
   # Decides whether the run ends with the self-check. Every run runs the GPU tests, scheduled or manual.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       self_check: ${{ steps.decide.outputs.self_check }}
     steps:
+      - name: Record runner image
+        run: |
+          printf 'Runner image: %s %s (%s/%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -107,14 +111,18 @@ jobs:
   # The GPU jobs install it into a clean CUDA container, the way a user installs the package.
   build-wheel:
     needs: changes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       ARCH: x86_64
       COMPONENT: streamer
     steps:
+      - name: Record runner image
+        run: |
+          printf 'Runner image: %s %s (%s/%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -126,7 +134,7 @@ jobs:
           echo "CI_IMAGE=ghcr.io/${repository}/devcontainer:latest" >> "$GITHUB_ENV"
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -167,7 +175,7 @@ jobs:
         run: docker stop gpu-wheel-build
 
       - name: Upload the wheels
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gpu-test-wheel
           path: |
@@ -201,7 +209,7 @@ jobs:
             torch_spec: torch
             numpy_spec: numpy
             # Python 3.12: the newest torch needs Python 3.11 or later, which Ubuntu 22.04 does not have
-            image: nvidia/cuda:12.6.3-base-ubuntu24.04
+            image: nvidia/cuda:12.6.3-base-ubuntu24.04@sha256:c87e78933f4c16e3272123bf2f75537306596d0fbaa395a29696a22786e5ee0e
             rows: full
             allow_empty_rows: false
           - name: oldest-torch
@@ -209,7 +217,7 @@ jobs:
             torch_spec: torch==2.0.0
             numpy_spec: numpy<2
             # Python 3.10: torch 2.0.0 has wheels for Python 3.8 to 3.11 only
-            image: nvidia/cuda:12.4.1-base-ubuntu22.04
+            image: nvidia/cuda:12.4.1-base-ubuntu22.04@sha256:0f6bfcbf267e65123bcc2287e2153dedfc0f24772fb5ce84afe16ac4b2fada95
             rows: core
             # it has only the core rows: a filter that matches none of them leaves it nothing to run, and is not a typo
             allow_empty_rows: true
@@ -220,8 +228,12 @@ jobs:
       # cancelled or timed-out job kills the docker client, not the container, and a container that goes on holds both GPUs.
       GPU_PROJECT: gpu-tests-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Record runner image
+        run: |
+          printf 'Runner image: %s %s (%s/%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -231,7 +243,7 @@ jobs:
       # Outside the checkout, and mounted read-only at /wheel in the container (tests/gpu/run.sh --wheel-dir). The artifact
       # has the wheel of the streamer, and the one of the S3 plugin when the run asked for the object_storage suite.
       - name: Download the wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gpu-test-wheel
           path: ${{ runner.temp }}/wheel
@@ -318,7 +330,7 @@ jobs:
 
       - name: Upload GPU test logs and timing
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gpu-test-results-${{ matrix.name }}-${{ github.run_attempt }}
           path: test-results/gpu/
@@ -350,8 +362,12 @@ jobs:
     env:
       ENGINE_IMAGE: ${{ inputs[matrix.image_input] || matrix.default_image }}
     steps:
+      - name: Record runner image
+        run: |
+          printf 'Runner image: %s %s (%s/%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -362,7 +378,7 @@ jobs:
 
       # The artifact may also hold the plugins' wheels; run.sh picks the streamer's.
       - name: Download the wheels
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gpu-test-wheel
           path: ${{ runner.temp }}/wheel
@@ -432,7 +448,7 @@ jobs:
 
       - name: Upload the log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-compatibility-${{ matrix.engine }}-${{ github.run_attempt }}
           path: test-results/engine-compatibility/

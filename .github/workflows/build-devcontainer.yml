@@ -30,6 +30,10 @@ jobs:
       publish: ${{ steps.branch.outputs.publish }}
       baseline_tag: ${{ steps.branch.outputs.baseline_tag }}
     steps:
+    - name: Record runner image
+      run: |
+        printf 'Runner image: %s %s (%s/%s)\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}" "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_STEP_SUMMARY"
+
     - name: Select branch image tag
       id: branch
       shell: bash

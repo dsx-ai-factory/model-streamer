@@ -21,7 +21,7 @@ name: runai-gpu-tests
 
 services:
   tests:
-    image: ${GPU_TEST_IMAGE:-nvidia/cuda:12.6.3-base-ubuntu24.04}
+    image: ${GPU_TEST_IMAGE:-nvidia/cuda:12.6.3-base-ubuntu24.04@sha256:c87e78933f4c16e3272123bf2f75537306596d0fbaa395a29696a22786e5ee0e}
     working_dir: /workspace
     shm_size: 2g                      # NCCL
     security_opt:
@@ -75,7 +75,7 @@ services:
   # name; the data lives in the container, and goes with it.
   seaweedfs:
     profiles: [object_storage]
-    image: chrislusf/seaweedfs:4.47
+    image: chrislusf/seaweedfs:4.47@sha256:ce9e796f1fe6f06968f4c04bdaf8f678dad9c8acdfef3d244133d71bfa6bf882
     command: ["mini", "-dir=/data", "-bucket=test-bucket", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
     volumes:
       - ./harness/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro

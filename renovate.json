@@ -12,7 +12,9 @@
     "cpp/**",
     ".devcontainer/**",
     "py/**",
-    "benchmarks/**"
+    "benchmarks/**",
+    ".github/workflows/**",
+    "tests/gpu/**"
   ],
   "packageRules": [
     {
@@ -32,11 +34,11 @@
       "enabled": false
     },
     {
-      "description": "GitHub Actions are not updated by Renovate here.",
+      "description": "Actions are pinned to commit SHAs; Renovate keeps the pin and the version comment current.",
       "matchManagers": [
         "github-actions"
       ],
-      "enabled": false
+      "pinDigests": true
     },
     {
       "description": "The devcontainer stays on ubuntu:20.04 on purpose: its glibc 2.31 sets the wheels' manylinux tags, and its Python 3.8 is what the pins above hold for. Moving the base image is a deliberate change, not a version bump.",
