@@ -87,16 +87,16 @@ RUN bash /tmp/install-cuda-headers.sh "$TARGETARCH"
 # current; the script reads the versions from these ARGs.
 # attribution: shipped module=py/runai_model_streamer_s3,py/runai_model_streamer_azure,cpp
 # renovate: datasource=github-tags depName=openssl/openssl extractVersion=^openssl-(?<version>\d+\.\d+\.\d+)$
-ARG OPENSSL_VERSION=3.5.0
+ARG OPENSSL_VERSION=3.5.10
 # attribution: shipped module=py/runai_model_streamer_s3,py/runai_model_streamer_azure,cpp
 # renovate: datasource=github-releases depName=curl/curl versioning=regex:^(?<major>\d+)_(?<minor>\d+)_(?<patch>\d+)$ extractVersion=^curl-(?<version>\d+_\d+_\d+)$
-ARG CURL_VERSION=8_13_0
+ARG CURL_VERSION=8_24_0
 # attribution: shipped module=py/runai_model_streamer_s3,py/runai_model_streamer_azure,cpp
 # renovate: datasource=github-releases depName=madler/zlib extractVersion=^v(?<version>.*)$
-ARG ZLIB_VERSION=1.3.1
+ARG ZLIB_VERSION=1.4
 # attribution: shipped module=py/runai_model_streamer_azure,cpp
 # renovate: datasource=github-tags depName=GNOME/libxml2 extractVersion=^v(?<version>.*)$
-ARG LIBXML2_VERSION=2.13.5
+ARG LIBXML2_VERSION=2.15.4
 COPY .devcontainer/scripts/build-basic-libs.sh /tmp/build-basic-libs.sh
 RUN OPENSSL_VERSION="$OPENSSL_VERSION" CURL_VERSION="$CURL_VERSION" ZLIB_VERSION="$ZLIB_VERSION" \
     LIBXML2_VERSION="$LIBXML2_VERSION" bash /tmp/build-basic-libs.sh "$TARGETARCH"
