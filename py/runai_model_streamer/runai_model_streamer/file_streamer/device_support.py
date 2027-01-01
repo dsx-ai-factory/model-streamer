@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
+import os
 from typing import Any, Callable, Dict, NamedTuple, Optional
 
 import torch
@@ -67,7 +68,7 @@ def device_support(device: str) -> Optional[DeviceSupport]:
     None covers the host and every device the C++ layer does not serve, because both mean the same
     thing to a caller: read into host memory and copy up, as before. A vendor that is absent from the
     table is therefore not an error - it is the path everyone used before device rings existed."""
-    if not device:
+    if not device or os.name == "nt":
         return None
 
     kind = torch.device(device).type

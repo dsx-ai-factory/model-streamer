@@ -9,6 +9,7 @@ from collections import deque
 from functools import partial
 import bisect
 import enum
+import mmap
 import numpy as np
 import os
 import humanize
@@ -183,7 +184,7 @@ class FilesRequest:
 # The layout block, resolved PER REQUEST from the mounts the paths actually live on - see
 # direct_block_for() in the library. This module-level value is only the fallback used when no
 # streamer handle is available to ask with, and equals the host page size.
-DIRECT_IO_BLOCK = os.sysconf("SC_PAGESIZE")
+DIRECT_IO_BLOCK = mmap.PAGESIZE
 
 def _alloc_slot(slot_size: int) -> Slot:
     """A fresh slot, with room for the pads a direct read needs.

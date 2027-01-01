@@ -83,6 +83,12 @@ jobs:
       package_version: ${{ needs.setup.outputs.version }}
       devcontainer_image: ${{ needs.setup.outputs.image }}
 
+  build_windows:
+    needs: setup
+    uses: ./.github/workflows/build-windows.yml
+    with:
+      package_version: ${{ needs.setup.outputs.version }}
+
   tests:
     name: Integration tests and filesystem strategies (${{ matrix.arch }})
     needs: [setup, build]
@@ -127,7 +133,7 @@ jobs:
 
   bundle:
     name: Assemble release bundle
-    needs: [setup, tests]
+    needs: [setup, tests, build_windows]
     uses: ./.github/workflows/assemble-bundle.yml
     with:
       package_version: ${{ needs.setup.outputs.version }}

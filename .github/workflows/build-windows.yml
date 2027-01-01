@@ -1,0 +1,72 @@
+name: Build Windows core wheels
+
+on:
+  workflow_call:
+    inputs:
+      package_version:
+        description: Version embedded in the wheel.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & test (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - runner: windows-2022
+          arch: x64
+          platform: win_amd64
+        - runner: windows-11-arm
+          arch: arm64
+          platform: win_arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        persist-credentials: false
+
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+        architecture: ${{ matrix.arch }}
+
+    - name: Build native DLL and stage wheel sources
+      run: |
+        cmake -S cpp/windows -B build -A ${{ matrix.arch == 'arm64' && 'ARM64' || 'x64' }}
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        cmake --build build --config Release --parallel
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        cmake --install build --config Release --prefix "$env:RUNNER_TEMP/package"
+
+    - name: Build core wheel
+      run: python -m pip wheel --no-deps "$env:RUNNER_TEMP/package" --wheel-dir dist
+
+    - name: Install wheel and test local streaming
+      run: |
+        python -m pip download --only-binary=:all: --no-deps --index-url https://download.pytorch.org/whl/cpu "torch>=2,<3" -d "$env:RUNNER_TEMP/torch"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $torch = (Get-ChildItem "$env:RUNNER_TEMP/torch/*.whl").FullName
+        python -m pip install $torch "dist/runai_model_streamer-$env:PACKAGE_VERSION-py3-none-${{ matrix.platform }}.whl"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python -I tests/windows/test_wheel.py
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        python -I -m unittest -q runai_model_streamer.file_streamer.tests.test_file_streamer runai_model_streamer.distributed_streamer.tests.test_none_device
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: ci-packages-streamer-${{ matrix.platform }}
+        path: dist/*.whl
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 7
