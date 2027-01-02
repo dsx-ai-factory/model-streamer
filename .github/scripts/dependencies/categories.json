@@ -65,6 +65,7 @@
   "bazel:xds": ["xds"],
   "bazel:protoc-gen-validate": ["protoc-gen-validate"],
   "bazel:cel-spec": ["cel-spec"],
+  "bazel:opencensus-proto": ["opencensus-proto"],
   "bazel:googleapis": ["googleapis"],
   "bazel:grpc-proto": ["grpc-proto"],
   "bazel:opentelemetry-cpp": ["opentelemetry-cpp"],
