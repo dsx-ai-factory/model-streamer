@@ -179,6 +179,12 @@ jobs:
     - name: Every Python file parses
       run: make -C py/runai_model_streamer lint-parse
 
+    # Line length and function size/complexity under py/ (py/ruff.toml). The
+    # Makefile installs the pinned Ruff into its own venv, so this needs no
+    # devcontainer either.
+    - name: Python lint
+      run: make -C py lint
+
   tests:
     name: Integration & strategies (${{ matrix.arch }})
     needs: [setup, devcontainer_amd64, devcontainer_arm64, build_x86, build_arm]

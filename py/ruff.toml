@@ -1,0 +1,24 @@
+# Python lint rules for the packages under py/. Run them with `make -C py lint`.
+# The rule set is deliberately narrow: line length, plus the size and complexity
+# of a single function. Existing functions that break the size rules carry an
+# explicit noqa on their definition, so a new one cannot slip in unnoticed.
+line-length = 120
+
+[lint]
+select = [
+    "E501",    # line too long
+    "C901",    # function too complex
+    "PLR0911", # too many return statements
+    "PLR0912", # too many branches
+    "PLR0913", # too many parameters
+    "PLR0915", # too many statements
+]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-args = 5
+max-branches = 12
+max-returns = 6
+max-statements = 50

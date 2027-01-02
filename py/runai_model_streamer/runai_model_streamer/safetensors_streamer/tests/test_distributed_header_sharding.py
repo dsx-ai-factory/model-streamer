@@ -85,7 +85,7 @@ def _distributed(gather, mode="1", config="cpu:gloo", *, world_size=2, rank=0):
         yield exchange, barrier, discovery
 
 
-def _worker(rank, world_size, store_path, scenario, args, out_q):
+def _worker(rank, world_size, store_path, scenario, args, out_q):  # noqa: PLR0913
     os.environ["RUNAI_STREAMER_DIST"] = "1"
     os.environ["RUNAI_STREAMER_DIST_TIMEOUT"] = "3"
     os.environ["RUNAI_STREAMER_DIST_BUFFER_MIN_BYTESIZE"] = "0"

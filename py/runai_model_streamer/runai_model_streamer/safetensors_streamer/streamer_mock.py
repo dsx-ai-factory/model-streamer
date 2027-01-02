@@ -74,7 +74,8 @@ class StreamerPatcher:
         """
         # 1. Determine the path segment relative to the patcher's local_path
         if not local_path_result.startswith(self.local_path):
-            logger.warning(f"Local path result '{local_path_result}' does not start with '{self.local_path}'. Returning original.")
+            logger.warning(f"Local path result '{local_path_result}' does not start with '{self.local_path}'. "
+                           f"Returning original.")
             return local_path_result
 
         # Get the path component that represents the object storage key
@@ -123,7 +124,8 @@ class StreamerPatcher:
             raise NotImplementedError("pull files is not implemented for file system paths")
         
         source_dir = self.convert_remote_path_to_local_path(model_path)
-        logger.debug(f"[RunAI Streamer][SHIM] pull_files: Simulating download from '{model_path}' (using local: '{source_dir}') to '{dst}'")
+        logger.debug(f"[RunAI Streamer][SHIM] pull_files: Simulating download from '{model_path}' "
+                     f"(using local: '{source_dir}') to '{dst}'")
 
         # 2. Simulate list_objects_v2 by walking the local dir
         all_local_files_relative = []
@@ -208,7 +210,7 @@ class StreamerPatcher:
 
         # The shim only rewrites paths, so it has to carry every other argument through untouched.
         # By keyword, so a new parameter on the real method cannot silently shift these.
-        def stream_file(self, path: str, s3_credentials: Optional[S3Credentials] = None,
+        def stream_file(self, path: str, s3_credentials: Optional[S3Credentials] = None,  # noqa: PLR0913
                           device: Optional[str] = "cpu", is_distributed: bool = False,
                           tensor_names: Optional[Collection[str]] = None,
                           owned: bool = True,
@@ -227,7 +229,7 @@ class StreamerPatcher:
                 exclude_tensor_names=exclude_tensor_names,
             )
 
-        def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,
+        def stream_files(self, paths: List[str], s3_credentials: Optional[S3Credentials] = None,  # noqa: PLR0913
                            device: Optional[str] = "cpu", is_distributed: bool = False,
                            tensor_names: Optional[Collection[str]] = None,
                            owned: bool = True,

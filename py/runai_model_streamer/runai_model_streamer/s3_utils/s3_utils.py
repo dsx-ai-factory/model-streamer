@@ -95,7 +95,8 @@ def is_azure_path(path: str) -> bool:
     """
     return path.startswith(AZURE_PROTOCOL_PREFIX)
 
-def s3_glob(path: str, allow_pattern: Optional[List[str]] = None, s3_credentials : Optional[S3Credentials] = None) -> List[str]:
+def s3_glob(path: str, allow_pattern: Optional[List[str]] = None,
+            s3_credentials : Optional[S3Credentials] = None) -> List[str]:
     """
     Glob for S3 paths.
 

@@ -10,3 +10,4 @@ bench_report.md
 bench_suite/
 bench_scratch/
 machine_profile.json
+.ruff-venv/

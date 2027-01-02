@@ -80,7 +80,7 @@ def runai_start() -> t_streamer:
 def runai_end(streamer: t_streamer) -> None:
     return dll.fn_runai_end(streamer)
 
-def runai_request(
+def runai_request(  # noqa: C901, PLR0913
     streamer: t_streamer,
     paths: List[str],
     num_ranges: List[int],
@@ -337,7 +337,7 @@ def runai_probe_direct_block_size(streamer, paths: List[str]) -> int:
     return block.value
 
 
-def runai_list_files(
+def runai_list_files(  # noqa: PLR0913
     streamer: t_streamer,
     prefix: str,
     callback: Callable[[str, int], None],

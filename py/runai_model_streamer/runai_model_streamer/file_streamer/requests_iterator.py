@@ -270,7 +270,7 @@ HOST_SLOTS = SlotMemory(_alloc_slot, direct_io=True, label="CPU", new_event=None
 
 
 class FilesRequestsIteratorWithBuffer:
-    def __init__(self, buffer_size: int, num_buffers: int, files_chunks: List[FileChunks],
+    def __init__(self, buffer_size: int, num_buffers: int, files_chunks: List[FileChunks],  # noqa: PLR0913
                  direct_block: int = DIRECT_IO_BLOCK, owned: bool = True,
                  slots: SlotMemory = HOST_SLOTS, range_alignment: int = 1,
                  sent_from: bool = False,
@@ -546,7 +546,7 @@ class FilesRequestsIteratorWithBuffer:
         return request
 
     @staticmethod
-    def with_memory_cap(
+    def with_memory_cap(  # noqa: PLR0913
         memory_mode: MemoryCapMode,
         files_chunks: List[FileChunks],
         user_memory_limit: Optional[int] = None,

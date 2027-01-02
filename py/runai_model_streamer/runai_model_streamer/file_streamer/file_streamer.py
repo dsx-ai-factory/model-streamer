@@ -306,7 +306,7 @@ class FileStreamer:
                 runai_end(streamer)
         return results
 
-    def stream_files(
+    def stream_files(  # noqa: C901, PLR0912, PLR0913, PLR0915
             self,
             file_stream_requests: List[FileChunks],
             credentials: Optional[S3Credentials] = None,
@@ -684,7 +684,7 @@ class FileStreamer:
     # This function iterates over the ready ranges of every live submission, in whatever order the C++
     # layer completes them. The indexes in a response are relative to its own submission and need to be
     # translated to the global index in the chunks list, which is what the response's request does.
-    def get_chunks(self) -> Iterator:
+    def get_chunks(self) -> Iterator:  # noqa: C901, PLR0912
         """ITERATE ON ONE STREAM, for a device destination.
 
         A clone is enqueued on whatever stream is current at the yield that produced it, and ONE event
@@ -830,7 +830,7 @@ class FileStreamer:
         finally:
             self.drain_live_submissions()
 
-    def get_slots(self) -> Iterator:
+    def get_slots(self) -> Iterator:  # noqa: C901, PLR0912
         """WHOLE SLOTS instead of ranges, in the order they were submitted.
 
         The distributed path broadcasts a slot, so it wants the slot and not its contents one at a

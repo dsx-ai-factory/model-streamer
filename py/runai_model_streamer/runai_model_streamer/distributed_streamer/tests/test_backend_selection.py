@@ -93,7 +93,7 @@ class TestBackendLookup(unittest.TestCase):
 class TestSetIsDistributed(unittest.TestCase):
     """set_is_distributed decides from the backend that serves the device."""
 
-    def decide(self, backend, config, device, enable_dist="auto", cuda_free_memory=None,
+    def decide(self, backend, config, device, enable_dist="auto", cuda_free_memory=None,  # noqa: PLR0913
                xpu_free_memory=None, torch_has_xpu=True):
         """cuda_free_memory and xpu_free_memory, when given, make that device available with that
         much free memory. torch_has_xpu=False removes torch.xpu, which older torch does not have."""
