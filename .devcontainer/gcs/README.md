@@ -59,3 +59,53 @@ Validate the native images with GCS C++ builds/tests and the existing Python
 integration suite. Inspect `bazel aquery 'mnemonic("CppCompile", deps(//gcs:libstreamergcs.so))' --config=<architecture>`
 to confirm that no Google SDK dependency compilation remains. Measure fresh
 application build time separately from SDK image construction and image transfer.
+
+## Linked dependency set
+
+`MODULE.bazel` pins google-cloud-cpp 3.13.0; Bzlmod resolves the rest from the
+Bazel Central Registry. The versions below are the resolved set that links into
+the GCS library (checked 2027-01-01 against the registry module files for
+google-cloud-cpp 3.13.0 and grpc 1.84.0). Refresh this table whenever the pin
+moves, and regenerate the `NOTICE` files through the attribution pipeline: the
+notices in the tree still describe the google-cloud-cpp 3.7.0 set until that
+regeneration lands.
+
+| Component | Version | Pulled in by |
+|---|---|---|
+| google-cloud-cpp | 3.13.0 | pinned here |
+| grpc | 1.84.0 | google-cloud-cpp |
+| abseil-cpp | 20260526.0 | google-cloud-cpp |
+| protobuf | 35.1 | google-cloud-cpp |
+| re2 | 2025-08-12.bcr.1 | protobuf, envoy_api |
+| opentelemetry-cpp | 1.24.0 | google-cloud-cpp (API only) |
+| curl | 8.12.0.bcr.2 | google-cloud-cpp |
+| boringssl | 0.20251124.0 | google-cloud-cpp, grpc |
+| c-ares | 1.19.1 | grpc |
+| zlib | 1.3.1.bcr.5 | grpc, protobuf |
+| nlohmann_json | 3.12.0.bcr.1 | google-cloud-cpp |
+| googleapis | 0.0.0-20261020-14a161a9 | google-cloud-cpp |
+| envoy_api | 0.0.0-20260130-84e8436 | grpc (override in `MODULE.bazel`) |
+| xds | 0.0.0-20251210-ee656c7 | grpc, envoy_api |
+| cel-spec | 0.25.1 | envoy_api, xds |
+| grpc-proto | 0.0.0-20240627-ec30f58.bcr.1 | grpc |
+
+The older Protobuf 5.x and curl 7.69.1 concerns from #232 are gone: the
+resolved set carries protobuf 35.1 and curl 8.12.0.
+
+### Retired components
+
+Two retired components still ship, as generated proto code. Neither can be
+dropped without changing behavior, so both are recorded exceptions. Review
+them at the next google-cloud-cpp or grpc bump, or sooner if upstream drops
+them from the xDS protos.
+
+| Component | Version | Parent | Ships? | Why it stays |
+|---|---|---|---|---|
+| opencensus-proto | 0.4.1.bcr.2 | envoy_api | Yes, generated code in the grpc xDS targets | grpc builds its xDS client by default, and the envoy_api protos import the OpenCensus trace protos. Turning xDS off (`--define=grpc_no_xds=true`) would also remove the DirectPath routing the GCS gRPC client relies on. |
+| protoc-gen-validate | 1.2.1.bcr.2 | grpc, envoy_api, xds | Yes, generated validation code in the envoy_api and xds protos | Same xDS path as above; the validation annotations are part of the envoy_api and xds proto definitions grpc compiles. |
+
+opencensus-cpp is resolved as a grpc dependency but does not link into the
+SDK: in grpc 1.84.0 only the optional `grpc_opencensus_plugin` and the
+load-reporter targets use it, and `storage`/`storage_grpc` pull in neither.
+It stays in the `skip` list in `attribution.json` for that reason, as does
+rapidjson, which only opencensus-cpp needs.
