@@ -245,6 +245,7 @@ Each pull request should meet the following requirements:
 - Linked issue – For non-trivial changes, the description references the associated issue (`Fixes #123`).
 - Comments – Explain why, contain no change history, and still match the code (see [Code Comments](#code-comments)).
 - DCO – Every commit has the contributor's `Signed-off-by` line.
+- Python lint – `make -C py lint` passes (line length and function size/complexity, rules in `py/ruff.toml`).
 
 ## Pull Request CI Environment
 

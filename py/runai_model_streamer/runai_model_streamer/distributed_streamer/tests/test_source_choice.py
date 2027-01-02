@@ -55,9 +55,12 @@ class SourceChoice(unittest.TestCase):
             return real_allocate(*a, **k)
 
         with patch(f"{MODULE}.allocate_dist_staging", side_effect=record_allocate), \
-             patch(f"{MODULE}.DirectDistributionSource", side_effect=lambda *a, **k: built.append(DirectDistributionSource) or MagicMock()), \
-             patch(f"{MODULE}.StagedDistributionSource", side_effect=lambda *a, **k: built.append(StagedDistributionSource) or MagicMock()), \
-             patch(f"{MODULE}.EmptyDistributionSource", side_effect=lambda *a, **k: built.append(EmptyDistributionSource) or MagicMock()):
+             patch(f"{MODULE}.DirectDistributionSource",
+                   side_effect=lambda *a, **k: built.append(DirectDistributionSource) or MagicMock()), \
+             patch(f"{MODULE}.StagedDistributionSource",
+                   side_effect=lambda *a, **k: built.append(StagedDistributionSource) or MagicMock()), \
+             patch(f"{MODULE}.EmptyDistributionSource",
+                   side_effect=lambda *a, **k: built.append(EmptyDistributionSource) or MagicMock()):
             list(streamer.get_chunks())
 
         self.assertEqual(len(built), 1, "exactly one source per stream")

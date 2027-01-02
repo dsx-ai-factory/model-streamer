@@ -26,7 +26,7 @@ class AzureCredentials:
     - AZURE_STORAGE_SAS_TOKEN
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         account_name: Optional[str] = None,
         account_key: Optional[str] = None,
@@ -39,7 +39,8 @@ class AzureCredentials:
         self.account_name = account_name or os.environ.get("AZURE_STORAGE_ACCOUNT_NAME")
         self.account_key = account_key or os.environ.get("AZURE_STORAGE_ACCOUNT_KEY")
         self.sas_token = sas_token or os.environ.get("AZURE_STORAGE_SAS_TOKEN")
-        self.endpoint_suffix = endpoint_suffix or os.environ.get("AZURE_STORAGE_ENDPOINT_SUFFIX", "blob.core.windows.net")
+        self.endpoint_suffix = endpoint_suffix or os.environ.get(
+            "AZURE_STORAGE_ENDPOINT_SUFFIX", "blob.core.windows.net")
         if credential is None and not self.connection_string and not self.account_key and not self.sas_token:
             credential = DefaultAzureCredential()
         self.credential = credential

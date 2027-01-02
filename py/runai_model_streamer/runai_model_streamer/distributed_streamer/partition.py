@@ -295,7 +295,7 @@ def _flatten(file_stream_requests: List[FileChunks]):
     return paths, offsets, sizes, origins
 
 
-def _build_span(paths, offsets, sizes, origins, start: int, end: int, first_id: int):
+def _build_span(paths, offsets, sizes, origins, start: int, end: int, first_id: int):  # noqa: PLR0913
     """The FileChunks for one span, plus the next free id.
 
     One FileChunks per file, and no sorting: a span is already grouped by path and already ascending,
@@ -442,7 +442,8 @@ def get_partition_policy() -> str:
     else:
         return "spans"
 
-def partition(file_stream_requests: List[FileChunks], n: int) -> List[List[Tuple[FileChunks, Dict[int, Tuple[int, int, int]]]]]:
+def partition(file_stream_requests: List[FileChunks], n: int) \
+        -> List[List[Tuple[FileChunks, Dict[int, Tuple[int, int, int]]]]]:
     partition_policy = get_partition_policy()
     if partition_policy == "files":
         return partition_by_files(file_stream_requests, n)

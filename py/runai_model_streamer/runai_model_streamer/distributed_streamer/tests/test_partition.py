@@ -44,7 +44,8 @@ class TestPartitioning(unittest.TestCase):
         """Helper to calculate the total byte size of a single partition."""
         return sum(fc.total_size() for fc, _ in partition)
 
-    def _verify_all_chunks_present(self, original_requests: List[FileChunks], partitions: List[List[Tuple[FileChunks, dict]]]):
+    def _verify_all_chunks_present(self, original_requests: List[FileChunks],
+                                   partitions: List[List[Tuple[FileChunks, dict]]]):
         """
         Verifies that every individual range from the original requests is present in the output
         partitions, preserving path, offset, and size.
@@ -64,7 +65,8 @@ class TestPartitioning(unittest.TestCase):
         output = census([fc for partition in partitions for fc, _ in partition])
 
         self.assertEqual(original, output,
-                         "Every original range must be present in the output partitions with correct path, offset, and size")
+                         "Every original range must be present in the output partitions with correct path, "
+                         "offset, and size")
 
     def _verify_chunk_maps(self, original_requests: List[FileChunks], partitions: List[List[Tuple[FileChunks, dict]]]):
         """Verifies the correctness of the source maps for partitioned ranges."""
@@ -83,13 +85,15 @@ class TestPartitioning(unittest.TestCase):
 
                     orig_path, orig_offset, orig_size = original_chunk_data[original_pos_tuple]
 
-                    self.assertEqual(new_fc.sizes[new_chunk_idx], orig_size, "Range size in new object must match original")
+                    self.assertEqual(new_fc.sizes[new_chunk_idx], orig_size,
+                                     "Range size in new object must match original")
                     self.assertEqual(map_chunk_size, orig_size, "Range size in map must match original")
                     # the offset is carried, not derived from a prefix sum over the preceding sizes
                     self.assertEqual(new_fc.offsets[new_chunk_idx], orig_offset, "Offset must match original")
                     self.assertEqual(new_fc.path, orig_path, "Path must match original")
 
-        self.assertEqual(len(original_chunk_data), total_mapped_chunks, "Total number of mapped ranges must equal total original ranges")
+        self.assertEqual(len(original_chunk_data), total_mapped_chunks,
+                         "Total number of mapped ranges must equal total original ranges")
 
     def test_partition_by_files(self):
         """Tests for the partition_by_files function."""

@@ -149,7 +149,8 @@ def aligned_device_buffer(bytesize: int, device: torch.device) -> torch.Tensor:
 
 def allocate_dist_staging(max_chunk: int, device: torch.device, rows: int,
                           receive_bytesize: Optional[int] = None,
-                          send_buffer: bool = True) -> Tuple[Optional[torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor]:
+                          send_buffer: bool = True) -> Tuple[Optional[torch.Tensor], torch.Tensor,
+                                                               torch.Tensor, torch.Tensor]:
     """Every device allocation the broadcast loop makes: the staging buffers and two metadata tensors.
 
     Each staging buffer is over-allocated by DIST_BUFFER_ALIGNMENT and sliced to the first aligned
@@ -424,7 +425,7 @@ class _BackendSelection(NamedTuple):
     reason: Optional[str] = None
 
 
-def _distribution_backend(device: str, mode: str) -> _BackendSelection:
+def _distribution_backend(device: str, mode: str) -> _BackendSelection:  # noqa: PLR0911
     """Select a backend without creating groups or checking the tensor memory requirement."""
     if mode not in ("auto", "1"):
         return _BackendSelection(None)
@@ -432,28 +433,33 @@ def _distribution_backend(device: str, mode: str) -> _BackendSelection:
     if backend is None:
         return _BackendSelection(
             None,
-            f"Note: Torch distributed has no backend for {device} device ({dist.get_backend_config()}) - fallback to non distributed streaming",
+            f"Note: Torch distributed has no backend for {device} device "
+            f"({dist.get_backend_config()}) - fallback to non distributed streaming",
         )
     # Torch 2.0 can list NCCL under CPU even though it cannot broadcast CPU tensors.
     if backend == "nccl" and device == "cpu":
         return _BackendSelection(
             None,
-            f"Note: Torch distributed backend {backend} is not supported for CPU device - fallback to non distributed streaming",
+            f"Note: Torch distributed backend {backend} is not supported for CPU device "
+            f"- fallback to non distributed streaming",
         )
     if backend == "gloo" and device != "cpu":
         return _BackendSelection(
             None,
-            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+            f"Note: Torch distributed backend {backend} is not supported for {device} device "
+            f"- fallback to non distributed streaming",
         )
     if backend == "xccl" and torch.device(device).type != "xpu":
         return _BackendSelection(
             None,
-            f"Note: Torch distributed backend {backend} is not supported for {device} device - fallback to non distributed streaming",
+            f"Note: Torch distributed backend {backend} is not supported for {device} device "
+            f"- fallback to non distributed streaming",
         )
     if mode == "auto" and backend not in ("nccl", "xccl"):
         return _BackendSelection(
             None,
-            f"Note: Torch distributed backend {backend} is not supported by default for distributed streaming - To allow this backend, set RUNAI_STREAMER_DIST to `1`",
+            f"Note: Torch distributed backend {backend} is not supported by default for distributed streaming "
+            f"- To allow this backend, set RUNAI_STREAMER_DIST to `1`",
         )
     return _BackendSelection(backend)
 
@@ -545,7 +551,7 @@ class DistributedStreamer:
             )
         return smallest
 
-    def set_is_distributed(self, is_distributed: bool, device: str) -> None:
+    def set_is_distributed(self, is_distributed: bool, device: str) -> None:  # noqa: C901, PLR0912
         # check if distributed streaming should be used
 
         # CLEARED FIRST, because this object is reused across loads. A figure measured before the
@@ -571,7 +577,8 @@ class DistributedStreamer:
         if self.is_distributed:
             self.is_distributed = dist.is_initialized()
             if not self.is_distributed:
-                logger.info("[RunAI Streamer][Distributed] Torch distributed is not initialized - fallback to non distributed streaming")
+                logger.info("[RunAI Streamer][Distributed] Torch distributed is not initialized "
+                            "- fallback to non distributed streaming")
             self.is_distributed = self.is_distributed and self.get_group_size() > 1
 
         # A discovery-machinery collective failed earlier in this job, and group recovery cannot be
@@ -640,14 +647,17 @@ class DistributedStreamer:
             self.params.min_device_free_memory = free_memory
             required = dist_device_bytes_required(self.params.max_chunk, self.params.metadata_rows)
             if free_memory < required:
-                logger.warning(f"[RunAI Streamer][Distributed] Warning: Not enough memory on the device for distributed streaming - fallback to non distributed streaming, free memory: {free_memory} bytes, required minimun: {required} bytes")
+                logger.warning(f"[RunAI Streamer][Distributed] Warning: Not enough memory on the device for "
+                               f"distributed streaming - fallback to non distributed streaming, "
+                               f"free memory: {free_memory} bytes, "
+                               f"required minimun: {required} bytes")
                 self.is_distributed = False
                 # THE GROUP IS KEPT, although this rank will not stream through it. Creating one needs
                 # every rank of the JOB, while this decision is taken per node - so a node that
                 # released would ask for a new group alone on the next read, and block there until the
                 # timeout. __exit__ releases it, where every rank does so together.
 
-    def stream_files(
+    def stream_files(  # noqa: PLR0913
             self,
             file_stream_requests: List[FileChunks],
             credentials: Optional[S3Credentials],
@@ -898,8 +908,10 @@ class _distributedStreamerParams:
             self.set_rank_without_discovery()
 
     def discover_local_ranks(self) -> None:
-        # set the value of RUNAI_STREAMER_PROCESS_GROUP_SIZE to be the number of processes in the distribution group (or 1 if process group is not initialized)
-        # This is useful for auto adjustments in the CPP layer, which depends on the number of processes of this workload
+        # set the value of RUNAI_STREAMER_PROCESS_GROUP_SIZE to be the number of processes in the
+        # distribution group (or 1 if process group is not initialized)
+        # This is useful for auto adjustments in the CPP layer, which depends on the number of processes
+        # of this workload
         current_job = _caches_for_this_job()
         if self.discovered_job is not current_job or _topology_cache is None:
             # Two ways the instance's layout can be stale. The job changed: the instance outlived
@@ -917,7 +929,8 @@ class _distributedStreamerParams:
             os.environ["RUNAI_STREAMER_PROCESS_GROUP_SIZE"] = str(self.num_processes_on_node)
 
     def set_rank_without_discovery(self) -> None:
-        # RUNAI_STREAMER_PROCESS_GROUP_SIZE is not guessed, so the CPP layer defaults to 1: a count larger than the readers lowers their throughput
+        # RUNAI_STREAMER_PROCESS_GROUP_SIZE is not guessed, so the CPP layer defaults to 1: a count larger
+        # than the readers lowers their throughput
         if dist.is_initialized():
             self.my_global_rank = dist.get_rank()
 
@@ -934,7 +947,9 @@ class _distributedStreamer:
         self.slot_shape = None
         self.receive_buffers = 0
         self.rank_file_chunks_list = {} # post Partitioning FileChunks to be streamed by this rank
-        self.rank_dicts_map = {} # maps post partitioning FileChunks.id and chunk index to the original FileChunks.id and chunk index and chunk size
+        # maps post partitioning FileChunks.id and chunk index to the original FileChunks.id and chunk
+        # index and chunk size
+        self.rank_dicts_map = {}
         self.total_chunks_to_read = 0
         self.group_size = 1
         self.rank = 0
@@ -1017,7 +1032,8 @@ class _distributedStreamer:
         else:
             group = self.create_local_distribution_group()
 
-        logger.debug(f"[RunAI Streamer][Distributed] Created distribution group with size {dist.get_world_size(group=group)}")
+        logger.debug(f"[RunAI Streamer][Distributed] Created distribution group with size "
+                     f"{dist.get_world_size(group=group)}")
         return group
 
     def _new_distribution_groups(self, groups_by_ranks: List[List[int]]) -> List[Any]:
@@ -1176,7 +1192,7 @@ class _distributedStreamer:
         self.rank = dist.get_rank(group=self.distribution_group)
         self.original_group_rank = dist.get_rank()
 
-    def stream_files(
+    def stream_files(  # noqa: C901, PLR0912, PLR0913, PLR0915
             self,
             file_stream_requests: List[FileChunks],
             credentials: Optional[S3Credentials],
@@ -1219,7 +1235,8 @@ class _distributedStreamer:
         self.set_rank()
 
         if self.original_group_rank == 0:
-            logger.info(f"[RunAI Streamer][Distributed] Using distributed streaming between {self.group_size} processes")
+            logger.info(f"[RunAI Streamer][Distributed] Using distributed streaming between "
+                            f"{self.group_size} processes")
 
         # Partition tensors between processes in the distribution group.
         #
@@ -1317,7 +1334,8 @@ class _distributedStreamer:
 
         if len(self.rank_file_chunks_list) == 0:
             self.reading_from_storage = False
-            logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: No chunks to read from storage")
+            logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: "
+                             f"No chunks to read from storage")
             return
 
         # read files
@@ -1465,7 +1483,7 @@ class _distributedStreamer:
             )
         return per_rank
 
-    def get_chunks(self) -> Iterator:
+    def get_chunks(self) -> Iterator:  # noqa: C901, PLR0912, PLR0915
         if not self.file_streamer:
             raise ValueError("Streamer not initialized")
         
@@ -1536,7 +1554,8 @@ class _distributedStreamer:
 
                 write_metadata_rows(batch_metadata_tensor, ranges)
 
-                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Prefilled buffer with {chunk_count_in_batch} chunks and total size {humanize.naturalsize(current_data_size)}")
+                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Prefilled buffer with "
+                             f"{chunk_count_in_batch} chunks and total size {humanize.naturalsize(current_data_size)}")
 
                 # --- Broadcast ---
                 #
@@ -1567,7 +1586,8 @@ class _distributedStreamer:
             # Check if the error is a timeout
             self.is_error = True
             if "timed out" in str(e).lower() or "timeout" in str(e).lower():
-                logger.exception(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: broadcast timed out - Could not complete broadcast.")
+                logger.exception(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: broadcast timed out "
+                                 f"- Could not complete broadcast.")
             else:
                 logger.exception(f"[RunAI Streamer][Distributed] rank {self.original_group_rank} error: {e}")
             raise e
@@ -1676,7 +1696,7 @@ class _distributedStreamer:
         """
         return buffer.clone()
 
-    def stream_predicted(self, source, received_buffer: torch.Tensor, send_stream,
+    def stream_predicted(self, source, received_buffer: torch.Tensor, send_stream,  # noqa: C901, PLR0912, PLR0915
                          outstanding: List) -> Iterator:
         """Post one broadcast, then consume the one before it.
 
@@ -1867,7 +1887,7 @@ class _distributedStreamer:
                 f"prediction said {expected}"
             )
 
-    def broadcast(self,
+    def broadcast(self,  # noqa: PLR0913
                   chunks_to_read: List[int],
                   batch_metadata_tensor: torch.Tensor,
                   received_metadata_tensor: torch.Tensor,
@@ -1896,27 +1916,32 @@ class _distributedStreamer:
 
                 # broadcast data
                 if chunk_count_in_batch > 0:
-                    logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Broadcasting data of size {humanize.naturalsize(len(sent))}")
+                    logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Broadcasting data of "
+                                         f"size {humanize.naturalsize(len(sent))}")
                     dist.broadcast(sent, global_broadcasting_rank, group=self.distribution_group)
 
                 # yield
-                    for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist():
+                    for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in \
+                            batch_metadata_tensor[1 : chunk_count_in_batch + 1].tolist():
                         yield orig_req_idx, orig_chunk_idx, sent[chunk_offset : chunk_offset + chunk_size]
             else:
                 # receive metadata
-                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving metadata from rank {global_broadcasting_rank}")
+                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving metadata "
+                                 f"from rank {global_broadcasting_rank}")
                 dist.broadcast(received_metadata_tensor, global_broadcasting_rank, group=self.distribution_group)
 
                 received_chunk_count_in_batch = received_metadata_tensor[0, 0].item()
 
                 if received_chunk_count_in_batch == 0:
-                    logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: No chunks to receive from rank {global_broadcasting_rank}")
+                    logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: No chunks to receive "
+                                 f"from rank {global_broadcasting_rank}")
                     continue
 
                 total_broadcast_chunks += received_chunk_count_in_batch
 
                 # receive data
-                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving data from rank {global_broadcasting_rank}")
+                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Receiving data from "
+                                 f"rank {global_broadcasting_rank}")
                 last_meta = received_metadata_tensor[received_chunk_count_in_batch]
                 total_data_size = last_meta[3].item() + last_meta[2].item() # offset plus size of last chunk in batch
 
@@ -1935,9 +1960,11 @@ class _distributedStreamer:
                 received_data_buf_view = received_buffer[:total_data_size]
 
                 dist.broadcast(received_data_buf_view, global_broadcasting_rank, group=self.distribution_group)
-                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Received data of size {humanize.naturalsize(total_data_size)}")
+                logger.debug(f"[RunAI Streamer][Distributed] Rank {self.original_group_rank}: Received data of size "
+                                 f"{humanize.naturalsize(total_data_size)}")
 
-                for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist():
+                for orig_req_idx, orig_chunk_idx, chunk_size, chunk_offset in \
+                        received_metadata_tensor[1 : received_chunk_count_in_batch + 1].tolist():
                     yield orig_req_idx, orig_chunk_idx, received_data_buf_view[chunk_offset : chunk_offset + chunk_size]
 
         if total_broadcast_chunks == 0 and chunks_to_read[0] > 0:

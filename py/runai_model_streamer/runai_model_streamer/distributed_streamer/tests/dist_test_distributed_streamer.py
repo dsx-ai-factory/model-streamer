@@ -203,7 +203,7 @@ class TestDistributedStreamer(unittest.TestCase):
     # present". The distributed tests run against the REAL library, so on a CPU-only host they
     # would fail rather than skip.
     @unittest.skipUnless(torch.cuda.is_available(), "needs a GPU")
-    def test_1_a_rank_short_of_device_memory_keeps_the_slot_size(self):
+    def test_1_a_rank_short_of_device_memory_keeps_the_slot_size(self):  # noqa: C901
         """The ring the group agreed will not fit on this rank any more.
 
         What it may change alone is DEPTH. Changing the slot size would send its peers something
@@ -438,7 +438,7 @@ class TestDistributedStreamer(unittest.TestCase):
             with self.subTest(owned=owned):
                 self._direct_source_round_trip(owned)
 
-    def _direct_source_round_trip(self, owned):
+    def _direct_source_round_trip(self, owned):  # noqa: C901
         """The whole 5d switch, end to end, on a host-only runner.
 
         Two device facts a host-only runner cannot produce are stood in: the vendor row, and the
@@ -757,7 +757,7 @@ class TestDistributedStreamer(unittest.TestCase):
         if self.rank == 0:
             print(f"\n✅ Asymmetric-eviction recovery verified on all {self.world_size} ranks.")
 
-    def test_1_the_job_falls_back_everywhere_after_an_asymmetric_vote_failure(self):
+    def test_1_the_job_falls_back_everywhere_after_an_asymmetric_vote_failure(self):  # noqa: PLR0915
         """Every rank, for real, to the plain-streaming fallback after an asymmetric vote failure.
 
         Rank 1 loses distribution the way a failed vote does it; rank 0 saw nothing. Rank 0's next
@@ -902,7 +902,7 @@ class TestDistributedStreamer(unittest.TestCase):
         if self.rank == 0:
             print(f"\n✅ Success random files test verified on all {self.world_size} ranks.")
 
-    def test_1_success_several_ranges_share_one_broadcast(self):
+    def test_1_success_several_ranges_share_one_broadcast(self):  # noqa: C901
         """Ranges packed into one slot start where the one before them ended.
 
         THE ONLY DIST TEST THAT FILLS A SLOT WITH MORE THAN ONE RANGE. Every other one sets
@@ -1273,7 +1273,8 @@ class TestDistributedStreamer(unittest.TestCase):
                     for _ in streamer.get_chunks():
                         pass
             error_message = str(context.exception).lower()
-            is_expected_error = "timeout" in error_message or "connection closed by peer" in error_message or "timed out" in error_message
+            is_expected_error = ("timeout" in error_message or "connection closed by peer" in error_message
+                                 or "timed out" in error_message)
             self.assertTrue(
                 is_expected_error,
                 f"Rank {self.rank} caught an unexpected error: '{context.exception}'"

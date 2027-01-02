@@ -14,7 +14,7 @@ from runai_model_streamer.s3_utils.s3_utils import S3Credentials
 
 def _list_files_stub(entries):
     """Returns a side_effect for mock runai_list_files that fires the callback with given (path, size) pairs."""
-    def stub(streamer, prefix, callback, is_recursive=True, allow_patterns=None, ignore_patterns=None):
+    def stub(streamer, prefix, callback, is_recursive=True, allow_patterns=None, ignore_patterns=None):  # noqa: PLR0913
         for path, size in entries:
             callback(path, size)
     return stub
@@ -151,7 +151,8 @@ class TestListFilesS3(unittest.TestCase):
         self.assertEqual(sorted(results), sorted(self.ENTRIES))
 
     @patch("runai_model_streamer.file_streamer.file_streamer.runai_set_credentials")
-    @patch("runai_model_streamer.file_streamer.file_streamer.s3_credentials_module")  # a lookup now, so the module is its return_value
+    # a lookup now, so the module is its return_value
+    @patch("runai_model_streamer.file_streamer.file_streamer.s3_credentials_module")
     def test_handle_object_store_resolves_and_applies_credentials(self, mock_s3_mod_lookup, mock_set_creds):
         mock_s3_mod = mock_s3_mod_lookup.return_value
         # handle_object_store resolves credentials via the credentials module (the boto3-resolved values under
@@ -181,7 +182,8 @@ class TestListFilesS3(unittest.TestCase):
         self.assertEqual(applied_creds.endpoint, "https://s3.example.com")
 
     @patch("runai_model_streamer.file_streamer.file_streamer.runai_set_credentials")
-    @patch("runai_model_streamer.file_streamer.file_streamer.s3_credentials_module")  # a lookup now, so the module is its return_value
+    # a lookup now, so the module is its return_value
+    @patch("runai_model_streamer.file_streamer.file_streamer.s3_credentials_module")
     def test_credentials_applied_to_each_distinct_streamer(self, mock_s3_mod_lookup, mock_set_creds):
         mock_s3_mod = mock_s3_mod_lookup.return_value
         # Resolution happens once, but application happens once PER C++ handle: a second temporary streamer
@@ -203,7 +205,8 @@ class TestListFilesS3(unittest.TestCase):
         self.assertEqual(applied_streamers, [streamer_1, streamer_2])
 
     @patch("runai_model_streamer.file_streamer.file_streamer.runai_set_credentials")
-    @patch("runai_model_streamer.file_streamer.file_streamer.s3_credentials_module")  # a lookup now, so the module is its return_value
+    # a lookup now, so the module is its return_value
+    @patch("runai_model_streamer.file_streamer.file_streamer.s3_credentials_module")
     def test_credentials_applied_once_per_streamer(self, mock_s3_mod_lookup, mock_set_creds):
         mock_s3_mod = mock_s3_mod_lookup.return_value
         # Repeated calls with the SAME handle (e.g. the per-file loop in stream_files) apply credentials only

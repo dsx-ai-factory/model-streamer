@@ -78,7 +78,8 @@ def _create_client(credentials: Optional[AzureCredentials] = None) -> BlobServic
     )
 
 
-def glob(path: str, allow_pattern: Optional[List[str]] = None, credentials: Optional[AzureCredentials] = None) -> List[str]:
+def glob(path: str, allow_pattern: Optional[List[str]] = None,
+         credentials: Optional[AzureCredentials] = None) -> List[str]:
     """
     List files in Azure Blob Storage matching the given pattern.
     
@@ -260,6 +261,7 @@ def _is_adls_directory(blob: BlobProperties) -> bool:
         blob.size == 0
         and blob.metadata is not None
         and (blob.metadata.get("hdi_isfolder") == "true" 
-            or blob.metadata.get("Hdi_isfolder") == "true" # Sometimes, the service returns this metadata key capitalized 
+            # Sometimes, the service returns this metadata key capitalized
+            or blob.metadata.get("Hdi_isfolder") == "true" 
             )
     )

@@ -158,7 +158,8 @@ class SafetensorsMetadata:
 
             # Logical check for individual tensor offsets
             if current_tensor.offsets.start > current_tensor.offsets.end:
-                raise ValueError(f"Corrupted Offset: Tensor '{current_tensor.name}' start ({current_tensor.offsets.start}) > end ({current_tensor.offsets.end})")
+                raise ValueError(f"Corrupted Offset: Tensor '{current_tensor.name}' start "
+                                 f"({current_tensor.offsets.start}) > end ({current_tensor.offsets.end})")
             
             required_size = current_tensor.get_bytesize()
 
@@ -169,11 +170,14 @@ class SafetensorsMetadata:
                 # Check for overlapping tensors
                 # If tensors overlap, next_start - current_start < size, leading to data corruption.
                 if current_start + required_size > next_start:
-                    raise ValueError(f"Corrupted File: Tensor '{current_tensor.name}' overlaps with next tensor. (Ends at {current_start + required_size}, next starts at {next_start})")
+                    raise ValueError(f"Corrupted File: Tensor '{current_tensor.name}' overlaps with next tensor. "
+                                     f"(Ends at {current_start + required_size}, next starts at {next_start})")
 
                 # Check for holes/gaps between tensors
                 if current_start + required_size < next_start:
-                     raise ValueError(f"Corrupted File: Gaps between tensors are not allowed. Tensor '{current_tensor.name}' ends at {current_start + required_size}, but next tensor starts at {next_start}.")
+                     raise ValueError(f"Corrupted File: Gaps between tensors are not allowed. "
+                                      f"Tensor '{current_tensor.name}' ends at {current_start + required_size}, "
+                                      f"but next tensor starts at {next_start}.")
 
             self.read_sizes.append(required_size)
 
@@ -190,7 +194,8 @@ class SafetensorsMetadata:
         # gives each range its own buffer - so 17 shards become 17 submissions, each a full round-trip
         # through the C++ layer to read 8 bytes. There is nothing to overlap here either way.
         fs.stream_files(
-            file_stream_requests=[FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE]) for i in range(len(filenames))],
+            file_stream_requests=[FileChunks.contiguous(i, filenames[i], 0, [SAFETENSORS_HEADER_BUFFER_SIZE])
+                                  for i in range(len(filenames))],
             credentials=s3_credentials,
             device="cpu",
             is_distributed=False,
@@ -267,7 +272,7 @@ class SafetensorsMetadata:
         return smeta
 
     @staticmethod
-    def _sharded_raw_headers(
+    def _sharded_raw_headers(  # noqa: C901
         fs: DistributedStreamer,
         filenames: List[str],
         s3_credentials: Optional[S3Credentials],
@@ -370,7 +375,7 @@ class SafetensorsMetadata:
         return merged
 
     @staticmethod
-    def from_files(
+    def from_files(  # noqa: PLR0913
         fs: DistributedStreamer,
         filenames: List[str],
         s3_credentials: Optional[S3Credentials],
@@ -483,7 +488,7 @@ class Offsets:
         return self.end - self.start
 
 
-def prepare_request(
+def prepare_request(  # noqa: PLR0913
     fs: DistributedStreamer,
     paths: List[str],
     s3_credentials: Optional[S3Credentials],

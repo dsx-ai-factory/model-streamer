@@ -17,7 +17,7 @@ from runai_model_streamer.file_streamer.requests_iterator import (
 __all__ = ["predicted_slots"]
 
 
-def predicted_slots(
+def predicted_slots(  # noqa: PLR0913
     file_stream_requests: List[FileChunks],
     group_size: int,
     rank: int,

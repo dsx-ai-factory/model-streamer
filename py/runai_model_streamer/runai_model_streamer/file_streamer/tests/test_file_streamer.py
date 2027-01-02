@@ -690,7 +690,8 @@ class TestBindings(unittest.TestCase):
             file.write("short")   # 5 bytes
 
         with FileStreamer() as fs:
-            fs.stream_files([FileChunks.contiguous(file_id, file_path, 0, [20])])   # one 20-byte range from a 5-byte file
+            # one 20-byte range from a 5-byte file
+            fs.stream_files([FileChunks.contiguous(file_id, file_path, 0, [20])])
             with self.assertRaises(ValueError):
                 list(fs.get_chunks())
 

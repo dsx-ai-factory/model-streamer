@@ -343,7 +343,8 @@ class TestPullFilesConcurrent(unittest.TestCase):
         self.pull(keys, container)
 
         self.assertEqual(container.requested, [f"{self.BASE}a/model.safetensors"])
-        self.assertEqual(self.written(), {os.path.join("a", "model.safetensors"): f"{self.BASE}a/model.safetensors".encode()})
+        self.assertEqual(self.written(),
+                         {os.path.join("a", "model.safetensors"): f"{self.BASE}a/model.safetensors".encode()})
 
     def test_a_failing_download_raises(self):
         keys = [f"{self.BASE}{i}.bin" for i in range(10)]

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from typing import Optional, List, Tuple
-from runai_model_streamer_s3.credentials.credentials import get_credentials, S3Credentials, RUNAI_STREAMER_S3_UNSIGNED_ENV_VAR
+from runai_model_streamer_s3.credentials.credentials import (
+    get_credentials, S3Credentials, RUNAI_STREAMER_S3_UNSIGNED_ENV_VAR)
 import fnmatch
 import os
 import boto3
@@ -59,7 +60,8 @@ def _build_s3_client(credentials: Optional[S3Credentials]):
                             **_explicit_client_kwargs(credentials))
     return session.client("s3", config=client_config, endpoint_url=endpoint_url)
 
-def glob(path: str, allow_pattern: Optional[List[str]] = None, credentials: Optional[S3Credentials] = None) -> List[str]:
+def glob(path: str, allow_pattern: Optional[List[str]] = None,
+         credentials: Optional[S3Credentials] = None) -> List[str]:
     s3 = _build_s3_client(credentials)
     if not path.endswith("/"):
         path = f"{path}/"

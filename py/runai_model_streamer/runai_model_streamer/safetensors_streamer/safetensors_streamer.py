@@ -245,7 +245,8 @@ class SafetensorsStreamer:
         elapsed_time = timer() - self.start_time
         throughput = size / elapsed_time if elapsed_time > 0 else 0
         logger.info(
-            f"[RunAI Streamer] Overall time to stream {humanize.naturalsize(size, binary=True)} of all files to {self.device_str}: {round(elapsed_time, 2)}s, {humanize.naturalsize(throughput, binary=True)}/s"
+            f"[RunAI Streamer] Overall time to stream {humanize.naturalsize(size, binary=True)} of all files "
+            f"to {self.device_str}: {round(elapsed_time, 2)}s, {humanize.naturalsize(throughput, binary=True)}/s"
         )
         # Only when it happened. A zero every load would train the reader to skip the line, which is
         # the one case where it carries information.
@@ -307,7 +308,7 @@ class SafetensorsStreamer:
                 f"Filtered tensor names matched tensors that appear in more than one file: {duplicates}"
             )
 
-    def stream_file(
+    def stream_file(  # noqa: PLR0913
             self,
             path: str,
             s3_credentials : Optional[S3Credentials] = None,
@@ -332,7 +333,7 @@ class SafetensorsStreamer:
         )
 
 
-    def stream_files(
+    def stream_files(  # noqa: PLR0913
             self,
             paths: List[str],
             s3_credentials : Optional[S3Credentials] = None,
@@ -475,7 +476,8 @@ class SafetensorsStreamer:
                 f"[RunAI Streamer] Rank {rank}: {label} ring {num_buffers} x "
                 f"{humanize.naturalsize(buffer_size, binary=True)} = "
                 f"{humanize.naturalsize(num_buffers * buffer_size, binary=True)} "
-                f"for {humanize.naturalsize(self.total_size, binary=True)} in {len(self.files_to_tensors_metadata)} file(s)"
+                f"for {humanize.naturalsize(self.total_size, binary=True)} in "
+                f"{len(self.files_to_tensors_metadata)} file(s)"
             )
         except Exception:
             logger.debug("[RunAI Streamer] could not report the ring", exc_info=True)
