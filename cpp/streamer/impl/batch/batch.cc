@@ -1,12 +1,15 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
 #include "streamer/impl/batch/batch.h"
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
+#include <thread>
 #include <utility>
 #include <set>
 #include <map>
@@ -94,10 +97,59 @@ void Batch::execute(std::atomic<bool> & stopped, const DeviceStaging * staging)
     handle_error(response_code);
 }
 
+void Batch::mark_response_owed(const Task & task)
+{
+    if (!task.response_owed())
+    {
+        task.set_response_owed(true);
+        ++_responses_owed;
+    }
+}
+
+void Batch::send_response(const Task & task)
+{
+    // Retried until the push succeeds: no later completion pass is guaranteed to run, and a throw
+    // escaping would drop the worker's accounting for the chunk along with the response.
+    for (;;)
+    {
+        try
+        {
+            responder->push(common::Response(submission_id, file_index, task.request->index, task.request->ret()),
+                            task.request->bytesize);
+            break;
+        }
+        catch (...)
+        {
+            mark_response_owed(task);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    if (task.response_owed())
+    {
+        task.set_response_owed(false);
+        --_responses_owed;
+    }
+}
+
+void Batch::flush_owed_responses()
+{
+    if (_responses_owed == 0)
+    {
+        return;
+    }
+    for (const auto & task : tasks)
+    {
+        if (task.response_owed())
+        {
+            send_response(task);
+        }
+    }
+}
+
 void Batch::handle_error(common::ResponseCode response_code)
 {
     // in case of an error all of the batch's unfinished tasks are failed with the same error code
-    // in case of success the finished tasks were already notified
+    // in case of success the finished tasks were already notified, except any whose push failed
 
     if (response_code != common::ResponseCode::Success)
     {
@@ -112,15 +164,18 @@ void Batch::handle_error(common::ResponseCode response_code)
 
         // Note:
         // At this point no more tasks are expected to finish, since synchronous reading has ended and for asyncronous reading the thread stopped waiting for finished tasks
+        // Completions are recorded as owed before any response is sent, so a failed push cannot
+        // lose a completion recorded in this pass.
         for (auto & task : tasks)
         {
             if (task.finished_request(response_code))
             {
-                common::Response response(submission_id, file_index, task.request->index, task.request->ret());
-                responder->push(std::move(response), task.request->bytesize);
+                mark_response_owed(task);
             }
         }
     }
+
+    flush_owed_responses();
 }
 
 // read the entire range and send notifications for each sub range
@@ -332,16 +387,20 @@ void Batch::handle_task_response(const common::ResponseCode response_code, const
     ASSERT(task_ptr->request->file_index == file_index) << "Received response from a different file " << task_ptr->request->file_index << " expected " << file_index;
 
     LOG(SPAM) << "Received object storage response: File index " << file_index << " request index " << task_ptr->request->index << " ret " << response_code;
+    // Record this completion as owed before flushing older responses, so a throwing retry of an
+    // older response cannot lose a completion that needed no push of its own.
     if (task_ptr->finished_request(response_code))
     {
-        common::Response request_response(submission_id, file_index, task_ptr->request->index, task_ptr->request->ret());
-        responder->push(std::move(request_response), task_ptr->request->bytesize);
+        mark_response_owed(*task_ptr);
     }
+    flush_owed_responses();
 }
 
 // notify unfinished tasks up to but not including offset end
 void Batch::finished_until(size_t file_offset, common::ResponseCode ret /*= common::ResponseCode::Success */)
 {
+    // Record every completion this pass reaches as owed before sending any response, so a failed
+    // push cannot lose a completion recorded here.
     unsigned i = _unfinished;
     for (; i < tasks.size(); ++i)
     {
@@ -351,13 +410,12 @@ void Batch::finished_until(size_t file_offset, common::ResponseCode ret /*= comm
         }
         if (tasks[i].finished_request(ret))
         {
-            const auto & r = tasks[i].request;
-            common::Response response(submission_id, file_index, r->index, r->ret());
-            LOG(SPAM) << "Sending response " << response;
-            responder->push(std::move(response), tasks[i].request->bytesize);
+            mark_response_owed(tasks[i]);
         }
     }
     _unfinished = i;
+
+    flush_owed_responses();
 }
 
 unsigned Batch::finished_until() const

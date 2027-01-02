@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -37,6 +38,10 @@ struct Task
 
     bool finished_request(common::ResponseCode ret) const;
 
+    // Separate from _finished: the request is already counted, only its response is still owed.
+    bool response_owed() const;
+    void set_response_owed(bool owed) const;
+
     char * destination() const;
 
     std::shared_ptr<Request> request;
@@ -44,6 +49,7 @@ struct Task
 
  private:
     mutable bool _finished = false;
+    mutable bool _response_owed = false;
 };
 
 std::ostream & operator<<(std::ostream &, const Task &);

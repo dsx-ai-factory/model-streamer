@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -163,9 +164,17 @@ struct Batch
   // handle response from a single task
   void handle_task_response(const common::ResponseCode response_code, const Task * task_ptr);
 
+  // A completion is recorded as owed before any response is sent; send_response retries a
+  // throwing push until it succeeds, so no completion pass can lose a response.
+  void mark_response_owed(const Task & task);
+  void send_response(const Task & task);
+  void flush_owed_responses();
+
  private:
   // index of first unfinished task
   unsigned _unfinished = 0;
+
+  unsigned _responses_owed = 0;
 
   std::unique_ptr<Reader> _reader;
 };

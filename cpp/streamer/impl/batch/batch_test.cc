@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -8,9 +9,12 @@
 
 #include <gtest/gtest.h>
 #include <utility>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <chrono>
+#include <new>
 #include <set>
 
 #include "device/mock/mock_device.h"
@@ -25,8 +29,91 @@
 
 #include "streamer/impl/file/file.h"
 #include "streamer/impl/workload/workload.h"
+
+// Fails the next allocations on the arming thread, so a test can make the response queue throw
+// std::bad_alloc from inside a push, the way it does when the process is out of memory. Only the
+// tests below arm it, and only around the one call whose push must fail.
+namespace
+{
+thread_local unsigned allocations_to_fail = 0;
+} // namespace
+
+void * operator new(std::size_t size)
+{
+    if (allocations_to_fail > 0)
+    {
+        --allocations_to_fail;
+        throw std::bad_alloc();
+    }
+    void * ptr = std::malloc(size == 0 ? 1 : size);
+    if (ptr == nullptr)
+    {
+        throw std::bad_alloc();
+    }
+    return ptr;
+}
+
+void operator delete(void * ptr) noexcept
+{
+    std::free(ptr);
+}
+
+void operator delete(void * ptr, std::size_t) noexcept
+{
+    std::free(ptr);
+}
+
 namespace runai::llm::streamer::impl
 {
+namespace
+{
+
+// A batch of one-byte ranges, one request per task, so every task owes its own response and the
+// responses can be counted and told apart by index. Nothing is read: the tests drive the batch's
+// completion calls directly.
+Batch one_byte_batch(unsigned num_tasks, std::shared_ptr<common::Responder> responder)
+{
+    common::s3::S3ClientWrapper::Params params;
+    const auto config = std::make_shared<Config>();
+
+    Tasks tasks;
+    for (unsigned i = 0; i < num_tasks; ++i)
+    {
+        auto request = std::make_shared<Request>(i, 0 /* file index */, i /* index */, 1 /* tasks */, 1 /* bytesize */, nullptr);
+        tasks.push_back(Task(request, i, 1, 0));
+    }
+
+    return Batch(0 /* submission */, 0 /* workload */, 0 /* file index */, "path", params, std::move(tasks), responder, config,
+                 config->fs_async_chunk_bytesize, common::Device::host());
+}
+
+// Pops until the queue times out and returns the response indices seen.
+std::set<unsigned> drain_indices(const std::shared_ptr<common::Responder> & responder)
+{
+    std::set<unsigned> indices;
+    for (;;)
+    {
+        const auto response = responder->pop(200);
+        if (response.ret == common::ResponseCode::TimedOut)
+        {
+            break;
+        }
+        indices.insert(response.index);
+    }
+    return indices;
+}
+
+std::set<unsigned> all_indices(unsigned num_tasks)
+{
+    std::set<unsigned> indices;
+    for (unsigned i = 0; i < num_tasks; ++i)
+    {
+        indices.insert(i);
+    }
+    return indices;
+}
+
+} // namespace
 
 TEST(Batch, Finished_Until)
 {
@@ -671,6 +758,148 @@ TEST(Batch, Handle_Error_After_Completion_Is_Silent)
 
     // and no push beyond the one expected: with the count at zero an extra push is REJECTED rather than
     // queued, so the timeout above would not see it - only this flag does
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// A response whose push throws must still be delivered by the same completion pass: every range
+// gets exactly one response, even when sending one of them fails. The task is counted as finished
+// before its response is pushed, so a pass that gives up on a throwing push skips it afterwards
+// and the caller waits for a response that never comes.
+TEST(Batch, Failed_Push_In_Finished_Until_Is_Retried)
+{
+    const unsigned num_tasks = 100;
+    auto responder = std::make_shared<common::Responder>(num_tasks, common::QueueMode::PERSISTENT);
+    Batch batch = one_byte_batch(num_tasks, responder);
+
+    allocations_to_fail = 1;
+    EXPECT_NO_THROW(batch.finished_until(num_tasks));
+    allocations_to_fail = 0;
+
+    EXPECT_EQ(drain_indices(responder), all_indices(num_tasks));
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// The same loss through handle_error, the final pass a batch gets: its first push throws, and the
+// retry must deliver that response as well as the ones behind it, with no later pass to save it.
+TEST(Batch, Failed_Push_In_Handle_Error_Is_Retried)
+{
+    const unsigned num_tasks = 100;
+    auto responder = std::make_shared<common::Responder>(num_tasks, common::QueueMode::PERSISTENT);
+    Batch batch = one_byte_batch(num_tasks, responder);
+
+    allocations_to_fail = 1;
+    EXPECT_NO_THROW(batch.handle_error(common::ResponseCode::FinishedError));
+    allocations_to_fail = 0;
+
+    EXPECT_EQ(drain_indices(responder), all_indices(num_tasks));
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// The same loss through handle_response, the object-storage and async completion path: a throwing
+// push on one completion must not escape into the worker, where it would drop the chunk's
+// accounting, and every response must arrive exactly once.
+TEST(Batch, Failed_Push_In_Handle_Response_Is_Retried)
+{
+    const unsigned num_tasks = 100;
+    auto responder = std::make_shared<common::Responder>(num_tasks, common::QueueMode::PERSISTENT);
+    Batch batch = one_byte_batch(num_tasks, responder);
+
+    const common::backend_api::Response response(common::ResponseCode::Success);
+    allocations_to_fail = 1;
+    EXPECT_NO_THROW([&]()
+    {
+        for (const auto & task : batch.tasks)
+        {
+            batch.handle_response(response, &task);
+        }
+    }());
+    allocations_to_fail = 0;
+
+    EXPECT_EQ(drain_indices(responder), all_indices(num_tasks));
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// Recovery through the worker path, not a manual second completion call: a workload executed the
+// way the filesystem worker executes it, with allocations failing around the read, must still
+// answer its range exactly once. Whether the failures land on the reader or on the response push
+// decides Success versus UnknownError; either way the response is delivered by the execute itself,
+// including through its final handle_error.
+TEST(Batch, Failed_Allocations_During_Workload_Execute_Still_Answer)
+{
+    const auto data = utils::random::buffer(4);
+    utils::temp::File file(data);
+    common::s3::S3ClientWrapper::Params params;
+
+    auto responder = std::make_shared<common::Responder>(1, common::QueueMode::PERSISTENT);
+    const auto config = std::make_shared<Config>();
+
+    std::vector<char> dst(data.size());
+    auto request = std::make_shared<Request>(0 /* file offset */, 0 /* file */, 7 /* index */,
+                                             1 /* tasks */, data.size(), dst.data());
+
+    Tasks tasks;
+    tasks.push_back(Task(request, 0, data.size(), 0));
+
+    Workload workload;
+    ASSERT_EQ(workload.add_batch(Batch(0 /* submission */, 0 /* workload */, 0 /* file */, file.path, params,
+                                       std::move(tasks), responder, config,
+                                       config->fs_async_chunk_bytesize, common::Device::host())),
+              common::ResponseCode::Success);
+
+    std::atomic<bool> stopped(false);
+    allocations_to_fail = 8;
+    EXPECT_NO_THROW(workload.execute(stopped));
+    allocations_to_fail = 0;
+
+    const auto response = responder->pop(5000);
+    EXPECT_EQ(response.index, 7u);
+    EXPECT_TRUE(response.ret == common::ResponseCode::Success ||
+                response.ret == common::ResponseCode::UnknownError)
+        << "unexpected response code " << response.ret;
+    EXPECT_EQ(responder->pop(200).ret, common::ResponseCode::TimedOut);
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// A shared request whose sibling response push keeps throwing: request A is one task, request B
+// is two. A's push throws twice before it lands, then B's first task completes with no push of
+// its own and B's second task completes with its push throwing twice. Both of B's completions
+// must be counted, so B is answered exactly once, after its second task.
+TEST(Batch, Shared_Request_Survives_Throwing_Retries)
+{
+    common::s3::S3ClientWrapper::Params params;
+    const auto config = std::make_shared<Config>();
+    auto responder = std::make_shared<common::Responder>(2, common::QueueMode::PERSISTENT);
+
+    auto request_a = std::make_shared<Request>(0, 0 /* file */, 0 /* index */, 1 /* tasks */, 1 /* bytesize */, nullptr);
+    auto request_b = std::make_shared<Request>(1, 0 /* file */, 1 /* index */, 2 /* tasks */, 2 /* bytesize */, nullptr);
+
+    Tasks tasks;
+    tasks.push_back(Task(request_a, 0, 1, 0));
+    tasks.push_back(Task(request_b, 1, 1, 0));
+    tasks.push_back(Task(request_b, 2, 1, 1));
+
+    Batch batch(0 /* submission */, 0 /* workload */, 0 /* file */, "path", params, std::move(tasks),
+                responder, config, config->fs_async_chunk_bytesize, common::Device::host());
+
+    const common::backend_api::Response response(common::ResponseCode::Success);
+
+    allocations_to_fail = 2;
+    EXPECT_NO_THROW(batch.handle_response(response, &batch.tasks[0]));
+    allocations_to_fail = 0;
+    EXPECT_EQ(responder->pop(5000).index, 0u);
+
+    // B's first task: counted, but B still has a task outstanding, so nothing is answered yet.
+    EXPECT_NO_THROW(batch.handle_response(response, &batch.tasks[1]));
+    EXPECT_EQ(responder->pop(200).ret, common::ResponseCode::TimedOut);
+
+    allocations_to_fail = 2;
+    EXPECT_NO_THROW(batch.handle_response(response, &batch.tasks[2]));
+    allocations_to_fail = 0;
+
+    const auto answered = responder->pop(5000);
+    EXPECT_EQ(answered.index, 1u);
+    EXPECT_EQ(answered.ret, common::ResponseCode::Success);
+    EXPECT_EQ(responder->pop(200).ret, common::ResponseCode::TimedOut);
     EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
 }
 

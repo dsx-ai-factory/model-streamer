@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -38,6 +39,16 @@ bool Task::finished_request(common::ResponseCode ret) const
 
     _finished = true;
     return request->finished(ret);
+}
+
+bool Task::response_owed() const
+{
+    return _response_owed;
+}
+
+void Task::set_response_owed(bool owed) const
+{
+    _response_owed = owed;
 }
 
 char * Task::destination() const
