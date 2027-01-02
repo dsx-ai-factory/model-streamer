@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -229,8 +230,8 @@ void SharedQueue<ResponseType>::push(ResponseType && response)
 template <typename ResponseType>
 void SharedQueue<ResponseType>::push(ResponseType && response, size_t bytesize)
 {
-    _total_bytesize.fetch_add(bytesize, std::memory_order_relaxed);
     push(std::move(response)); // Forward to the other push method
+    _total_bytesize.fetch_add(bytesize, std::memory_order_relaxed);
 }
 
 template <typename ResponseType>

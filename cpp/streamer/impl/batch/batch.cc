@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -94,10 +95,50 @@ void Batch::execute(std::atomic<bool> & stopped, const DeviceStaging * staging)
     handle_error(response_code);
 }
 
+void Batch::send_response(const Task & task)
+{
+    common::Response response(submission_id, file_index, task.request->index, task.request->ret());
+    try
+    {
+        responder->push(std::move(response), task.request->bytesize);
+    }
+    catch (...)
+    {
+        if (!task.response_owed())
+        {
+            task.set_response_owed(true);
+            ++_responses_owed;
+        }
+        throw;
+    }
+    if (task.response_owed())
+    {
+        task.set_response_owed(false);
+        --_responses_owed;
+    }
+}
+
+void Batch::flush_owed_responses()
+{
+    if (_responses_owed == 0)
+    {
+        return;
+    }
+    for (const auto & task : tasks)
+    {
+        if (task.response_owed())
+        {
+            send_response(task);
+        }
+    }
+}
+
 void Batch::handle_error(common::ResponseCode response_code)
 {
     // in case of an error all of the batch's unfinished tasks are failed with the same error code
-    // in case of success the finished tasks were already notified
+    // in case of success the finished tasks were already notified, except any whose push failed
+
+    flush_owed_responses();
 
     if (response_code != common::ResponseCode::Success)
     {
@@ -116,8 +157,7 @@ void Batch::handle_error(common::ResponseCode response_code)
         {
             if (task.finished_request(response_code))
             {
-                common::Response response(submission_id, file_index, task.request->index, task.request->ret());
-                responder->push(std::move(response), task.request->bytesize);
+                send_response(task);
             }
         }
     }
@@ -332,16 +372,18 @@ void Batch::handle_task_response(const common::ResponseCode response_code, const
     ASSERT(task_ptr->request->file_index == file_index) << "Received response from a different file " << task_ptr->request->file_index << " expected " << file_index;
 
     LOG(SPAM) << "Received object storage response: File index " << file_index << " request index " << task_ptr->request->index << " ret " << response_code;
+    flush_owed_responses();
     if (task_ptr->finished_request(response_code))
     {
-        common::Response request_response(submission_id, file_index, task_ptr->request->index, task_ptr->request->ret());
-        responder->push(std::move(request_response), task_ptr->request->bytesize);
+        send_response(*task_ptr);
     }
 }
 
 // notify unfinished tasks up to but not including offset end
 void Batch::finished_until(size_t file_offset, common::ResponseCode ret /*= common::ResponseCode::Success */)
 {
+    flush_owed_responses();
+
     unsigned i = _unfinished;
     for (; i < tasks.size(); ++i)
     {
@@ -351,10 +393,7 @@ void Batch::finished_until(size_t file_offset, common::ResponseCode ret /*= comm
         }
         if (tasks[i].finished_request(ret))
         {
-            const auto & r = tasks[i].request;
-            common::Response response(submission_id, file_index, r->index, r->ret());
-            LOG(SPAM) << "Sending response " << response;
-            responder->push(std::move(response), tasks[i].request->bytesize);
+            send_response(tasks[i]);
         }
     }
     _unfinished = i;

@@ -1,5 +1,6 @@
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Deepak Jain
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -8,9 +9,12 @@
 
 #include <gtest/gtest.h>
 #include <utility>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <chrono>
+#include <new>
 #include <set>
 
 #include "device/mock/mock_device.h"
@@ -25,8 +29,91 @@
 
 #include "streamer/impl/file/file.h"
 #include "streamer/impl/workload/workload.h"
+
+// Fails the next allocation on the arming thread, so a test can make the response queue throw
+// std::bad_alloc from inside a push, the way it does when the process is out of memory. Only the
+// tests below arm it, and only around the one call whose push must fail.
+namespace
+{
+thread_local bool fail_next_allocation = false;
+} // namespace
+
+void * operator new(std::size_t size)
+{
+    if (fail_next_allocation)
+    {
+        fail_next_allocation = false;
+        throw std::bad_alloc();
+    }
+    void * ptr = std::malloc(size == 0 ? 1 : size);
+    if (ptr == nullptr)
+    {
+        throw std::bad_alloc();
+    }
+    return ptr;
+}
+
+void operator delete(void * ptr) noexcept
+{
+    std::free(ptr);
+}
+
+void operator delete(void * ptr, std::size_t) noexcept
+{
+    std::free(ptr);
+}
+
 namespace runai::llm::streamer::impl
 {
+namespace
+{
+
+// A batch of one-byte ranges, one request per task, so every task owes its own response and the
+// responses can be counted and told apart by index. Nothing is read: the tests drive the batch's
+// completion calls directly.
+Batch one_byte_batch(unsigned num_tasks, std::shared_ptr<common::Responder> responder)
+{
+    common::s3::S3ClientWrapper::Params params;
+    const auto config = std::make_shared<Config>();
+
+    Tasks tasks;
+    for (unsigned i = 0; i < num_tasks; ++i)
+    {
+        auto request = std::make_shared<Request>(i, 0 /* file index */, i /* index */, 1 /* tasks */, 1 /* bytesize */, nullptr);
+        tasks.push_back(Task(request, i, 1, 0));
+    }
+
+    return Batch(0 /* submission */, 0 /* workload */, 0 /* file index */, "path", params, std::move(tasks), responder, config,
+                 config->fs_async_chunk_bytesize, common::Device::host());
+}
+
+// Pops until the queue times out and returns the response indices seen.
+std::set<unsigned> drain_indices(const std::shared_ptr<common::Responder> & responder)
+{
+    std::set<unsigned> indices;
+    for (;;)
+    {
+        const auto response = responder->pop(200);
+        if (response.ret == common::ResponseCode::TimedOut)
+        {
+            break;
+        }
+        indices.insert(response.index);
+    }
+    return indices;
+}
+
+std::set<unsigned> all_indices(unsigned num_tasks)
+{
+    std::set<unsigned> indices;
+    for (unsigned i = 0; i < num_tasks; ++i)
+    {
+        indices.insert(i);
+    }
+    return indices;
+}
+
+} // namespace
 
 TEST(Batch, Finished_Until)
 {
@@ -671,6 +758,100 @@ TEST(Batch, Handle_Error_After_Completion_Is_Silent)
 
     // and no push beyond the one expected: with the count at zero an extra push is REJECTED rather than
     // queued, so the timeout above would not see it - only this flag does
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// A response whose push throws must still be delivered by the next completion pass: every range
+// gets exactly one response, even when sending one of them fails once. The task is counted as
+// finished before its response is pushed, so a retry that only looks at unfinished tasks skips it
+// and the caller waits for a response that never comes.
+TEST(Batch, Failed_Push_In_Finished_Until_Is_Retried)
+{
+    const unsigned num_tasks = 100;
+    auto responder = std::make_shared<common::Responder>(num_tasks, common::QueueMode::PERSISTENT);
+    Batch batch = one_byte_batch(num_tasks, responder);
+
+    fail_next_allocation = true;
+    bool threw = false;
+    try
+    {
+        batch.finished_until(num_tasks);
+    }
+    catch (const std::bad_alloc &)
+    {
+        threw = true;
+    }
+    fail_next_allocation = false;
+    EXPECT_TRUE(threw);
+
+    // what the code does next: the same pass again, then the error pass
+    batch.finished_until(num_tasks);
+    batch.handle_error(common::ResponseCode::UnknownError);
+
+    EXPECT_EQ(drain_indices(responder), all_indices(num_tasks));
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// The same loss through handle_error: its first push throws, and the retry must deliver that
+// response as well as the ones the aborted pass never reached.
+TEST(Batch, Failed_Push_In_Handle_Error_Is_Retried)
+{
+    const unsigned num_tasks = 100;
+    auto responder = std::make_shared<common::Responder>(num_tasks, common::QueueMode::PERSISTENT);
+    Batch batch = one_byte_batch(num_tasks, responder);
+
+    fail_next_allocation = true;
+    bool threw = false;
+    try
+    {
+        batch.handle_error(common::ResponseCode::FinishedError);
+    }
+    catch (const std::bad_alloc &)
+    {
+        threw = true;
+    }
+    fail_next_allocation = false;
+    EXPECT_TRUE(threw);
+
+    batch.handle_error(common::ResponseCode::FinishedError);
+
+    EXPECT_EQ(drain_indices(responder), all_indices(num_tasks));
+    EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
+}
+
+// The same loss through handle_response, the object-storage completion path: the next completion
+// must flush the response still owed, without delivering any response twice.
+TEST(Batch, Failed_Push_In_Handle_Response_Is_Retried)
+{
+    const unsigned num_tasks = 100;
+    auto responder = std::make_shared<common::Responder>(num_tasks, common::QueueMode::PERSISTENT);
+    Batch batch = one_byte_batch(num_tasks, responder);
+
+    const common::backend_api::Response response(common::ResponseCode::Success);
+    fail_next_allocation = true;
+    bool threw = false;
+    try
+    {
+        for (const auto & task : batch.tasks)
+        {
+            batch.handle_response(response, &task);
+        }
+    }
+    catch (const std::bad_alloc &)
+    {
+        threw = true;
+    }
+    fail_next_allocation = false;
+    EXPECT_TRUE(threw);
+
+    // the remaining completions arrive, and the first of them flushes the response still owed
+    for (const auto & task : batch.tasks)
+    {
+        batch.handle_response(response, &task);
+    }
+    batch.handle_error(common::ResponseCode::Success);
+
+    EXPECT_EQ(drain_indices(responder), all_indices(num_tasks));
     EXPECT_EQ(responder->valid(), common::ResponseCode::Success);
 }
 
