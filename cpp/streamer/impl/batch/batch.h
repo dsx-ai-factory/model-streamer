@@ -164,7 +164,9 @@ struct Batch
   // handle response from a single task
   void handle_task_response(const common::ResponseCode response_code, const Task * task_ptr);
 
-  // A push that throws leaves the task owing its response for the next completion pass.
+  // A completion is recorded as owed before any response is sent; send_response retries a
+  // throwing push until it succeeds, so no completion pass can lose a response.
+  void mark_response_owed(const Task & task);
   void send_response(const Task & task);
   void flush_owed_responses();
 
